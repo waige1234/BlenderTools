@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第三阶段第六批简单约束调整已通过 Blender 5.1.2 实测。** `constraint_dependencies` 检查整条姿势骨约束栈及两侧骨架的直接依赖。`plan_constraint_edit` 预检复制位置、旋转或缩放约束的影响值、目标空间与顺序。执行后核对原始通道、最终骨端、目标差距和蒙皮。详见[双骨架验收](docs/PHASE_THREE_CONSTRAINT_EDIT.md)。
+**第三阶段[六批覆盖复核](docs/PHASE_THREE_REVIEW.md)已完成。第四阶段首批提供八个只读动画检查入口。** 可从对象、数据或形态键查到动作与实际槽，反查哪些 ID 和 NLA 条带使用该槽，再按动作时间读取原始曲线和键。用当前场景帧的 `pose_bones` 对照约束后的姿势。见[使用方法](BlenderTools/README.md#动作绑定与动画检查)和[实机验收](docs/PHASE_FOUR_ANIMATION.md)。
+
+`constraint_dependencies` 检查整条姿势骨约束栈及两侧骨架的直接依赖。`plan_constraint_edit` 预检复制位置、旋转或缩放约束的影响值、目标空间与顺序。执行后核对原始通道、最终骨端、目标差距和蒙皮。详见[双骨架验收](docs/PHASE_THREE_CONSTRAINT_EDIT.md)。
 
 `pose_dependencies` 检查父链、后代、约束、驱动、动作槽和 NLA。`plan_pose_edit` 预检当前通道、骨骼锁与蒙皮范围。执行后对照五种空间的骨端、矩阵和所有受支持的蒙皮网格。详见[姿势编辑与恢复验收](docs/PHASE_THREE_POSE_EDIT.md)。
 
@@ -38,6 +40,14 @@ python -B -X utf8 -m BlenderTools help pose_dependencies
 python -B -X utf8 -m BlenderTools help plan_pose_edit
 python -B -X utf8 -m BlenderTools help constraint_dependencies
 python -B -X utf8 -m BlenderTools help plan_constraint_edit
+python -B -X utf8 -m BlenderTools help animation
+python -B -X utf8 -m BlenderTools help actions
+python -B -X utf8 -m BlenderTools help action_slots
+python -B -X utf8 -m BlenderTools help action_bindings
+python -B -X utf8 -m BlenderTools help fcurves
+python -B -X utf8 -m BlenderTools help keyframes
+python -B -X utf8 -m BlenderTools help nla_tracks
+python -B -X utf8 -m BlenderTools help nla_strips
 python -B -X utf8 -m BlenderTools help topology
 python -B -X utf8 -m BlenderTools help uv
 python -B -X utf8 -m BlenderTools help uv_islands

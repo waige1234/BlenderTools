@@ -266,6 +266,8 @@ def _target(s, layer, name, uid, *, expected="MESH"):
         obj = _unique(_ordered(o for o in _checked(s.objects) if o.name == name))
     if obj is None:
         raise QueryError("NOT_FOUND", "当前场景中没有指定对象")
+    if expected is None:
+        return obj
     if obj.type != expected or obj.data is None:
         if expected == "ARMATURE":
             raise QueryError("NOT_ARMATURE", "需要 ARMATURE 骨架对象", type=obj.type)

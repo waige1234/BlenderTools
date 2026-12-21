@@ -29,6 +29,7 @@ from ._weight_edit import plan_weight_edit
 from ._shape_keys import SHAPE_FIELDS, SHAPE_DEFAULT_FIELDS, shape_keys
 from ._shape_drivers import DRIVER_FIELDS, DRIVER_DEFAULT_FIELDS, shape_drivers
 from ._shape_edit import plan_shape_edit
+from . import _animation, _fcurves, _nla
 from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT_ISSUES,
                        weight_groups, weights)
 
@@ -66,6 +67,16 @@ FIELDS.update(CURVE_FIELDS)
 DEFAULT_FIELDS["modifiers"] = MODIFIER_DEFAULT_FIELDS
 FIELDS["modifiers"] = MODIFIER_FIELDS
 
+QUERIES.update(animation=_animation.animation, actions=_animation.actions, action_slots=_animation.action_slots,
+               action_bindings=_animation.action_bindings, fcurves=_fcurves.fcurves, keyframes=_fcurves.keyframes,
+               nla_tracks=_nla.nla_tracks, nla_strips=_nla.nla_strips)
+FIELDS.update(_animation.ACTION_FIELDS)
+FIELDS.update(_fcurves.CURVE_FIELDS)
+FIELDS.update(_nla.NLA_FIELDS)
+DEFAULT_FIELDS.update(_animation.ACTION_DEFAULT_FIELDS)
+DEFAULT_FIELDS.update(_fcurves.CURVE_DEFAULT_FIELDS)
+DEFAULT_FIELDS.update(_nla.NLA_DEFAULT_FIELDS)
+
 _TOOLS = ChainMap(WRITES, QUERIES)
 __all__ = ["catalog", "help", "call", "batch", *_TOOLS]
 _DEFAULT_TIMEOUT = 5.0
@@ -91,6 +102,14 @@ _EXAMPLES = {
     "constraints": {"bone": "Root", "limit": 5, "fields": ["name", "type", "target", "evaluated"]},
     "constraint_dependencies": {"uid": 1, "bone": "Child", "limit": 5},
     "plan_constraint_edit": {"uid": 1, "bone": "Child", "constraint": "Follow", "influence": 0.5},
+    "actions": {"limit": 5},
+    "animation": {"owner": "OBJECT"},
+    "action_slots": {"action_uid": 1},
+    "action_bindings": {"action_uid": 1, "slot_handle": 3},
+    "fcurves": {"action_uid": 1, "slot_handle": 3, "frames": [1, 2.5, 4]},
+    "keyframes": {"action_uid": 1, "slot_handle": 3, "data_path": "location", "array_index": 0},
+    "nla_tracks": {"owner": "SHAPE_KEYS"},
+    "nla_strips": {"track_index": 0},
     "bindings": {"limit": 5, "fields": ["index", "name", "object", "status", "use_vertex_groups"]},
     "weight_groups": {"kind": "UNMATCHED", "limit": 5},
     "weights": {"issue": "ANY", "limit": 5, "fields": ["index", "weight_sum", "issues", "preview"]},
@@ -150,6 +169,10 @@ def help(tool):
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
         "requires": ("Blender 主线程，当前视图层内的对象模式网格或传统曲线，或对象/姿势模式骨架" if tool in WRITES
+                     else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
+                     if tool == "animation" or tool in _nla.NLA_FIELDS
+                     else "Blender 主线程，当前文件的动作，槽句柄仅在所属动作内有效"
+                     if tool in _animation.ACTION_FIELDS or tool in _fcurves.CURVE_FIELDS
                      else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
                      else "Blender 主线程，对象模式传统曲线，求值须在当前视图层" if tool in CURVE_FIELDS
                      else "Blender 主线程，当前场景内对象或雕刻模式的基础网格" if tool == "sculpt"
@@ -174,6 +197,7 @@ def help(tool):
         **({"issues": list(WEIGHT_ISSUES)} if tool == "weights" else {}),
         **({"operations": ["SET", "NORMALIZE"]} if tool == "plan_weight_edit" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
+        **({"owners": list(_animation.OWNER_KINDS)} if tool == "animation" or tool in _nla.NLA_FIELDS else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
             "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
             "plan_pose_edit", "plan_constraint_edit") else {}),

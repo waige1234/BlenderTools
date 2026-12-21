@@ -43,6 +43,16 @@ class RunnerTests(unittest.TestCase):
             runner.verify_files(self.folder, self.result)
         self.assertTrue(all((self.folder / name).is_file() for name in self.names))
 
+    def test_animation_requires_its_own_reopen_copy(self):
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase="animation")
+        (self.folder / "twin.blend").rename(self.folder / "animation.blend")
+        self.result["files"]["animation.blend"] = self.result["files"].pop("twin.blend")
+        self.assertEqual(len(runner.verify_files(self.folder, self.result, phase="animation")), 2)
+        (self.folder / "animation.blend").write_bytes(b"changed")
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase="animation")
+
     def test_phase_two_accepts_only_its_own_file_set(self):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase=2)

@@ -25,6 +25,7 @@ _STAGES = {
     "shape": ("shape", {"baseline.blend"}),
     "pose_edit": ("pose_edit", {"baseline.blend"}),
     "constraint_edit": ("constraint_edit", {"baseline.blend"}),
+    "animation": ("animation", {"baseline.blend", "animation.blend"}),
 }
 
 

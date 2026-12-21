@@ -16,6 +16,8 @@ python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
 
 [约束依赖](test_constraint_dependencies.py)与[编辑恢复](test_constraint_edit.py)可离线测试。`--phase constraint_edit` 运行[双骨架旋转与蒙皮](blender_constraint_edit.py)和[复制位置、缩放及依赖保护](constraint_guards.py)。独立核对栈顺序、目标空间、影响值、全量复制目标差距及中断恢复。见[验收记录](../docs/PHASE_THREE_CONSTRAINT_EDIT.md)。
 
+[动作与归属](test_animation.py)、[曲线与关键帧](test_fcurves.py)及[NLA](test_nla.py)可离线测试。`--phase animation` 运行[多槽动作与重开台架](blender_animation.py)及[空绑定、条带和形态键对照](animation_guards.py)。此台架只在新建的工厂后台进程中切帧、制作合成动作，写入并重开 `animation.blend` 和 `baseline.blend`，复核两份文件身份后清理。见[验收记录](../docs/PHASE_FOUR_ANIMATION.md)。
+
 ## 显式后台实测
 
 在仓库根目录运行以下命令，替换为可信 Blender 程序的实际路径。每次选择一个**尚不存在**的新目录。此命令会启动独立后台进程、生成合成文件并测试写入与恢复。不要向它传入用户作品。
@@ -35,6 +37,7 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase shape --output ".local/reports/run-012"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase pose_edit --output ".local/reports/run-013"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase constraint_edit --output ".local/reports/run-014"
+python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase animation --output ".local/reports/run-015"
 ```
 
 [运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。默认运行[第一阶段](blender_phase_one.py)，创建两个合成文件并检查基础查询和变换恢复。`--phase 2` 运行[网格对照](blender_phase_two.py)，创建一份合成基线，切换编辑模式、增加并移除一个未同步顶点，复查求值与恢复。两组均只在独立进程操作。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次合成文件，保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。后台进程时限含启动，默认 120 秒，可用 `--timeout` 指定 1 到 3600 的整数秒数。超时只终止本次启动的子进程，工具调用的时限另计。

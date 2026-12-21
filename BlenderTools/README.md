@@ -11,7 +11,7 @@ print(bt.catalog("mesh"))       # 名称或说明包含指定文字
 print(bt.help("objects"))       # 条件、字段、默认字段、枚举、示例
 ```
 
-也可用 `python -B -X utf8 -m BlenderTools help mesh`。`catalog` 和 `help` 标明 `read_only`。帮助中 `batch=True` 的示例可以放入批量请求。示例 UID 需换为本次实查的对象 UID。普通 Python 没有 Blender 时，调用合法查询会得到 `NO_HOST`，不会启动软件。
+也可用 `python -B -X utf8 -m BlenderTools help mesh`。`catalog` 和 `help` 标明 `read_only`。帮助中 `batch=True` 的示例可以放入批量请求。示例中的对象 UID、动作 UID 和槽句柄需分别换成本次实查值。普通 Python 没有 Blender 时，调用合法查询会得到 `NO_HOST`，不会启动软件。
 
 在 Blender 中首次使用，先核准当前实例、工作文件与可信源码目录。若仓库根目录不在模块搜索路径，可在当前 Blender Python 会话临时加载。替换示例路径为含内层 `BlenderTools` 文件夹的**仓库根目录**。已加载同名模块时先核对来源，升级后使用干净会话重新验证。
 
@@ -150,6 +150,48 @@ def normalize(uid, modifier, armature_uid, vertices):
 - 对象模式，当前层内仅有一个线性骨架修改器的目标网格，骨架显示姿势。禁用视口、包络、保体积、分段变形骨、其他修改器、绝对形态键和网格或形态键动画均不支持。保护修改器遮罩和每个形态键的 `vertex_group`，包括静音和零滑块。`shape_mask_hits` 报告冲突。`limit` 限制样例，未返回的变化同样参与检查。
 - `BLOCKED` 查 `blockers`、`blocked_groups` 和 `blocked_vertices`。`NO_CHANGE` 不生成可执行操作。仅当 `ok` 和 `data.ready` 成立时，核对 `samples`、`changes`、`changed_count`（点数）和 `change_total`（记录数），再按下文的[写入与恢复流程](#显式写入与恢复)传完整 `data`。先后执行两次需重新预检。
 - `model` 仅将目标切换到独立网格和形态键。`attributes_verified` 表示副本已按完整预期核对。`before` 和 `after` 含变更点的 `world_samples`、其他全部点的 `control_id` 和全网格 `geometry_id`。`geometry_changed` 为假时也可能已经写入权重。恢复时须保留原件及副本，检查两侧引用、组锁、形态键、骨架姿势及求值。出现冲突先查外部改动。见[实机对照](../docs/PHASE_THREE_WEIGHT_EDIT.md)。
+
+## 动作绑定与动画检查
+
+先核准场景、帧和活动对象。以下调用只读，不切换帧，不创建 AnimData、槽、通道包、曲线或键。对象身份可用 `name`、`uid` 指定，不填时取当前活动对象。`owner` 选择 `OBJECT`、`DATA` 或 `SHAPE_KEYS`。骨骼姿势通常在骨架对象上，形态键动画归属于 Key。两个共享网格的对象可能指向同一个 Key。
+
+```python
+import BlenderTools as bt
+
+def read(reply):
+    if not reply["ok"]:
+        raise RuntimeError(reply["error"])
+    return reply["data"]
+
+info = read(bt.animation(owner="OBJECT"))
+print(info["owner"], info["slot_status"], info["frame"], info["subframe"])
+print(read(bt.actions(limit=5)))
+print(read(bt.nla_tracks(uid=info["object"]["uid"])))
+print(read(bt.nla_strips(uid=info["object"]["uid"], limit=5)))
+if info["slot_status"] == "BOUND":
+    aid = info["action"]["uid"]
+    selector = dict(action_uid=aid, slot_handle=info["slot"]["handle"])
+    print(read(bt.action_slots(action_uid=aid)))
+    print(read(bt.action_bindings(**selector)))
+    curves = read(bt.fcurves(**selector, frames=[2.25, 2.5, 4], limit=5))
+    if curves["items"]:
+        row = curves["items"][0]
+        print(row["data_path"], row["array_index"], row["samples"])
+        identity = {k: row[k] for k in ("data_path", "array_index", "layer_index", "strip_index")}
+        print(read(bt.keyframes(**selector, **identity, limit=5)))
+```
+
+| 入口 | 判断方法 |
+|---|---|
+| `animation` | `NO_OWNER` 表示缺少对应数据块，`NO_ANIMATION` 表示未建动画数据，`NO_ACTION` 表示无当前动作，仍可能有 NLA 和驱动。`UNASSIGNED` 表示动作未绑定槽，`BOUND` 才有当前槽。`curve_total` 只计当前槽。`drivers` 为限量的直接驱动摘要。 |
+| `actions` | 当前文件内按动作名及 UID 排序，可含未使用的动作。这里的 `uid` 是动作 UID。`users` 为宿主计数，`owner_total` 是直接引用的动画 ID 数，`binding_total` 是绑定次数。`frame_range` 与 `curve_frame_range` 分别看动作使用区间和曲线区间。 |
+| `action_slots`、`action_bindings` | 前者含空槽，`index` 为存储顺序，`handle` 仅在当前动作内有效。后者按 `ACTIVE` 和 `NLA` 每次直接引用列一行，含静音条带，不计动作约束或微调暂存。界面活动槽、历史标识和用户数都不足以确定当前绑定。 |
+| `fcurves`、`keyframes` | 按动作、槽、层、条带、RNA 路径及数组分量定位。跨槽同路径可以多条，查键须给出槽、完整路径和数组分量。跨层或条带不唯一会返回 `AMBIGUOUS_FCURVE`。键坐标、左右手柄及插值与采样点分列。`frames` 接受 1 至 100 个有限动作帧，按传入顺序采样，可含小数和重复。 |
+| `nla_tracks`、`nla_strips` | `track_index` 从零开始，`path` 按嵌套层级列出条带序号。顶层动作来自 AnimData，行内动作和槽属于条带。分开看场景区间、动作区间、缩放、重复、反向、混合、静音、独奏和动画时间。`fields=["fcurves"]` 预览条带控制曲线，动作曲线另查。 |
+
+`limit` 为 1 至 100，分页按 `next_offset` 继续。换文件、重开、撤销或调整顺序后重新定位。形态键驱动的直接输入与读取者另见 `shape_drivers`。八项入口均支持 `fields`、`bt.help`、`bt.call` 与 `bt.batch`。
+
+**对照求值**　`fcurves` 的 `time_basis="ACTION"` 表示直接采样曲线。条带的 `influence`、`strip_time` 是原始字段，不能单独推出当前贡献。需要最终姿势时，在已核准的当前场景帧调用 `bt.pose_bones(uid=rig_uid, bone="Root", space="WORLD", fields=["evaluated_basis", "matrix", "head", "tail"])`。`evaluated_basis` 保持通道基矩阵的含义，`matrix`、`head`、`tail` 按指定空间读取约束后的结果。见[多槽与条带对照](../docs/PHASE_FOUR_ANIMATION.md)。
 
 ## 骨架、集合、姿势与约束
 

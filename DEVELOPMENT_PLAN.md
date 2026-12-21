@@ -1,6 +1,6 @@
 # BlenderTools 开发计划
 
-**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)、[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)、[形态键与驱动](docs/PHASE_THREE_SHAPE.md)、[姿势依赖与局部编辑](docs/PHASE_THREE_POSE_EDIT.md)和[约束调整与恢复](docs/PHASE_THREE_CONSTRAINT_EDIT.md)六批已验收。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
+**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)、[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)、[形态键与驱动](docs/PHASE_THREE_SHAPE.md)、[姿势依赖与局部编辑](docs/PHASE_THREE_POSE_EDIT.md)和[约束调整与恢复](docs/PHASE_THREE_CONSTRAINT_EDIT.md)六批已验收并完成[覆盖复核](docs/PHASE_THREE_REVIEW.md)。第四阶段已完成[动作、槽位、曲线与 NLA 检查](docs/PHASE_FOUR_ANIMATION.md)。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
 
 ## 目标与判断依据
 
@@ -82,13 +82,17 @@
 
 **第六批完成**　`constraint_dependencies` 和 `plan_constraint_edit` 已通过[双骨架简单约束调整验收](docs/PHASE_THREE_CONSTRAINT_EDIT.md)。实测复制位置、旋转及缩放，比较影响值、目标空间和顺序对最终姿势与线性蒙皮的作用。分别核对参数写入、整栈结果、完整复制目标差距和逆序恢复。
 
-下一步复核第三阶段六批覆盖，标记仍未验证的指定空间反求、复杂 IK、自动分配与剪枝，再按第四阶段计划核查动作归属、绑定槽、曲线和 NLA。
+[第三阶段覆盖复核](docs/PHASE_THREE_REVIEW.md)确认已测范围通过。任意指定空间反求、复杂 IK、自动分配与剪枝仍待专项验收。
 
 - 枚举骨架层级、骨骼集合、静止姿势、编辑骨骼和姿势骨骼。按目标空间读写变换，检查旋转模式、锁、约束、驱动、父级和骨架对象自身变换。记录直接驱动值与实际求值结果。
 - 绑定和蒙皮先提供检查及预览。检测未绑定顶点、无对应骨骼的组、超限影响、权重和与锁定组。分开处理变形骨和辅助骨。形态键保留基础形态、相对关系、滑块与驱动。
 - **样例与验收**　使用两套比例不同的合成骨架、带 IK 或复制约束的链、锁定权重和形态键。比较末端误差、角差、形变结果与未选顶点。不可达或受约束姿势允许报告部分完成，不得虚报成功。
 
 ### 4. 动作、曲线、NLA 与重定向
+
+**首批检查**　`animation`、`actions`、`action_slots`、`action_bindings`、`fcurves`、`keyframes`、`nla_tracks`、`nla_strips` 已接入[统一帮助与调用](BlenderTools/README.md#动作绑定与动画检查)。[首批台架](docs/PHASE_FOUR_ANIMATION.md)按动作时间检查双槽曲线与手柄，在分数场景帧核对约束后的世界骨端，并独立核对 NLA、共享形态键和另存重开。
+
+下一批优先定义区间复制与移动的只读预检，明确槽、路径、端点、时间映射、重叠和冲突策略。先验证快照及非目标曲线保护，再进入可恢复写入。支撑点漂移和跨角色重定向另验。
 
 - 以本机 5.1 构建为准。明确区分 Action、槽位、层、片段、通道集合、曲线和实际目标。查询不创建槽位或缺失通道。处理多对象共用动作、形态键动画、关键帧插值、句柄、外推、循环和驱动。
 - 区间复制与移动先快照完整源数据。重叠区间、端点、关键帧冲突、分数帧、NLA 时间映射、混合、静音与重复要有明确策略。求值采样与原始键单列。跨角色先做层级、参考姿势、映射、根运动和比例检查。
