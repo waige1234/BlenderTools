@@ -1,0 +1,49 @@
+"""离线检查实机验收工具的目录和文件归属保护。"""
+
+import hashlib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from tools import run_blender_test as runner
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        self.names = ("baseline.blend", "twin.blend")
+        self.result = {"files": {}}
+        for name in self.names:
+            (self.folder / name).write_bytes(name.encode())
+            self.result["files"][name] = hashlib.sha256(name.encode()).hexdigest()
+        (self.folder / "result.json").write_text("{}", encoding="utf-8")
+
+    def test_existing_output_rejected_before_launch(self):
+        with patch.object(runner.subprocess, "Popen") as launch:
+            with self.assertRaises(FileExistsError):
+                runner.run(Path(__file__), self.folder)
+            launch.assert_not_called()
+
+    def test_changed_file_retains_entire_pair(self):
+        self.assertEqual(len(runner.verify_files(self.folder, self.result)), 2)
+        (self.folder / self.names[1]).write_bytes(b"changed")
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result)
+        self.assertTrue(all((self.folder / name).is_file() for name in self.names))
+
+    def test_unexpected_path_or_receipt_is_rejected(self):
+        extra = self.folder / "extra"
+        extra.touch()
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result)
+        extra.unlink()
+        self.result["files"]["../unknown"] = ""
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result)
+
+
+if __name__ == "__main__":
+    unittest.main()

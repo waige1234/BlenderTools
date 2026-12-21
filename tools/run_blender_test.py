@@ -1,0 +1,85 @@
+"""显式运行独立的第一阶段 Blender 验收。只接收程序路径和新目录，不接收作品。"""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+from time import monotonic
+
+
+def verify_files(folder, result):
+    """先核对整组身份，出现意外内容时保留现场。"""
+    names = {"baseline.blend", "twin.blend"}
+    if (set(result["files"]) != names or
+            {p.name for p in folder.iterdir()} != names | {"result.json"}):
+        raise RuntimeError("临时文件清单不符，未清理。")
+    files = [folder / name for name in sorted(names)]
+    for path in files:
+        if (not path.is_file() or path.is_symlink() or path.resolve().parent != folder
+                or hashlib.sha256(path.read_bytes()).hexdigest() != result["files"][path.name]):
+            raise RuntimeError("临时文件身份或指纹不符，未清理。")
+    return files
+
+
+def run(blender, output):
+    exe = blender.resolve(strict=True)
+    script = Path(__file__).resolve().parents[1] / "tests" / "blender_phase_one.py"
+    root = output.absolute()
+    root.mkdir(parents=True, exist_ok=False)
+    root = root.resolve()
+    sample, profile, temp = (root / d for d in ("sample", "profile", "temp"))
+    for folder in (sample, profile, temp):
+        folder.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BLENDER_USER_")}
+    env.update(BLENDER_USER_RESOURCES=str(profile), TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp))
+    cmd = [str(exe), "--background", "--factory-startup", "--disable-autoexec", "--offline-mode",
+           "--python-exit-code", "1", "--python", str(script), "--", str(sample)]
+    started = datetime.now(timezone.utc).isoformat()
+    start = monotonic()
+    with subprocess.Popen(cmd, env=env, cwd=root, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as process:
+        try:
+            raw, _ = process.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            # 这是本次创建的独立进程，禁止将超时请求重发到编辑器。
+            process.kill()
+            process.wait(timeout=5)
+            raise
+    elapsed = round((monotonic() - start) * 1000)
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    marker = "BT_PHASE_ONE="
+    receipts = [line[len(marker):] for line in lines if line.startswith(marker)]
+    if process.returncode or len(receipts) != 1:
+        raise RuntimeError(f"验收失败，退出码 {process.returncode}，保留现场。\n" + "\n".join(lines[-18:]))
+    receipt = sample / "result.json"
+    if not receipt.is_file() or receipt.is_symlink() or receipt.resolve().parent != sample:
+        raise RuntimeError("回执文件身份不符，保留现场。")
+    result = json.loads(receipt.read_text(encoding="utf-8"))
+    if result != json.loads(receipts[0]) or result["pid"] != process.pid or result["ok"] is not True:
+        raise RuntimeError("进程与结果回执不匹配，保留现场。")
+    files = verify_files(sample, result)
+    for path in files:
+        path.unlink()
+    for directory in (temp, profile):
+        if not any(directory.iterdir()):
+            directory.rmdir()
+    report = {
+        "started_utc": started, "elapsed_ms": elapsed, "exit_code": process.returncode,
+        "result": result, "removed": [p.name for p in files if not p.exists()],
+        "remaining": sorted(p.relative_to(root).as_posix() for p in root.rglob("*")),
+    }
+    with (root / "receipt.json").open("x", encoding="utf-8") as fp:
+        json.dump(report, fp, indent=2, ensure_ascii=False)
+        fp.write("\n")
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--blender", type=Path, required=True, help="可信 Blender 可执行文件")
+    parser.add_argument("--output", type=Path, required=True, help="本次新建的私有验收目录")
+    args = parser.parse_args()
+    print(json.dumps(run(args.blender, args.output), ensure_ascii=False))

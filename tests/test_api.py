@@ -1,0 +1,141 @@
+"""不连接宿主。核对离线发现、预检、逐项回执和时限。"""
+
+import inspect
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+import BlenderTools as bt
+from BlenderTools import _core
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        modules = patch.dict(sys.modules, {"bpy": None})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def test_help_matches_shortcuts_without_host(self):
+        rows = bt.catalog()
+        self.assertEqual({r["name"] for r in rows}, {"scene", "objects", "mesh"})
+        for row in rows:
+            tool = row["name"]
+            doc = bt.help(tool)
+            self.assertEqual(row["signature"], tool + str(inspect.signature(getattr(bt, tool))))
+            self.assertEqual(row["signature"], doc["signature"])
+            self.assertTrue(doc["read_only"])
+            self.assertTrue(set(doc["default_fields"]) <= set(doc["fields"]))
+            self.assertTrue(doc["description"])
+            self.assertEqual(bt.call(tool, **doc["example"]["args"])["error"]["code"], "NO_HOST")
+            json.dumps(doc, allow_nan=False)
+        self.assertEqual(bt.catalog("absent123"), [])
+        self.assertIn("mesh", [r["name"] for r in bt.catalog("MeSH")])
+        bt.help("mesh")["example"]["args"]["fields"].clear()
+        self.assertTrue(bt.help("mesh")["example"]["args"]["fields"])
+
+    def test_offline_command(self):
+        def invoke(*args):
+            p = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "BlenderTools", *args],
+                               cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                               encoding="utf-8", timeout=10)
+            self.assertFalse(p.stderr)
+            return p.returncode, json.loads(p.stdout)
+        self.assertEqual(invoke(), (0, bt.catalog()))
+        self.assertEqual(invoke("catalog", "scene"), (0, bt.catalog("scene")))
+        self.assertEqual(invoke("help", "mesh"), (0, bt.help("mesh")))
+        self.assertEqual(invoke("help", "_read")[0], 2)
+
+    def test_help_on_legacy_stdout(self):
+        p = subprocess.run([sys.executable, "-B", "-m", "BlenderTools", "help", "mesh"],
+                           cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=10,
+                           env={**os.environ, "PYTHONIOENCODING": "cp1252"}, check=True)
+        self.assertEqual(json.loads(p.stdout), bt.help("mesh"))
+
+    def test_only_registered_tools(self):
+        for name in ("", "objects()", "help", "batch", "_read", "__dict__", None, []):
+            for fn in (bt.call, bt.help):
+                self.assertEqual(fn(name)["error"]["code"], "UNKNOWN_TOOL")
+        self.assertEqual(bt.catalog(1)["error"]["code"], "INVALID_ARGUMENT")
+        self.assertEqual(bt.scene(), bt.call("scene"))
+        self.assertEqual(bt.objects(bad=1)["error"]["code"], "INVALID_ARGUMENT")
+
+    def test_preflight_rejects_bad_values_without_bpy(self):
+        for tool, args in (
+            ("mesh", {"uid": False}), ("mesh", {"uid": 0}), ("mesh", {"name": ""}),
+            ("objects", {"scope": "BAD"}), ("objects", {"type": "BAD"}),
+            ("objects", {"visible": 1}), ("objects", {"selected": "false"}),
+            ("objects", {"collection": []}), ("objects", {"offset": -1}),
+            ("objects", {"offset": True}), ("objects", {"limit": 1.5}),
+            ("scene", {"limit": True}), ("scene", {"limit": 0}), ("scene", {"limit": 101}),
+            ("scene", {"fields": "mode"}), ("scene", {"fields": []}),
+            ("scene", {"fields": ["mode", "mode"]}), ("mesh", {"fields": ["unknown"]}),
+            ("mesh", {"fields": [{}]}),
+        ):
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(bt.call(tool, **args)["error"]["code"], "INVALID_ARGUMENT")
+
+    def test_batch_structure_and_no_partial_read_on_preflight_failure(self):
+        for steps in (None, {}, [], [{"tool": "mesh"}] * 33):
+            self.assertEqual(bt.batch(steps)["error"]["code"], "INVALID_BATCH")
+        for bad in (None, {}, {"tool": "other"}, {"tool": "scene", "unknown": 1},
+                    {"tool": "mesh", "args": []}, {"tool": "mesh", "args": {0: 1}},
+                    {"tool": "objects", "args": {"limit": 0}},
+                    {"tool": "scene", "args": {"timeout": 10}}):
+            with self.subTest(step=bad), patch.object(bt, "_read") as read:
+                r = bt.batch([{"tool": "scene"}, bad, {"tool": "mesh"}])
+                read.assert_not_called()
+                self.assertFalse(r["ok"])
+                self.assertFalse(r["atomic"])
+                self.assertEqual((r["requested"], r["completed"], r["failed_index"]), (3, 0, 1))
+                self.assertEqual(r["phase"], "preflight")
+                self.assertEqual([v["status"] for v in r["results"]], ["skipped", "error", "skipped"])
+
+    def test_batch_stops_on_host_failure(self):
+        with patch.dict(bt.QUERIES, {"scene": lambda: lambda: {"x": 0}}):
+            r = bt.batch([{"tool": "scene"}, {"tool": "objects"}, {"tool": "scene"}])
+            self.assertEqual((r["phase"], r["completed"], r["failed_index"]), ("read", 1, 1))
+            self.assertEqual([v["status"] for v in r["results"]], ["ok", "error", "skipped"])
+            self.assertEqual(r["results"][0]["data"], {"x": 0})
+            self.assertEqual(r["results"][1]["error"]["code"], "NO_HOST")
+
+    def test_timeouts_and_budget_release(self):
+        for bad in (True, 0, -1, 3601, None, float("nan"), float("inf"), "5"):
+            self.assertEqual(bt.scene(timeout=bad)["error"]["code"], "INVALID_ARGUMENT")
+            self.assertEqual(bt.batch([{"tool": "scene"}], timeout=bad)["completed"], 0)
+        now = [0.0]
+        def slow():
+            now[0] += 0.6
+            return {}
+        with patch.object(_core, "monotonic", side_effect=lambda: now[0]), \
+                patch.dict(bt.QUERIES, {"scene": lambda: slow}):
+            r = bt.batch([{"tool": "scene"}] * 3, timeout=1)
+            self.assertEqual(r["error"]["code"], "TIMEOUT")
+            self.assertEqual(r["completed"], 1)
+            self.assertEqual(r["results"][-1]["status"], "skipped")
+            self.assertEqual(bt.scene(timeout=0.5)["error"]["code"], "TIMEOUT")
+            self.assertTrue(bt.scene(timeout=1)["ok"])
+
+    def test_worker_cannot_read_bpy(self):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(bt.scene).result(timeout=5)
+        self.assertEqual(result["error"]["code"], "WRONG_THREAD")
+
+    def test_unsafe_results_and_exception_text_do_not_escape(self):
+        def broken():
+            raise RuntimeError("secret_path")
+        for read, expected in ((broken, "HOST_ERROR"), (lambda: {"x": object()}, "INVALID_RESULT"),
+                               (lambda: {"x": "\udcff"}, "INVALID_RESULT"),
+                               (lambda: {"x": float("nan")}, "INVALID_RESULT")):
+            with patch.dict(bt.QUERIES, {"scene": lambda: read}):
+                r = bt.scene()
+                self.assertEqual(r["error"]["code"], expected)
+                self.assertNotIn("secret_path", json.dumps(r, allow_nan=False))
+
+
+if __name__ == "__main__":
+    unittest.main()

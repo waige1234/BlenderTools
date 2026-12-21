@@ -2,20 +2,36 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第零阶段只读审计已完成。** 在 Blender 5.1.2 复核了场景、单网格和角色为空的情况。[审计记录](docs/PHASE_ZERO.md)列出实测边界、三轮成本和复测步骤。已有离线清单比较工具，尚无可安装包、扩展或 BlenderTools 宿主 API。
+**第一阶段已通过 Blender 5.1.2 验收。** 提供场景摘要、分页对象查询、原始网格与共享者统计。可用普通 Python 离线查帮助。宿主查询在 Blender 主线程中执行，无需安装扩展或启动新服务。
+
+在仓库根目录查签名和字段。
+
+```sh
+python -B -X utf8 -m BlenderTools
+python -B -X utf8 -m BlenderTools help objects
+```
+
+在能导入本库的 Blender 中，获取首批可见网格及其数据身份。
+
+```python
+import BlenderTools as bt
+result = bt.objects(type="MESH", visible=True, limit=10, fields=["name", "uid", "data_uid"])
+```
+
+[加载与调用示例](BlenderTools/README.md) · [第一阶段实机数据和限制](docs/PHASE_ONE.md)
 
 ## 从这里开始
 
 1. 在 Codex 打开包含本文件的项目根目录。内层同名目录预留给 Python 包。
 2. 本机接手先按根目录 `AGENTS.md` 读取项目记忆与交接资料。私人配置和交接记录不随 Git 克隆。独立副本从[开发计划](DEVELOPMENT_PLAN.md)开始。
 3. 复测时重新核对宿主和可用工具。先做小范围只读查询。缺少合适对象时记录空状态，不在用户文件中创建样例。
-4. 对照[验收模板](docs/VALIDATION_TEMPLATE.md)记录证据。下一批优先做场景摘要、有限数量的对象查询和原始网格统计。
+4. 对照[验收模板](docs/VALIDATION_TEMPLATE.md)记录证据。共用网格、编辑态和求值结果需要分开核对。
 
 ## 工作区
 
 | 入口 | 用途 |
 |---|---|
-| [BlenderTools/](BlenderTools/README.md) | Python 包和宿主适配设计 |
+| [BlenderTools/](BlenderTools/README.md) | 只读 Python 接口、字段与分页示例 |
 | [Extensions/](Extensions/README.md) | 可选 Blender 扩展，评估后再决定是否需要 |
 | [tests/](tests/README.md) | 离线、交互、后台与往返验证 |
 | [离线清单比较](tools/audit_catalog.py) | 用普通 Python 比较两份客户端清单的工具名称与输入声明 |
