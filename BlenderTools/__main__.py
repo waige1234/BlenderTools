@@ -7,7 +7,7 @@ from . import catalog, help
 
 
 def main():
-    parser = argparse.ArgumentParser(description="离线查看 BlenderTools 的只读查询。")
+    parser = argparse.ArgumentParser(description="离线查看 BlenderTools 接口和读写属性。")
     commands = parser.add_subparsers(dest="command")
     listing = commands.add_parser("catalog", help="列出签名，可按名称或说明过滤")
     listing.add_argument("query", nargs="?")

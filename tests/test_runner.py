@@ -41,6 +41,8 @@ class RunnerTests(unittest.TestCase):
         del self.result["files"]["twin.blend"]
         self.assertEqual(runner.verify_files(self.folder, self.result, phase=2),
                          [self.folder / "baseline.blend"])
+        self.assertEqual(runner.verify_files(self.folder, self.result, phase="modeling"),
+                         [self.folder / "baseline.blend"])
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase=1)
 

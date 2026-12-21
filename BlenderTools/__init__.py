@@ -1,5 +1,6 @@
-"""BlenderTools 的只读入口。导入、查询签名和参数预检均不加载 bpy。"""
+"""BlenderTools 公共入口。导入、查询签名和参数预检均不加载 bpy。"""
 
+from collections import ChainMap
 from copy import deepcopy
 import inspect
 import json
@@ -8,8 +9,17 @@ import threading
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
 from ._queries import DEFAULT_FIELDS, FIELDS, OBJECT_TYPES, QUERIES
+from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
+from ._plans import PLANNERS
+from ._changes import WRITES
 
-__all__ = ["catalog", "help", "call", "batch", *QUERIES]
+QUERIES["modifiers"] = modifiers
+QUERIES.update(PLANNERS)
+DEFAULT_FIELDS["modifiers"] = MODIFIER_DEFAULT_FIELDS
+FIELDS["modifiers"] = MODIFIER_FIELDS
+
+_TOOLS = ChainMap(WRITES, QUERIES)
+__all__ = ["catalog", "help", "call", "batch", *_TOOLS]
 _DEFAULT_TIMEOUT = 5.0
 _MAX_STEPS = 32
 _EXAMPLES = {
@@ -18,6 +28,12 @@ _EXAMPLES = {
     "mesh": {"fields": ["vertices", "polygons", "uv_layers", "shared", "objects"]},
     "topology": {"limit": 5, "fields": ["source", "boundary_edges", "non_manifold_edges"]},
     "uv": {"fields": ["source", "layer", "islands", "marked_seams", "split_edges"]},
+    "modifiers": {"limit": 5, "fields": ["index", "name", "type", "show_viewport", "settings"]},
+    "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
+    "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
+    "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
+    "model": {"plan": "<plan_* 返回的 data 字典>", "keep": False},
+    "restore_model": {"token": "<model 保留时返回的 recovery>"},
 }
 
 
@@ -44,38 +60,41 @@ def _signature(fn):
 
 
 def catalog(query=None):
-    """按名称或说明检索公开的只读查询，返回短签名列表。"""
+    """按名称或说明检索公开接口，返回短签名和只读标记。"""
     if query is not None and not isinstance(query, str):
         return _error("INVALID_ARGUMENT", "query 必须为字符串或 None。")
     text = (query or "").casefold()
-    return [{"name": name, "signature": name + str(_signature(fn)), "read_only": True}
-            for name, fn in QUERIES.items() if text in (name + " " + (fn.__doc__ or "")).casefold()]
+    return [{"name": name, "signature": name + str(_signature(fn)), "read_only": name not in WRITES}
+            for name, fn in _TOOLS.items() if text in (name + " " + (fn.__doc__ or "")).casefold()]
 
 
 def help(tool):
     """离线获取单项签名、使用条件、可选字段、示例和时限。"""
-    if not isinstance(tool, str) or tool not in QUERIES:
-        return _error("UNKNOWN_TOOL", "请使用 catalog 中的查询名。")
-    fn = QUERIES[tool]
+    if not isinstance(tool, str) or tool not in _TOOLS:
+        return _error("UNKNOWN_TOOL", "请使用 catalog 中的工具名。")
+    fn = _TOOLS[tool]
     return {
-        "name": tool, "signature": tool + str(_signature(fn)), "read_only": True,
-        "requires": "Blender 主线程，当前场景与视图层",
+        "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
+        "batch": tool not in WRITES,
+        "requires": ("Blender 主线程，当前视图层内的对象模式网格" if tool in PLANNERS or tool in WRITES
+                     else "Blender 主线程，当前场景与视图层"),
         "description": inspect.getdoc(fn),
-        "fields": list(FIELDS[tool]),
-        "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS[tool])),
+        "fields": list(FIELDS.get(tool, ())),
+        "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS.get(tool, ()))),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv") else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
-        "limit": [1, 100], "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用。",
+        **({"limit": [1, 100]} if tool in FIELDS else {}),
+        "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }
 
 
 def _prepare(name, args):
-    if not isinstance(name, str) or name not in QUERIES:
-        raise QueryError("UNKNOWN_TOOL", "请使用 catalog 中的查询名。")
+    if not isinstance(name, str) or name not in _TOOLS:
+        raise QueryError("UNKNOWN_TOOL", "请使用 catalog 中的工具名。")
     if not isinstance(args, dict) or not all(isinstance(k, str) for k in args):
         raise QueryError("INVALID_ARGUMENT", "args 必须为字符串键字典。")
-    fn = QUERIES[name]
+    fn = _TOOLS[name]
     try:
         inspect.signature(fn).bind(**args)
     except TypeError as exc:
@@ -97,10 +116,17 @@ def _read(operation):
 
 
 def call(tool, /, *, timeout=_DEFAULT_TIMEOUT, **args):
-    """预检后读取一项。成功看 data，失败看 error.code。"""
+    """预检后执行单项。成功看 data，失败看 error.code。"""
     try:
         with time_budget(timeout):
-            return _read(_prepare(tool, args))
+            operation = _prepare(tool, args)
+            if tool in WRITES:
+                if threading.current_thread() is not threading.main_thread():
+                    raise QueryError("WRONG_THREAD", "建模只能在主线程执行。")
+                # 写入自行在保留结果之前校验时限，禁止在提交后把成功回执改成超时。
+                check_time()
+                return {"ok": True, "data": operation()}
+            return _read(operation)
     except Exception as exc:
         return _failure(exc)
 
@@ -114,7 +140,7 @@ def batch(steps, *, timeout=_DEFAULT_TIMEOUT):
     results = report["results"]
     for i, step in enumerate(steps):
         name = step.get("tool") if isinstance(step, dict) else None
-        results.append({"index": i, "tool": name if isinstance(name, str) and name in QUERIES else None,
+        results.append({"index": i, "tool": name if isinstance(name, str) and name in _TOOLS else None,
                         "ok": False, "status": "skipped"})
     phase = "preflight"
     index = None
@@ -126,6 +152,8 @@ def batch(steps, *, timeout=_DEFAULT_TIMEOUT):
                 if (not isinstance(step, dict) or "tool" not in step
                         or set(step) - {"tool", "args"}):
                     raise QueryError("INVALID_STEP", "步骤需要 tool，另可提供 args。")
+                if isinstance(step["tool"], str) and step["tool"] in WRITES:
+                    raise QueryError("WRITE_IN_BATCH", "批量只支持查询和预检，写入须单项执行")
                 prepared.append(_prepare(step["tool"], step.get("args", {})))
             phase = "read"
             for index, operation in enumerate(prepared):
@@ -147,9 +175,11 @@ def _shortcut(name):
         return call(name, **args)
 
     query.__name__ = query.__qualname__ = name
-    query.__doc__ = QUERIES[name].__doc__
-    query.__signature__ = _signature(QUERIES[name])
+    fn = _TOOLS[name]
+    query.__doc__ = fn.__doc__
+    query.__signature__ = _signature(fn)
     return query
 
 
-scene, objects, mesh, topology, uv = (_shortcut(name) for name in ("scene", "objects", "mesh", "topology", "uv"))
+for _name in _TOOLS:
+    globals()[_name] = _shortcut(_name)

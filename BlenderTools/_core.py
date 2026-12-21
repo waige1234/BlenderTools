@@ -29,6 +29,16 @@ def checked(items):
 
 
 @contextmanager
+def recovery_scope():
+    """一旦开始补偿，原查询的截止时间不能把恢复截断。"""
+    token = _deadline.set(None)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+@contextmanager
 def time_budget(seconds):
     if (type(seconds) not in (int, float) or not 0 < seconds <= 3600
             or not isfinite(seconds)):

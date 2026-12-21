@@ -6,6 +6,8 @@
 python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
 ```
 
+[修改器栈](test_modifiers.py)和[建模预检与恢复](test_modeling.py)也在上述离线测试内。建模效果使用下方第三个命令核验。
+
 ## 显式后台实测
 
 在仓库根目录运行以下命令，替换为可信 Blender 程序的实际路径。每次选择一个**尚不存在**的新目录。此命令会启动独立后台进程、生成合成文件并测试写入与恢复。不要向它传入用户作品。
@@ -13,9 +15,12 @@ python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
 ```sh
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --output ".local/reports/run-001"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase 2 --output ".local/reports/run-002"
+python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase modeling --output ".local/reports/run-003"
 ```
 
 [运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。默认运行[第一阶段](blender_phase_one.py)，创建两个合成文件并检查基础查询和变换恢复。`--phase 2` 运行[网格对照](blender_phase_two.py)，创建一份合成基线，切换编辑模式、增加并移除一个未同步顶点，复查求值与恢复。两组均只在独立进程操作。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次合成文件，保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。超时上限为 120 秒，只终止本次启动的子进程。
+
+`--phase modeling` 运行[第二批合成样例](blender_modeling.py)。使用共享方盒、相交的切割器和带 UV、形态键、权重的独立方盒，分别核对两种栈序、布尔三种运算和倒角。注入超时、配置异常、修改器参数及驱动冲突，核对回读和恢复。仅创建一份 `baseline.blend`，使用相同的独立目录和清理规则。[完整结果](../docs/PHASE_TWO_MODELING.md)。
 
 ## 覆盖计划
 

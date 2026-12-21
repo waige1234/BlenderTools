@@ -2,7 +2,7 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第二阶段首批检查已通过 Blender 5.1.2 实机验收。** 可查询场景、分页筛选对象、核对共享者，并检查原始网格、编辑中 BMesh 和修改器求值网格的数量、边界、拓扑与 UV。公开接口均为只读。普通 Python 可离线查帮助，宿主查询在 Blender 主线程中执行，无需安装扩展或启动新服务。
+**第二阶段的修改器与可恢复建模已通过 Blender 5.1.2 实机验收。** 可查询场景、对象、共享者、三种来源的网格、拓扑、UV 和修改器栈。顺序调整、布尔及倒角先只读预检，再单独执行。`model` 和 `restore_model` 会写入，默认预演也会临时改变场景。普通 Python 可离线查帮助，宿主操作在 Blender 主线程中执行，无需安装扩展或启动新服务。
 
 在仓库根目录查签名和字段。
 
@@ -11,6 +11,8 @@ python -B -X utf8 -m BlenderTools
 python -B -X utf8 -m BlenderTools help objects
 python -B -X utf8 -m BlenderTools help topology
 python -B -X utf8 -m BlenderTools help uv
+python -B -X utf8 -m BlenderTools help modifiers
+python -B -X utf8 -m BlenderTools help plan_boolean
 ```
 
 在能导入本库的 Blender 中，获取首批可见网格及其数据身份。
@@ -20,7 +22,7 @@ import BlenderTools as bt
 result = bt.objects(type="MESH", visible=True, limit=10, fields=["name", "uid", "data_uid"])
 ```
 
-[加载与调用示例](BlenderTools/README.md) · [第二阶段三种网格来源对照](docs/PHASE_TWO.md) · [第一阶段基础查询](docs/PHASE_ONE.md)
+[加载与调用示例](BlenderTools/README.md) · [修改器顺序与建模恢复](docs/PHASE_TWO_MODELING.md) · [三种网格来源对照](docs/PHASE_TWO.md) · [基础查询](docs/PHASE_ONE.md)
 
 ## 从这里开始
 
@@ -33,7 +35,7 @@ result = bt.objects(type="MESH", visible=True, limit=10, fields=["name", "uid", 
 
 | 入口 | 用途 |
 |---|---|
-| [BlenderTools/](BlenderTools/README.md) | 只读 Python 接口、字段与分页示例 |
+| [BlenderTools/](BlenderTools/README.md) | Python 只读查询、分页、预检、建模与恢复 |
 | [Extensions/](Extensions/README.md) | 可选 Blender 扩展，评估后再决定是否需要 |
 | [tests/](tests/README.md) | 离线、交互、后台与往返验证 |
 | [离线清单比较](tools/audit_catalog.py) | 用普通 Python 比较两份客户端清单的工具名称与输入声明 |

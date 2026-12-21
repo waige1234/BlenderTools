@@ -13,6 +13,7 @@ from time import monotonic
 _STAGES = {
     1: ("one", {"baseline.blend", "twin.blend"}),
     2: ("two", {"baseline.blend"}),
+    "modeling": ("modeling", {"baseline.blend"}),
 }
 
 
@@ -33,7 +34,8 @@ def verify_files(folder, result, phase=1):
 def run(blender, output, phase=1):
     label, _ = _STAGES[phase]
     exe = blender.resolve(strict=True)
-    script = Path(__file__).resolve().parents[1] / "tests" / f"blender_phase_{label}.py"
+    stem = "modeling" if phase == "modeling" else f"phase_{label}"
+    script = Path(__file__).resolve().parents[1] / "tests" / f"blender_{stem}.py"
     root = output.absolute()
     root.mkdir(parents=True, exist_ok=False)
     root = root.resolve()
@@ -57,7 +59,7 @@ def run(blender, output, phase=1):
             raise
     elapsed = round((monotonic() - start) * 1000)
     lines = raw.decode("utf-8", errors="replace").splitlines()
-    marker = f"BT_PHASE_{label.upper()}="
+    marker = f"BT_{stem.upper()}="
     receipts = [line[len(marker):] for line in lines if line.startswith(marker)]
     if process.returncode or len(receipts) != 1:
         raise RuntimeError(f"验收失败，退出码 {process.returncode}，保留现场。\n" + "\n".join(lines[-18:]))
@@ -88,6 +90,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blender", type=Path, required=True, help="可信 Blender 可执行文件")
     parser.add_argument("--output", type=Path, required=True, help="本次新建的私有验收目录")
-    parser.add_argument("--phase", type=int, choices=sorted(_STAGES), default=1, help="验收阶段，默认 1")
+    parser.add_argument("--phase", choices=["1", "2", "modeling"], default="1", help="验收阶段，默认 1")
     args = parser.parse_args()
-    print(json.dumps(run(args.blender, args.output, args.phase), ensure_ascii=False))
+    phase = args.phase if args.phase == "modeling" else int(args.phase)
+    print(json.dumps(run(args.blender, args.output, phase), ensure_ascii=False))

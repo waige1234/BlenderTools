@@ -1,0 +1,272 @@
+"""只改动已预检的对象级修改器。保留的恢复记录只含短值，不跨请求缓存 RNA。"""
+
+from array import array
+from contextlib import contextmanager
+from copy import deepcopy
+from secrets import token_hex
+
+from ._core import QueryError, check_time, recovery_scope
+from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, resolve, stack
+from ._queries import _invalid
+
+
+_pending = {}
+_busy = False
+
+
+@contextmanager
+def _exclusive():
+    global _busy
+    if _busy:
+        raise QueryError("BUSY", "正在执行建模或恢复，禁止递归写入")
+    _busy = True
+    try:
+        yield
+    finally:
+        _busy = False
+
+
+def _conflict():
+    raise QueryError("RESTORE_CONFLICT", "现场已改变，未继续覆盖，请重新检查修改器栈")
+
+
+def _match(condition):
+    if not condition:
+        raise QueryError("CHANGE_MISMATCH", "实际写入与预期不符")
+
+
+def _restore_active(obj, previous):
+    if active(obj) == previous:
+        return
+    if previous is None:
+        obj.modifiers.active = None
+    else:
+        candidate = next((m for m in obj.modifiers if _modifier_id(m) == previous), None)
+        if candidate is None:
+            _conflict()
+        obj.modifiers.active = candidate
+    if active(obj) != previous:
+        _conflict()
+
+
+def _configure(mod, spec, operand):
+    if spec["action"] == "BOOLEAN":
+        mod.operand_type = "OBJECT"
+        mod.solver = "EXACT"
+        mod.material_mode = "INDEX"
+        mod.operation = spec["operation"]
+        mod.object = operand
+        _match(mod.object == operand and mod.operation == spec["operation"] and
+               mod.solver == "EXACT" and mod.operand_type == "OBJECT" and mod.material_mode == "INDEX")
+    else:
+        mod.affect = "EDGES"
+        mod.limit_method = "NONE"
+        mod.offset_type = "OFFSET"
+        mod.use_clamp_overlap = True
+        mod.width = spec["width"]
+        mod.segments = spec["segments"]
+        _match(mod.affect == "EDGES" and mod.limit_method == "NONE" and mod.offset_type == "OFFSET"
+               and mod.use_clamp_overlap and mod.width == array("f", [spec["width"]])[0]
+               and mod.segments == spec["segments"])
+    _match(mod.show_viewport and mod.show_render)
+
+
+def _write(obj, operand, record):
+    """记录实际新增项，移动只接受精确的目标排列，不依赖 API 的返回状态。"""
+    mods = obj.modifiers
+    spec = record["spec"]
+    old = record["original"]
+    if spec["action"] == "MOVE":
+        order = old.copy()
+        order.insert(spec["to_index"], order.pop(record["from_index"]))
+        record["expected"] = order
+        mods.move(record["from_index"], spec["to_index"])
+    else:
+        mod = mods.new(spec["name"], spec["action"])
+        record["created"] = _modifier_id(mod)
+        try:
+            _match(mod.name == spec["name"] and mod.type == spec["action"])
+            _configure(mod, spec, operand)
+        finally:
+            rows = stack(obj)
+            if rows[:-1] == old and rows[-1][:4] == record["created"]:
+                record["expected"] = rows
+    _match(stack(obj) == record["expected"])
+    if record["active"] is not None:
+        _restore_active(obj, record["active"])
+    record["post_active"] = active(obj)
+
+
+def _check_state(record, obj):
+    if stack(obj) != record["expected"] or active(obj) != record["post_active"]:
+        _conflict()
+
+
+def _verified_base(record):
+    bpy, scene, layer, obj, operand = resolve(record["spec"])
+    if _base(bpy, scene, layer, obj, operand)[0] != record["base"]:
+        _conflict()
+    return bpy, layer, obj
+
+
+def _verify_change(record):
+    bpy, layer, obj = _verified_base(record)
+    _check_state(record, obj)
+    after = measure(bpy, layer, obj)
+    # 求值可触发宿主回调，核验后重新定位，避免沿用回调之前的对象引用。
+    _, _, obj = _verified_base(record)
+    _check_state(record, obj)
+    return after
+
+
+def _reverse(record, layer, obj):
+    spec = record["spec"]
+    old = record["original"]
+    rows = stack(obj)
+    if rows != old:
+        if rows != record["expected"]:
+            _conflict()
+        if "post_active" in record and active(obj) != record["post_active"]:
+            _conflict()
+        if spec["action"] == "MOVE":
+            obj.modifiers.move(spec["to_index"], record["from_index"])
+        else:
+            added = obj.modifiers[-1]
+            if _modifier_id(added) != record["created"] or rows[:-1] != old:
+                _conflict()
+            obj.modifiers.remove(added)
+    if stack(obj) != old:
+        _conflict()
+    _restore_active(obj, record["active"])
+    layer.update()
+    bpy, layer, obj = _verified_base(record)
+    now = measure(bpy, layer, obj)
+    _, _, obj = _verified_base(record)
+    if now != record["before"] or stack(obj) != old or active(obj) != record["active"]:
+        raise QueryError("RESTORE_FAILED", "逆操作后读数未回到基线，请核对现场")
+    return now
+
+
+def _undo(record):
+    """显式恢复时先在时限内检查，自动补偿由调用方豁免时限。"""
+    started = False
+    try:
+        if "after" in record and _verify_change(record) != record["after"]:
+            _conflict()
+        _, layer, obj = _verified_base(record)
+        if "after" in record:
+            _check_state(record, obj)
+        check_time()
+        with recovery_scope():
+            started = True
+            return _reverse(record, layer, obj)
+    except Exception as exc:
+        code = exc.code if isinstance(exc, QueryError) else "RESTORE_FAILED"
+        if started:
+            code = "RESTORE_FAILED"
+        raise QueryError(code, "未能确认恢复，须核实现场后再处理", restored=False,
+                         recovery_started=started, cause=type(exc).__name__) from exc
+
+
+def _rebuild(plan):
+    if type(plan) is not dict or type(plan.get("args")) is not dict:
+        _invalid("plan", "须传入 plan_* 成功回执的完整 data")
+    args = plan["args"].copy()
+    action = args.pop("action", None)
+    if action not in ("MOVE", "BOOLEAN", "BEVEL"):
+        _invalid("plan", "未知建模动作")
+    try:
+        run = PLANNERS["plan_" + action.lower()](**args)
+        digest(plan)  # 只允许有限且可序列化的输入
+        supplied = deepcopy(plan)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        _invalid("plan", "计划格式错误或包含非有限数据")
+    return run, supplied
+
+
+def _execute(run, supplied, keep):
+    plan = run()
+    # JSON 中 1.0 可能经客户端变成 1。执行参数一律取重新生成且通过校验的计划。
+    if plan != supplied:
+        raise QueryError("STALE_PLAN", "计划与最新预检不符，请重新预检")
+    spec = plan["args"]
+    bpy, scene, layer, obj, operand = resolve(spec)
+    record = {"spec": spec, "before": plan["before"], "original": stack(obj),
+              "active": active(obj), "base": _base(bpy, scene, layer, obj, operand)[0],
+              "from_index": plan["change"].get("from_index"), "expected": None}
+    if digest((spec, record["base"], record["original"], record["active"],
+               plan.get("operand_before"))) != plan["guard"]:
+        raise QueryError("STALE_PLAN", "目标在执行前发生变化")
+    check_time()
+    try:
+        # 在一次同步调用内完成写入和身份登记，求值和验证仍受原时限约束。
+        with recovery_scope():
+            _write(obj, operand, record)
+        layer.update()
+        after = _verify_change(record)
+        record["after"] = after
+        result = {"uid": obj.session_uid, "action": spec["action"], "before": plan["before"],
+                  "after": after, "geometry_changed": after != plan["before"],
+                  "restored": False, "recovery": None}
+        digest(result)
+        check_time()
+        if keep:
+            token = token_hex(16)
+            _pending[token] = deepcopy(record)
+            result["recovery"] = token
+            return result
+    except Exception as error:
+        reason = error.code if isinstance(error, QueryError) else type(error).__name__
+        try:
+            with recovery_scope():
+                _undo(record)
+        except Exception as failure:
+            code = failure.code if isinstance(failure, QueryError) else "RESTORE_FAILED"
+            raise QueryError(code, "写入未完成且无法确认恢复，请检查现场", restored=False,
+                             cause=reason) from failure
+        code = error.code if isinstance(error, QueryError) else "CHANGE_FAILED"
+        raise QueryError(code, "写入未完成，已核实恢复到基线", restored=True, cause=reason) from error
+
+    with recovery_scope():
+        _undo(record)
+    result["restored"] = True
+    return result
+
+
+def model(*, plan, keep=False):
+    """执行 plan_* 返回的完整 data。默认临时写入并恢复，可能标脏文件，不能用于只读现场。
+
+    keep=True 保留可编辑修改器或新顺序，返回仅在当前模块会话可用的 recovery。
+    before 和 after 为实际求值，geometry_changed 指读数变化，仍需按任务核对效果。
+    """
+    if type(keep) is not bool:
+        _invalid("keep", "keep 须为布尔值")
+    run, supplied = _rebuild(plan)
+
+    def execute():
+        with _exclusive():
+            return _execute(run, supplied, keep)
+    return execute
+
+
+def restore_model(*, token):
+    """按本次 model(keep=True) 的 recovery 恢复。冲突时保留外部变化，禁止盲目重试。
+
+    恢复前检查目标、原始数据、栈与求值结果。成功后凭据失效，不重置文件脏标记。
+    """
+    if type(token) is not str or not token.strip():
+        _invalid("token", "token 须为本会话签发的恢复凭据")
+
+    def execute():
+        with _exclusive():
+            if token not in _pending:
+                raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已使用")
+            check_time()
+            record = _pending[token]
+            baseline = _undo(record)
+            del _pending[token]
+            return {"restored": True, "uid": record["spec"]["uid"], "baseline": baseline}
+    return execute
+
+
+WRITES = {"model": model, "restore_model": restore_model}

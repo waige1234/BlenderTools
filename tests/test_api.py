@@ -22,16 +22,20 @@ class ApiTests(unittest.TestCase):
 
     def test_help_matches_shortcuts_without_host(self):
         rows = bt.catalog()
-        self.assertEqual({r["name"] for r in rows}, {"scene", "objects", "mesh", "topology", "uv"})
+        self.assertEqual({r["name"] for r in rows},
+                         {"scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
+                          "plan_bevel", "plan_boolean", "model", "restore_model"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)
             self.assertEqual(row["signature"], tool + str(inspect.signature(getattr(bt, tool))))
             self.assertEqual(row["signature"], doc["signature"])
-            self.assertTrue(doc["read_only"])
+            self.assertEqual(doc["read_only"], tool not in ("model", "restore_model"))
+            self.assertEqual(doc["batch"], doc["read_only"])
             self.assertTrue(set(doc["default_fields"]) <= set(doc["fields"]))
             self.assertTrue(doc["description"])
-            self.assertEqual(bt.call(tool, **doc["example"]["args"])["error"]["code"], "NO_HOST")
+            if doc["read_only"]:
+                self.assertEqual(bt.call(tool, **doc["example"]["args"])["error"]["code"], "NO_HOST")
             json.dumps(doc, allow_nan=False)
         self.assertEqual(bt.catalog("absent123"), [])
         self.assertIn("mesh", [r["name"] for r in bt.catalog("MeSH")])

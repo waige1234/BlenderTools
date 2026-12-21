@@ -1,4 +1,4 @@
-# BlenderTools 只读接口
+# BlenderTools 查询、建模与恢复
 
 ## 离线发现与加载
 
@@ -6,12 +6,12 @@
 
 ```python
 import BlenderTools as bt
-print(bt.catalog())             # 公开查询及签名
+print(bt.catalog())             # 签名及 read_only 标记
 print(bt.catalog("mesh"))       # 名称或说明包含指定文字
 print(bt.help("objects"))       # 条件、字段、默认字段、枚举、示例
 ```
 
-也可用 `python -B -X utf8 -m BlenderTools help mesh`。帮助中的 `example` 可以直接作为一项批量请求。普通 Python 没有 Blender 时，调用合法查询会得到 `NO_HOST`，不会启动软件。
+也可用 `python -B -X utf8 -m BlenderTools help mesh`。`catalog` 和 `help` 标明 `read_only`。帮助中 `batch=True` 的示例可以放入批量请求。示例 UID 需换为本次实查的对象 UID。普通 Python 没有 Blender 时，调用合法查询会得到 `NO_HOST`，不会启动软件。
 
 在 Blender 中首次使用，先核准当前实例、工作文件与可信源码目录。若仓库根目录不在模块搜索路径，可在当前 Blender Python 会话临时加载。替换示例路径为含内层 `BlenderTools` 文件夹的**仓库根目录**。已加载同名模块时先核对来源，升级后使用干净会话重新验证。
 
@@ -37,7 +37,7 @@ result = bt.scene()
 
 ## 查询
 
-五个短入口与 `bt.call("查询名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。
+各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。`model` 和 `restore_model` 会写入，其他入口只读。
 
 ```python
 result = bt.scene(fields=["layer", "mode", "active", "selected", "frame", "fps_effective"])
@@ -105,6 +105,47 @@ result = bt.uv(limit=5, fields=["source", "layer", "layer_names", "islands",
 
 **读证据**　拓扑和 UV 默认检查整个目标（`scope="ALL"`），包括隐藏和未选中元素。各问题的 `count` 是总量，`indices` 是当前来源内的零基例子，`truncated` 表示还有更多。每项 `limit` 默认 10，范围 1 至 100。禁止直接把编辑或求值序号用于原始数据。查元数据、缺层或单查标记缝时跳过完整几何快照。请求几何诊断时仍可能扫描整个网格，`fields` 和 `limit` 主要控制回传。详见[判定规则与实测](../docs/PHASE_TWO.md)。
 
+## 修改器栈和只读预检
+
+```python
+import BlenderTools as bt
+result = bt.modifiers(limit=10, fields=["index", "name", "type", "show_viewport", "settings"])
+```
+
+`modifiers` 与 `mesh` 采用相同的对象定位方式。`items` 按实际栈顺序分页，索引从零开始。`active_index` 对应整个栈。`persistent_uid` 只在该对象的修改器栈内标识修改器。`owner_total` 统计全文件原网格使用对象，`shape_keys` 包含基形。`settings` 提供阵列、布尔、倒角、实体化、镜像、表面细分的常用参数，其余类型为 `None`。开关与实际效果分别核对。
+
+下列函数只生成计划。对象 UID 来自本次 `bt.objects` 或 `bt.modifiers` 结果。移动时使用精确名称，`to_index` 是移动后的最终索引。布尔操作数是另一个对象，支持 `DIFFERENCE`、`UNION`、`INTERSECT`。倒角 `width` 使用局部 BU，按边偏移，允许限制重叠。计划只对本次文件、实例、场景、视图层、帧和相应栈状态有效。
+
+```python
+def inspect_changes(target_uid, cutter_uid, modifier_name):
+    return {
+        "move": bt.plan_move(uid=target_uid, modifier=modifier_name, to_index=0),
+        "boolean": bt.plan_boolean(uid=target_uid, operand_uid=cutter_uid, operation="DIFFERENCE"),
+        "bevel": bt.plan_bevel(uid=target_uid, width=0.1, segments=2),
+    }
+```
+
+逐项检查 `ok`。成功计划的 `data` 中有目标和原网格 UID、共享者（最多 10 个及总数）、形态键与顶点组数量、`change`、求值基线 `before` 和校验用 `guard`。指定的本地目标须可编辑、位于当前视图层且处于对象模式。保留已有网格、形态键和顶点组。检查常见布尔反向依赖、同名、固定末尾及原位移动。栈序的宿主限制还需由实际预演核实。
+
+## 显式写入与恢复
+
+**只在允许修改的场景使用。** `bt.model` 需要传入单个成功计划的完整 `data`，执行前会重新预检。默认预演有临时写入，可能触发回调和标脏文件。`keep=True` 保留真实变更。下面的例子把两种写入分开，不自动执行。
+
+```python
+def preview(plan):
+    return bt.model(plan=plan)
+
+def keep_change(plan):
+    return bt.model(plan=plan, keep=True)
+
+def restore_change(kept):
+    return bt.restore_model(token=kept["data"]["recovery"])
+```
+
+先查 `ok`，再比较 `before` 和 `after` 的数量、局部与世界范围以及 `geometry_id`。`geometry_changed` 指这些读数是否变化，不判断创作目标已达成。核实预演 `restored=True` 后，按需保留其中一个计划，后续操作重新预检。只改变目标对象的栈，不应用修改器，不隐藏或删除切割器，不切换活动对象、选择或模式。
+
+保留成功后保存 `recovery`。它只在同一已加载模块与宿主会话有效，成功恢复后失效。多步变更按反序恢复，重新加载文件、撤销、进程退出或重新导入库后不能依靠它恢复工作。先保留独立备份。恢复仅逆向移动或移除可核实归属的新增项，核对初始顺序、活动修改器与求值几何，不清脏或自动保存。参见[实机证据与保护边界](../docs/PHASE_TWO_MODELING.md)。
+
 ## 批量与失败
 
 ```python
@@ -116,7 +157,7 @@ result = bt.batch([
 ], timeout=5)
 ```
 
-单批 1 至 32 项。每项需要 `tool`，`args` 可省略。先校验整批结构与参数，再逐项重新解析现场。检查 `requested`、`completed` 与 `results`。失败时 `phase` 区分 `preflight` 和 `read`，`failed_index` 从零开始。每项状态为 `ok`、`error` 或 `skipped`。第一个错误会停止后续读取。`atomic=False`，不提供快照隔离或撤销。
+单批 1 至 32 项，只接受查询和只读预检。每项需要 `tool`，`args` 可省略。先校验整批结构与参数，再逐项重新解析现场。检查 `requested`、`completed` 与 `results`。失败时 `phase` 区分 `preflight` 和 `read`，`failed_index` 从零开始。每项状态为 `ok`、`error` 或 `skipped`。第一个错误会停止后续读取。`atomic=False`，不提供快照隔离或撤销。
 
 只在 Blender 主线程执行。单次或整批共用 `timeout` 秒数，默认 5，允许大于 0 且不超过 3600。按单调时钟在读取前、遍历、排序取键和返回时检查。无法强制中断单个宿主调用或底层排序。远程连接超时另行判断。
 
@@ -128,6 +169,12 @@ result = bt.batch([
 | `NOT_MESH`、`WRONG_MODE`、`EVALUATED` | 核对对象类型、模式和数据来源 |
 | `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE` | 核对视图层和求值对象身份，不自动改读原网格 |
 | `UV_LAYER_NOT_FOUND`、`INVALID_GEOMETRY` | 核对指定层、面角与边的引用关系，不创建或修复数据 |
+| `WRITE_IN_BATCH`、`BUSY` | 写入只能单项执行，禁止在写入中递归修改 |
+| `MODIFIER_NOT_FOUND`、`INDEX_OUT_OF_RANGE`、`NO_CHANGE`、`PINNED` | 重查栈、索引和固定项 |
+| `READ_ONLY`、`NAME_CONFLICT`、`ANIMATED_PATH`、`DEPENDENCY_CYCLE` | 检查对象来源、重名、已有动画及布尔依赖 |
+| `EMPTY_MESH`、`SINGULAR_TRANSFORM` | 检查求值网格和布尔变换 |
+| `STALE_PLAN`、`UNKNOWN_RECOVERY` | 核实会话和现场，旧计划或旧凭据不可继续使用 |
+| `CHANGE_FAILED`、`CHANGE_MISMATCH`、`RESTORE_CONFLICT`、`RESTORE_FAILED` | 查看 `error.details.restored` 与现场，保留冲突，不盲目重试或清理 |
 | `TIMEOUT`、`INVALID_RESULT`、`HOST_ERROR` | 核对现场和已完成项，不采信失败结果 |
 
-实测范围和复现方式见[第一阶段验收](../docs/PHASE_ONE.md)和[第二阶段验收](../docs/PHASE_TWO.md)。
+显式恢复在逆操作前检查时限。逆操作开始后和写入失败的自动补偿期间允许超出时限。连接超时先核对实际状态，禁止自动重发。实测范围见[第一阶段](../docs/PHASE_ONE.md)、[第二阶段首批](../docs/PHASE_TWO.md)和[建模验收](../docs/PHASE_TWO_MODELING.md)。
