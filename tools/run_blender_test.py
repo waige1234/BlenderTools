@@ -17,6 +17,8 @@ _STAGES = {
     "repair": ("repair", {"baseline.blend"}),
     "uv": ("uv", {"baseline.blend"}),
     "curve": ("curve", {"baseline.blend"}),
+    "sculpt": ("sculpt", {"baseline.blend"}),
+    "sculpt_modes": ("sculpt_modes", {"baseline.blend"}),
 }
 
 

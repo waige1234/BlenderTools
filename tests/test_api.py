@@ -26,7 +26,7 @@ class ApiTests(unittest.TestCase):
                          {"scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
                           "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
                           "uv_islands", "plan_uv_transform", "curve", "curve_points", "plan_curve_edit",
-                          "model", "restore_model"})
+                          "sculpt", "plan_sculpt_edit", "model", "restore_model"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)
@@ -46,14 +46,16 @@ class ApiTests(unittest.TestCase):
 
     def test_offline_command(self):
         def invoke(*args):
+            # 包含新解释器的冷启动时间，独立于宿主查询的协作式时限。
             p = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "BlenderTools", *args],
                                cwd=Path(__file__).resolve().parents[1], capture_output=True,
-                               encoding="utf-8", timeout=10)
+                               encoding="utf-8", timeout=60)
             self.assertFalse(p.stderr)
             return p.returncode, json.loads(p.stdout)
         self.assertEqual(invoke(), (0, bt.catalog()))
         self.assertEqual(invoke("catalog", "scene"), (0, bt.catalog("scene")))
         self.assertEqual(invoke("help", "mesh"), (0, bt.help("mesh")))
+        self.assertEqual(invoke("help", "sculpt"), (0, bt.help("sculpt")))
         self.assertEqual(invoke("help", "_read")[0], 2)
 
     def test_uv_island_arguments(self):

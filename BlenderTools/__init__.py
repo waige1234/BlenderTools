@@ -15,11 +15,16 @@ from ._changes import WRITES
 from ._repair import MESH_PLANNERS
 from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
 from ._curve_edit import plan_curve_edit
+from ._sculpt import SCULPT_FIELDS, sculpt
+from ._sculpt_edit import plan_sculpt_edit
 
 QUERIES["modifiers"] = modifiers
 QUERIES.update(curve=curve, curve_points=curve_points)
+QUERIES["sculpt"] = sculpt
+FIELDS["sculpt"] = SCULPT_FIELDS
 PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_curve_edit"] = plan_curve_edit
+PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
 QUERIES.update(PLANNERS)
 DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
 FIELDS.update(CURVE_FIELDS)
@@ -41,6 +46,8 @@ _EXAMPLES = {
     "curve": {"limit": 5, "fields": ["uid", "shared", "points", "items", "evaluated"]},
     "curve_points": {"spline": 0, "limit": 5, "fields": ["index", "co", "handle_right_type"]},
     "plan_curve_edit": {"uid": 1, "spline": 0, "point": 0, "handle_right": [1, 1, 0]},
+    "sculpt": {"limit": 5, "fields": ["available", "mask", "face_sets", "hidden", "dyntopo", "multires"]},
+    "plan_sculpt_edit": {"uid": 1, "attribute": "MASK", "indices": [0, 2], "value": 0.5},
     "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
     "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
@@ -94,6 +101,7 @@ def help(tool):
         "requires": ("Blender 主线程，当前视图层内的对象模式网格或传统曲线" if tool in WRITES
                      else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
                      else "Blender 主线程，对象模式传统曲线，求值须在当前视图层" if tool in CURVE_FIELDS
+                     else "Blender 主线程，当前场景内对象或雕刻模式的基础网格" if tool == "sculpt"
                      else "Blender 主线程，当前视图层内的对象模式网格" if tool in PLANNERS
                      else "Blender 主线程，当前场景与视图层"),
         "description": inspect.getdoc(fn),
@@ -101,7 +109,8 @@ def help(tool):
         "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS.get(tool, ()))),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands") else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
-        **({"limit": [1, 100]} if tool in FIELDS or tool in ("plan_weld", "plan_uv_transform") else {}),
+        **({"limit": [1, 100]} if tool in FIELDS or tool in (
+            "plan_weld", "plan_uv_transform", "plan_sculpt_edit") else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }

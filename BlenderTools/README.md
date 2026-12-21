@@ -138,6 +138,31 @@ def plan_shift(uid, layer, island_ids):
 2. `ok=True` 表示已完成检查。仅当 `ready=True` 才能把完整 `data` 交给 `model`。`NO_CHANGE` 无需执行。`BLOCKED` 时检查 `blockers` 和 `conflicts`。任何固定面角移动都会阻止整批，固定点恰在枢轴且坐标不动时允许变换。新增或消失的断边、选中多面共边、边坍缩、面退化、翻转及选中面的块覆盖不明也会阻止执行。
 3. `model` 在独立副本中只写指定层的变动面角。挂接前逐角核实目标值并比对其他属性，挂接后复查求值几何和共享原件。成功时 `geometry_changed=False`，UV 效果查看 `changed_loops`、`uv_before` 与 `uv_after`。相对变换可累积，保留后需要新计划。当前不检测岛间重叠，不自动排布或创建图像块。
 
+## 雕刻辅助
+
+`sculpt` 检查当前场景的原始基础网格。可按名称、对象 UID 或活动对象定位。在对象模式或雕刻模式只读，不创建缺失属性，不改变模式和选择。
+
+```python
+import BlenderTools as bt
+
+def sculpt_page(uid, offset=0):
+    return bt.sculpt(uid=uid, offset=offset, limit=5, fields=[
+        "uid", "data_uid", "mode", "available", "owner_uids", "dyntopo",
+        "multires", "multires_owner_uids", "blockers", "mask", "hidden", "face_sets"])
+
+def plan_mask(uid, vertices):
+    return bt.plan_sculpt_edit(uid=uid, attribute="MASK", indices=vertices, value=0.5)
+
+def plan_face_group(uid, faces):
+    return bt.plan_sculpt_edit(uid=uid, attribute="FACE_SET", indices=faces, value=7, create=True)
+```
+
+- 先看 `available` 和 `blockers`。任一使用者开启动态拓扑时，元素相关字段为 `None`。多级细分时仅读基础层。`multires` 列出目标的栈索引、视口、雕刻、渲染和总级数等配置。`dyntopo_owner_uids`、`multires_owner_uids` 检查整个文件中的共享者，返回样本及总数。`blockers` 只列状态限制，完整预检还检查属性和数据依赖。
+- `mask` 报告点遮罩的最小值、最大值、均值、非零、等于 1、非有限及越界项。均值与极值只计有限值。`hidden` 各自读取点、边、面标记。`present=False` 表示缺层。`face_sets` 按原始有符号 ID 升序分页，每组给出总面数、隐藏面数和面索引样本。`offset` 仅用于面组。`limit` 为 1 到 100，控制页长和每份样本长度。
+- `plan_sculpt_edit` 要求当前视图层中可编辑的对象模式网格。`indices` 是同一域内 1 到 10000 个互异的零基索引。`MASK` 按顶点写入 0 到 1 的单精度数，`FACE_SET` 按面写入 1 到 2147483647 的整数。同域含隐藏项时阻止整批，显式 `include_hidden=True` 才允许包括它们。工具保留隐藏标记。
+- 缺层默认阻止。`create=True` 允许在独立副本上创建，未指定点遮罩为 0，未指定面组为 1。`changed_count` 比较目标值与原值或上述默认值。即便变化数为 0，创建缺层仍是变更。已存在且值相同则为 `NO_CHANGE`。`args` 为重放保留完整请求，证据索引按 `limit` 截断。
+- 仅把 `ready=True` 的完整计划交给下文的 `model`。任何共享者处于其他模式、启用动态拓扑或带多级细分修改器时均禁止编辑，包括未启用和零级的多级细分。写入后要求 `attributes_verified=True`、`geometry_changed=False`。恢复时再检查原件与副本双方。详见[实机验收](../docs/PHASE_TWO_SCULPT.md)。
+
 ## 传统曲线与控制点
 
 `objects(type="CURVE")` 可以先筛出传统曲线。`curve` 和 `curve_points` 在对象模式下读原始数据。可指定精确对象名、对象 UID 或当前活动对象。文本、曲面与毛发用的 `CURVES` 对象不在本接口范围内。
@@ -184,7 +209,7 @@ import BlenderTools as bt
 result = bt.modifiers(limit=10, fields=["index", "name", "type", "show_viewport", "settings"])
 ```
 
-`modifiers` 与 `mesh` 采用相同的对象定位方式。`items` 按实际栈顺序分页，索引从零开始。`active_index` 对应整个栈。`persistent_uid` 只在该对象的修改器栈内标识修改器。`owner_total` 统计全文件原网格使用对象，`shape_keys` 包含基形。`settings` 提供阵列、布尔、倒角、实体化、镜像、表面细分的常用参数，其余类型为 `None`。开关与实际效果分别核对。
+`modifiers` 与 `mesh` 采用相同的对象定位方式。`items` 按实际栈顺序分页，索引从零开始。`active_index` 对应整个栈。`persistent_uid` 只在该对象的修改器栈内标识修改器。`owner_total` 统计全文件原网格使用对象，`shape_keys` 包含基形。`settings` 提供阵列、布尔、倒角、实体化、镜像、表面细分和多级细分的常用参数，其余类型为 `None`。开关与实际效果分别核对。
 
 下列函数只生成计划。对象 UID 来自本次 `bt.objects` 或 `bt.modifiers` 结果。移动时使用精确名称，`to_index` 是移动后的最终索引。布尔操作数是另一个对象，支持 `DIFFERENCE`、`UNION`、`INTERSECT`。倒角 `width` 使用局部 BU，按边偏移，允许限制重叠。计划只对本次文件、实例、场景、视图层、帧和相应栈状态有效。
 
@@ -269,7 +294,8 @@ result = bt.batch([
 | `READ_ONLY`、`NAME_CONFLICT`、`ANIMATED_PATH`、`DEPENDENCY_CYCLE` | 检查对象来源、重名、已有动画及布尔依赖 |
 | `EMPTY_MESH`、`SINGULAR_TRANSFORM` | 检查求值网格和布尔变换 |
 | `STALE_PLAN`、`UNKNOWN_RECOVERY` | 核实会话和现场，旧计划或旧凭据不可继续使用 |
-| `REPAIR_BLOCKED`、`ATTRIBUTE_MISMATCH` | 查看预检冲突和保护范围，核对原始网格与副本，停止焊接或 UV 编辑 |
+| `SCULPT_BLOCKED`、`INVALID_ATTRIBUTE` | 检查使用者、动态拓扑、多级细分、隐藏范围、缺层和属性的域、类型及长度 |
+| `REPAIR_BLOCKED`、`ATTRIBUTE_MISMATCH` | 查看预检冲突和保护范围，核对原始网格与副本，停止焊接、UV 或雕刻属性编辑 |
 | `CHANGE_FAILED`、`CHANGE_MISMATCH`、`RESTORE_CONFLICT`、`RESTORE_FAILED` | 查看 `error.details.restored` 与现场，保留冲突，不盲目重试或清理 |
 | `TIMEOUT`、`INVALID_RESULT`、`HOST_ERROR` | 核对现场和已完成项，不采信失败结果 |
 
