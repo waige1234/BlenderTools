@@ -29,11 +29,16 @@ def _angles(curves, left, right):
     return turns
 
 
-def points(chains, curves, frame):
+def pose(curves, frame):
     location, rotations = [0.] * 3, {}
     for (bone, prop, i), curve in checked(curves.items()):
         vector = location if prop == "location" else rotations.setdefault(bone, [0.] * 3)
         vector[i] = evaluate(curve, frame)
+    return location, rotations
+
+
+def points(chains, curves, frame):
+    location, rotations = pose(curves, frame)
     return [position(chain, location, rotations) for chain in checked(chains)]
 
 

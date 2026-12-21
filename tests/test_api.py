@@ -34,7 +34,7 @@ class ApiTests(unittest.TestCase):
                           "action_slots", "action_bindings", "fcurves", "keyframes", "nla_tracks", "nla_strips",
                           "plan_keyframe_edit", "nla_time", "nla_contributions", "plan_nla_edit",
                           "plan_retarget", "retarget_motion", "plan_retarget_transfer", "plan_support_edit",
-                          "plan_adaptive_support"})
+                          "plan_adaptive_support", "plan_support_ik"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)

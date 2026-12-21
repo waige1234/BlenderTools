@@ -22,6 +22,28 @@ def _error(requests, shift):
     return max(dist(v, shift) for v in requests)
 
 
+def inspect_segment(a, b, bend, tolerance, probe, stop):
+    """返回超差时刻或线性分段估计。bend 为按帧计的二阶导数上界。"""
+    stack = [(a, b, probe(a), probe(b), 0)]
+    bound = 0.
+    while stack:
+        left, right, lo, hi, depth = stack.pop()
+        mid = (left+right)/2
+        err = probe(mid)
+        if err > tolerance:
+            return mid, None
+        for x, y, ex, ey in ((left, mid, lo, err), (mid, right, err, hi)):
+            # 弦与真实位移之差不超过 max|P''| h²/8。端点范数取较大值。
+            estimate = max(ex, ey) + bend*(y-x)**2/8
+            if estimate <= tolerance:
+                bound = max(bound, estimate)
+            elif depth >= _MAX_CHECK_DEPTH:
+                stop(mid, "PROBE_LIMIT")
+            else:
+                stack.append((x, y, ex, ey, depth+1))
+    return None, bound
+
+
 class _Refinement:
     def __init__(self, motion, anchors):
         self.motion = motion
@@ -52,23 +74,9 @@ class _Refinement:
             shift = [(1-k)*x + k*y for x, y in zip(u, v, strict=True)]
             return _error(self.read(t)[1], shift)
 
-        stack = [(a, b, probe(a), probe(b), 0)]
-        bound = 0.
-        while stack:
-            left, right, lo, hi, depth = stack.pop()
-            mid = (left+right)/2
-            err = probe(mid)
-            if err > self.tol:
-                return mid
-            for x, y, ex, ey in ((left, mid, lo, err), (mid, right, err, hi)):
-                # 线性弦与真实位移之差不超过 max|P''| h²/8，端点误差按范数的凸性取上界。
-                estimate = max(ex, ey) + bend*(y-x)**2/8
-                if estimate <= self.tol:
-                    bound = max(bound, estimate)
-                elif depth >= _MAX_CHECK_DEPTH:
-                    self.stop(mid, "PROBE_LIMIT")
-                else:
-                    stack.append((x, y, ex, ey, depth+1))
+        witness, bound = inspect_segment(a, b, bend, self.tol, probe, self.stop)
+        if witness is not None:
+            return witness
         self.max_bound = max(self.max_bound, bound)
         return None
 

@@ -237,8 +237,10 @@ def execute_copy(plan, record, changes, supplied, keep, pending):
         if "transfer" in record:
             extra = (("mode", "inserted_keys", "protected_keys", "predicted", "sample_total")
                      if "support_check" in record["transfer"] else ("root_scale", "compensate_rest"))
-            if plan["action"] == "ADAPTIVE_SUPPORT":
+            if plan["action"] in ("ADAPTIVE_SUPPORT", "SUPPORT_IK"):
                 extra += ("supports", "refinement_total", "tolerance", "depth_used", "before_peak")
+            if plan["action"] == "SUPPORT_IK":
+                extra += ("chains", "root_preserved", "max_angle", "angle_peak", "root_conflicts")
             result.update({k: plan[k] for k in ("source_uid", "target_uid", "source_action_uid",
                            "target_action_uid", "source_slot_handle", "target_slot_handle", "frame_total",
                            "channel_total", "channels_truncated", "offset", "next_offset",

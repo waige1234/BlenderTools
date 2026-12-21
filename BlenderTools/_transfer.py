@@ -103,11 +103,23 @@ def _donor(state, action, users, signature):
                    signature, ad.action_slot_handle, ad.last_slot_identifier))
 
 
+def ik_settings(obj, names):
+    limits = {}
+    for name in checked(names):
+        p = obj.pose.bones.get(name)
+        if p is None:
+            raise QueryError("RESTORE_CONFLICT", "骨链成员已改变")
+        limits[name] = dict(locked=p.lock_ik_z, limits=[p.ik_min_z, p.ik_max_z] if p.use_ik_limit_z else None)
+    return limits
+
+
 def check_pair(transfer, target_state):
     """原目标及副本由通用动作事务核验。额外保护源动作全部槽、使用者和双端骨架。"""
     state, action = _bound(transfer["ids"], "source")
     users, signature, issues = _inspect(state, action)
+    settings = transfer.get("ik_settings")
     if (issues or _donor(state, action, users, signature) != transfer["donor"]
+            or (settings and ik_settings(target_state[3], settings) != settings)
             or _structure(target_state[3]) != transfer["target_structure"]):
         raise QueryError("RESTORE_CONFLICT", "源动作、使用者、骨架或静止姿势已改变")
 
@@ -137,6 +149,11 @@ def measure_pair(transfer, target_state, result, linked):
         if max(errors) > predicted["tolerance"]:
             raise QueryError("EVALUATION_MISMATCH", "支撑点预测与当前帧实际求值不符", errors=errors)
         result["support_error"] = max(errors)
+        if "ik_settings" in transfer:
+            root_error = dist(result["target_world"]["root"], predicted["root"])
+            if root_error > predicted["tolerance"]:
+                raise QueryError("EVALUATION_MISMATCH", "局部修正时根位置与预期不符", error=root_error)
+            result["root_error"] = root_error
     rows = result["curves"]
     if linked:
         for row, expected in checked(zip(rows, transfer["expected_counts"], strict=True)):
@@ -220,6 +237,8 @@ def finish_pair(plan, pair, source, target, frames, inputs, summaries, changes, 
                   transfer=transfer)
     if support_check is not None:
         transfer["support_check"] = support_check
+        if "ik_settings" in plan:
+            transfer["ik_settings"] = plan["ik_settings"]
     record["before"] = keys.verify(record, False)
     # 各页共用相同的改动指纹，避免把先后两组不同的键误作同一范围。
     change_id = digest((pair["binding_id"], donor_id, signature, list(changes.items())))

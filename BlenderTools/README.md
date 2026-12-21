@@ -441,6 +441,39 @@ def review_density(pair, source_action_uid, source_slot_handle, target_action_ui
 - `offset`、`limit` 分页查看 `items` 或受阻时的 `conflicts`。`NO_CHANGE` 表示无需插键。仅将核准的完整 `READY` 计划交给 `bt.model(plan=plan)` 预演，或用 `keep=True` 保留并立即记录 `data.recovery`。原键、手柄和非目标槽按单点修正规则保护。根位置改变会带动整棵下级骨架，多点冲突不会自动改关节角度。
 - 恢复前回到原执行现场并调用 `bt.restore_model(token=token)`。若在保留的副本上继续收紧容限，使用当前动作 UID 和实际槽重新预检。前一层新增键也受保护。先恢复新一层，再核对并恢复上一层。
 
+## 局部骨链修正
+
+当 `plan_adaptive_support` 报告 `MULTI_SUPPORT_CONFLICT` 或根运动必须保留时，可单独调用 `plan_support_ik`。它对指定目标骨尾和直接父骨做两节解析逆运动学，只给目标动作副本的局部 Z 旋转曲线加键。不会自动从根平移切换到 IK，调用者应先核准可调骨链。
+
+```python
+import BlenderTools as bt
+
+
+def inspect_support_ik(pair):
+    # pair 含本次两端对象 UID、活动动作 UID、槽句柄、root、mapping，可含 scale_bone。
+    options = dict(pair, start=1, end=9, mode="PLANT", tolerance=0.001, max_angle=0.3,
+                   supports=[dict(bone="Lower.L", point="TAIL"),
+                             dict(bone="Lower.R", point="TAIL")],
+                   max_depth=8, max_keys=512, limit=10)
+    reply = bt.plan_support_ik(**options)
+    if not reply["ok"]:
+        raise ValueError(reply["error"])
+    plan = reply["data"]
+    print(plan["status"], plan["chains"], plan["blockers"], plan["warnings"])
+    if not plan["ready"]:
+        print(plan["conflicts"], plan["next_offset"])
+        return None
+    print(plan["channels"], plan["root_conflicts"], plan["predicted"]["per_support"])
+    print(plan["protected_keys"], plan["inserted_keys"], plan["angle_peak"])
+    return plan
+```
+
+- 沿用[支撑修正](#支撑点漂移修正)的双端身份和线性动作约束。`supports` 按源骨名列出 1 至 8 个 `TAIL`。在映射后的目标上，末骨须与上段连接，二者都在根以下，无额外分支或后代。各链不能共用被调整的关节。两节都须已有局部 Z 欧拉曲线，X、Y 旋转保持零。对象可倾斜和等比缩放，未调整的祖先按原曲线求值。
+- `PLANT` 以起点为世界位置目标。`MATCH_SOURCE` 跟踪按对象朝向和长度比例换算的源位移。`tolerance` 为世界距离，`max_angle` 为各关节相对原插值的最大变化量，单位弧度，范围 (0, π]。预检核对曲线锁、通道锁、Z 轴 IK 锁和已启用的 Z 轴关节限位。允许锁定根运动。
+- `chains`、`predicted.per_support` 与 `supports` 顺序一致。`root_conflicts` 统计已检查时刻中原动作无法共用根平移的次数。它不表示 IK 失败。`items` 的 `support` 为从 0 开始的支撑点序号，`values` 按上段、下段给出 Z 角弧度。`item_total` 按链和时刻计数，`refinement_total` 按时刻去重，`inserted_keys` 包括稀疏曲线在受保护时刻补的标量键。
+- `max_depth` 默认 8，范围 1 至 12。`max_keys` 默认 1024，范围 1 至 4096。`offset` 和 `limit` 仅分页查看 `items` 或受阻时的 `conflicts`，不缩小执行范围。`IK_OVERLAP`、`IK_BRANCH`、`IK_SINGULAR`、`IK_PLANE`、`IK_UNREACHABLE`、`IK_JOINT_LIMIT`、`IK_ANGLE_LIMIT` 等均须先处理。预检不能确认时整批受阻。
+- 仅将核准的完整 `READY` 计划传给 `bt.model(plan=plan)` 预演，或加 `keep=True` 保留副本并记录返回的 `data.recovery`。预演也会临时写入。执行时核对当前帧的根头和骨尾，不切帧。按[实机方法](../docs/PHASE_FOUR_SUPPORT_IK.md)另查原键、插键、独立子帧和其他角色。回到执行时的文件、模式、选区、帧和子帧，在原会话内 `bt.restore_model(token=token)` 逆序恢复。需要另存时保留当前文件身份，重开后不能沿用旧凭据。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。

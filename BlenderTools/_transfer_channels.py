@@ -9,7 +9,7 @@ from ._transfer_keys import build, grid
 from ._transfer_math import local_rest, transform
 
 
-def _channels(obj, mapping, names, root, writing, issues):
+def _channels(obj, mapping, names, root, writing, issues, *, writable=None):
     targets = _targets(obj)
     result = {}
     for (path, i), curve in checked(mapping.items()):
@@ -24,7 +24,8 @@ def _channels(obj, mapping, names, root, writing, issues):
             issues.append("UNSUPPORTED_CHANNEL")
             continue
         for reason in _channel_guard(target, curve, i):
-            if writing or reason not in ("LOCKED_CHANNEL", "LOCKED_CURVE"):
+            if (writing and (writable is None or (bone, prop, i) in writable)
+                    or reason not in ("LOCKED_CHANNEL", "LOCKED_CURVE")):
                 issues.append(reason)
         if curve.extrapolation != "CONSTANT":
             issues.append("CURVE_EXTRAPOLATION")

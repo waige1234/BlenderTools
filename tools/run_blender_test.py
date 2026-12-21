@@ -32,6 +32,7 @@ _STAGES = {
     "retarget_transfer": ("retarget_transfer", {"baseline.blend", "transfer.blend"}),
     "support_edit": ("support_edit", {"baseline.blend", "support.blend"}),
     "adaptive_support": ("adaptive_support", {"baseline.blend", "adaptive.blend"}),
+    "support_ik": ("support_ik", {"baseline.blend", "ik.blend"}),
 }
 
 
