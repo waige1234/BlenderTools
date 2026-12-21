@@ -29,7 +29,8 @@ class ApiTests(unittest.TestCase):
                           "sculpt", "plan_sculpt_edit", "model", "restore_model",
                           "armature", "bone_collections", "pose_bones", "constraints",
                           "bindings", "weight_groups", "weights", "plan_weight_edit",
-                          "shape_keys", "shape_drivers", "plan_shape_edit", "pose_dependencies", "plan_pose_edit"})
+                          "shape_keys", "shape_drivers", "plan_shape_edit", "pose_dependencies", "plan_pose_edit",
+                          "constraint_dependencies", "plan_constraint_edit"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)

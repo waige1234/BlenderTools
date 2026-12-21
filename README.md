@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第三阶段第五批局部姿势编辑已通过 Blender 5.1.2 实测。** `pose_dependencies` 检查父链、后代、约束、驱动、动作槽和 NLA。`plan_pose_edit` 预检当前通道、骨骼锁与蒙皮范围。执行后对照五种空间的骨端、矩阵和所有受支持的蒙皮网格。详见[姿势编辑与恢复验收](docs/PHASE_THREE_POSE_EDIT.md)。
+**第三阶段第六批简单约束调整已通过 Blender 5.1.2 实测。** `constraint_dependencies` 检查整条姿势骨约束栈及两侧骨架的直接依赖。`plan_constraint_edit` 预检复制位置、旋转或缩放约束的影响值、目标空间与顺序。执行后核对原始通道、最终骨端、目标差距和蒙皮。详见[双骨架验收](docs/PHASE_THREE_CONSTRAINT_EDIT.md)。
+
+`pose_dependencies` 检查父链、后代、约束、驱动、动作槽和 NLA。`plan_pose_edit` 预检当前通道、骨骼锁与蒙皮范围。执行后对照五种空间的骨端、矩阵和所有受支持的蒙皮网格。详见[姿势编辑与恢复验收](docs/PHASE_THREE_POSE_EDIT.md)。
 
 `shape_keys` 检查基形、相对链、滑块、遮罩与局部偏移。`shape_drivers` 核对直接驱动、外部读取者、动作槽和 NLA 条带。`plan_shape_edit` 预检指定点的局部调整，执行时隔离共享网格和形态键副本。
 
@@ -34,6 +36,8 @@ python -B -X utf8 -m BlenderTools help shape_drivers
 python -B -X utf8 -m BlenderTools help plan_shape_edit
 python -B -X utf8 -m BlenderTools help pose_dependencies
 python -B -X utf8 -m BlenderTools help plan_pose_edit
+python -B -X utf8 -m BlenderTools help constraint_dependencies
+python -B -X utf8 -m BlenderTools help plan_constraint_edit
 python -B -X utf8 -m BlenderTools help topology
 python -B -X utf8 -m BlenderTools help uv
 python -B -X utf8 -m BlenderTools help uv_islands

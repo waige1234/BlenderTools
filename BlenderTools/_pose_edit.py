@@ -1,14 +1,13 @@
 """同一骨架对象内的局部姿势事务。恢复记录不持有 RNA，不切换模式或写关键帧。"""
 
-from copy import deepcopy
 from dataclasses import dataclass
-from secrets import token_hex
 
-from ._core import QueryError, check_time, recovery_scope
+from ._core import QueryError
 from ._plans import digest
 from ._pose_state import capture, measure
 from ._pose_values import validate
 from ._rig import pose_bone
+from ._rig_edit import RigEdit
 
 
 def _channels(record, count):
@@ -88,97 +87,17 @@ def _write(p, change):
     _assign(p, change["property"], change["before"], change["after"])
 
 
-def _reinstate(record, index):
-    """显式恢复的赋值中断时，先检查实际完成的前缀，再补回已撤销的通道。"""
-    (_, layer, obj, _), count = _locate(record, index, index + 1)
-    p = pose_bone(obj, record["spec"]["bone"])
-    for change in record["changes"][count:]:
-        _write(p, change)
-    layer.update()
-    return _verified(record, len(record["changes"])) == record["after"]
+def _undo(p, change):
+    _assign(p, change["property"], change["after"], change["before"])
 
 
-def _reverse(record, *counts, kept=False):
-    # 异常可能出现在赋值前或赋值后。只撤回本次已核准的顺序前缀。
-    (_, layer, obj, _), count = _locate(record, *counts)
-    p = pose_bone(obj, record["spec"]["bone"])
-    for index in range(count - 1, -1, -1):
-        change = record["changes"][index]
-        try:
-            _assign(p, change["property"], change["after"], change["before"])
-        except Exception as exc:
-            if not kept:
-                raise
-            preserved = _reinstate(record, index)
-            raise QueryError("RESTORE_FAILED", "恢复赋值中断，请核对保留状态", preserved=preserved) from exc
-    layer.update()
-    baseline = _verified(record, 0)
-    if baseline != record["before"]:
-        raise QueryError("RESTORE_FAILED", "恢复后的骨骼或蒙皮与原始读数不符")
-    return baseline
+def _transaction():
+    return RigEdit(_locate, _verified, _write, _undo, ("rotation_mode",), "POSE_BLOCKED")
 
 
-def restore(record, *, kept=True):
-    count = len(record["changes"])
-    started = False
-    try:
-        if _verified(record, count) != record["after"]:
-            raise QueryError("RESTORE_CONFLICT", "姿势或蒙皮求值已变化")
-        check_time()
-        with recovery_scope():
-            started = True
-            return _reverse(record, count, kept=kept)
-    except Exception as exc:
-        code = exc.code if isinstance(exc, QueryError) else type(exc).__name__
-        status = "RESTORE_FAILED" if started else ("TIMEOUT" if code == "TIMEOUT" else "RESTORE_CONFLICT")
-        preserved = isinstance(exc, QueryError) and exc.details.get("preserved", False)
-        raise QueryError(status, "无法确认姿势恢复，请检查现场", cause=code, restored=False,
-                         recovery_started=started, preserved=preserved) from exc
+def restore(record):
+    return _transaction().restore(record)
 
 
 def execute(request, supplied, keep, pending):
-    plan, record = request.assess()
-    if plan != supplied:
-        raise QueryError("STALE_PLAN", "姿势预检已变化，请重新预检")
-    if not plan["ready"]:
-        raise QueryError("NO_CHANGE" if plan["status"] == "NO_CHANGE" else "POSE_BLOCKED",
-                         "没有可执行的姿势变更", status=plan["status"], blockers=plan["blockers"])
-    (_, layer, obj, _), _ = _locate(record, 0)
-    p = pose_bone(obj, plan["bone"])
-    check_time()
-    allowed = (0,)
-    try:
-        for index, change in enumerate(record["changes"]):
-            check_time()
-            allowed = (index, index + 1)
-            _write(p, change)
-            allowed = (index + 1,)
-        layer.update()
-        before = record["before"]
-        after = record["after"] = _verified(record, plan["changed_count"])
-        result = {key: plan[key] for key in ("uid", "action", "bone", "rotation_mode", "changes", "changed_count")}
-        result.update(before=before, after=after, restored=False, recovery=None,
-                      pose_changed=after["pose_id"] != before["pose_id"],
-                      geometry_changed=after["geometry_id"] != before["geometry_id"])
-        digest(result)
-        check_time()
-        if keep:
-            token = token_hex(16)
-            pending[token] = deepcopy(record)
-            result["recovery"] = token
-            return result
-    except Exception as error:
-        reason = error.code if isinstance(error, QueryError) else type(error).__name__
-        try:
-            with recovery_scope():
-                _reverse(record, *allowed)
-        except Exception as failure:
-            code = failure.code if isinstance(failure, QueryError) else "RESTORE_FAILED"
-            raise QueryError(code, "写入中断且未能核实恢复，请检查现场",
-                             restored=False, cause=reason) from failure
-        code = error.code if isinstance(error, QueryError) else "CHANGE_FAILED"
-        raise QueryError(code, "写入中断，已核实恢复", restored=True, cause=reason) from error
-    with recovery_scope():
-        restore(record, kept=False)
-    result["restored"] = True
-    return result
+    return _transaction().execute(request, supplied, keep, pending)

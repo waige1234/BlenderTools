@@ -68,14 +68,9 @@ def _skin_state(bpy, scene, layer, skin):
             owners(bpy, data), snapshot(data).signature())
 
 
-def capture(spec):
-    """重定位原始目标。即使阻止写入，也保留通道、冲突分量和依赖总数。"""
-    bpy, scene, layer, obj = resolve_armature(None, spec["uid"])
-    bone, limit = spec["bone"], spec["limit"]
-    p = pose_bone(obj, bone)
-    details, reasons, _ = propose(spec, p)
-    deps = inspect_dependencies(bpy, obj, bone, limit)
-    reasons.extend(deps["blockers"])
+def rig_scope(bpy, scene, layer, obj, spec, reasons):
+    """骨架和所有绑定对象的共同写入边界。"""
+    limit = spec["limit"]
     if any(x.library or x.override_library or not x.is_editable for x in (obj, obj.data)):
         reasons.append("READ_ONLY")
     if obj.data.pose_position != "POSE":
@@ -83,19 +78,36 @@ def capture(spec):
     if not obj.visible_get(view_layer=layer):
         reasons.append("ARMATURE_NOT_VISIBLE")
     skins = _bindings(bpy, layer, obj, reasons)
-    plan = dict(rig_info(bpy, scene, obj, limit), target=obj.name, bone=bone, action=spec["action"],
-                args=spec, dependencies=deps, blockers=list(dict.fromkeys(reasons)), **details,
+    plan = dict(rig_info(bpy, scene, obj, limit), target=obj.name, bone=spec["bone"], action=spec["action"],
+                args=spec, blockers=list(dict.fromkeys(reasons)),
                 ready=False, status="BLOCKED", skin_total=len(skins),
                 skin_uids=[s.session_uid for s in skins[:limit]], skins_truncated=len(skins) > limit)
+    return plan, (bpy, layer, obj, skins)
+
+
+def rig_context(scene, state, *extra):
+    bpy, layer, obj, skins = state
+    return digest((os.getpid(), bpy.data.filepath, _identity(scene), layer.name, layer.as_pointer(),
+                   scene.frame_current, scene.frame_subframe, bpy.context.mode, obj.mode,
+                   _identity(obj), _identity(obj.data), obj.data.users, owners(bpy, obj.data),
+                   _uid(obj.parent), matrix(obj.matrix_world), extra,
+                   [_skin_state(bpy, scene, layer, s) for s in checked(skins)]))
+
+
+def capture(spec):
+    """重定位原始目标。即使阻止写入，也保留通道、冲突分量和依赖总数。"""
+    bpy, scene, layer, obj = resolve_armature(None, spec["uid"])
+    p = pose_bone(obj, spec["bone"])
+    details, reasons, _ = propose(spec, p)
+    deps = inspect_dependencies(bpy, obj, spec["bone"], spec["limit"])
+    reasons.extend(deps["blockers"])
+    plan, state = rig_scope(bpy, scene, layer, obj, spec, reasons)
+    plan.update(details, dependencies=deps)
     guard = None
     if not reasons:
-        guard = digest((os.getpid(), bpy.data.filepath, _identity(scene), layer.name, layer.as_pointer(),
-                        scene.frame_current, scene.frame_subframe, bpy.context.mode, obj.mode,
-                        _identity(obj), _identity(obj.data), obj.data.users, owners(bpy, obj.data),
-                        _uid(obj.parent), matrix(obj.matrix_world), deps["dependency_id"],
-                        details["read_only"], _rig_state(obj, p, details["rotation_property"]),
-                        [_skin_state(bpy, scene, layer, s) for s in checked(skins)]))
-    return plan, guard, (bpy, layer, obj, skins)
+        guard = rig_context(scene, state, deps["dependency_id"], details["read_only"],
+                            _rig_state(obj, p, details["rotation_property"]))
+    return plan, guard, state
 
 
 def _skin(skin, graph, limit):

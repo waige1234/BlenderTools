@@ -183,3 +183,25 @@ class PoseEditTests(unittest.TestCase):
         self.assertEqual(self.measure(self.plan["args"], None), result["after"])
         self.assertTrue(bt.restore_model(token=token)["data"]["restored"])
         self.baseline()
+
+    def test_final_update_error_requires_fresh_baseline_read(self):
+        token = bt.model(plan=self.plan, keep=True)["data"]["recovery"]
+        with patch.object(self.layer, "update", side_effect=RuntimeError("end of update")) as update:
+            done = bt.restore_model(token=token)["data"]
+        self.assertEqual(update.call_count, 1)
+        self.assertEqual(done["baseline"], self.before)
+        self.assertTrue(done["restored"] and done["restore_interrupted"])
+        self.baseline()
+
+    def test_final_update_error_and_foreign_change_cannot_confirm_restore(self):
+        token = bt.model(plan=self.plan, keep=True)["data"]["recovery"]
+
+        def interrupt():
+            self.p.location = [44, 0, 2]
+            raise RuntimeError("foreign change")
+
+        self.layer.update = interrupt
+        details = self.error(bt.restore_model(token=token), "RESTORE_FAILED")
+        self.assertFalse(details["restored"])
+        self.assertEqual(self.p.location, [44, 0, 2])
+        self.assertIn(token, self.pending)

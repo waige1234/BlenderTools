@@ -215,6 +215,30 @@ def inspect_pose(uid, bone):
 - 仅将 `ready=True` 的完整 `data` 交给[写入与恢复流程](#显式写入与恢复)。直接修改该对象的姿势通道，不改共享静止骨、锁、模式或关键帧。使用同一对象的场景都可能受影响。`before` 和 `after` 中的 `spaces` 保存五种空间的骨头、骨尾和矩阵。`pose_changed` 比较全部求值姿势矩阵，`geometry_changed` 比较所有受检蒙皮的求值几何和世界矩阵。`limit` 限制 `skins` 和各自的 `world_samples`，未显示的点也参与验证。
 - `model` 默认会写入并恢复。保留后须在同一会话、帧和模式下按同一骨架对象的逆序恢复。新增依赖、权重或通道变化时先核实冲突。`RESTORE_FAILED` 表示未确认回到原始姿势，`error.details.preserved=True` 表示显式恢复的赋值中断后已核准重新回到所保留姿势。见[实测及限制](../docs/PHASE_THREE_POSE_EDIT.md)。
 
+## 约束依赖与可恢复调整
+
+用骨架对象的 `uid`、精确骨名 `bone` 和已有约束名 `constraint` 定位。只读查询 `constraint_dependencies` 也可按对象名称或活动骨架定位。以下示例在一个只读批次中检查栈并预检一笔组合调整，目标位置为该骨约束栈的第一项。
+
+```python
+import BlenderTools as bt
+
+def inspect_follow(uid, bone, constraint):
+    return bt.batch([
+        {"tool": "constraint_dependencies", "args": {"uid": uid, "bone": bone, "limit": 5}},
+        {"tool": "plan_constraint_edit", "args": {
+            "uid": uid, "bone": bone, "constraint": constraint,
+            "target_space": "POSE", "influence": 0.5, "to_index": 0, "limit": 5,
+        }},
+    ])
+```
+
+- `constraint_dependencies` 保留完整阻止原因和依赖指纹。`owner_blockers` 对应所属骨架，`items` 按本骨原始顺序列约束及对应目标的冲突，`target_total` 统计不同的目标骨架对象。`TARGET_` 前缀提示检查目标侧。`fields`、`limit` 和 `offset` 只影响行的展示。需要动画路径或来源时，对两侧分别用 `pose_dependencies`，它按直接编辑姿势的标准将现有约束也列为阻止项。
+- 支持对象或姿势模式的 `COPY_LOCATION`、`COPY_ROTATION` 和 `COPY_SCALE`。整栈各项须指向另一可见本地骨架上存在的骨骼，双方使用不同骨架数据。拒绝静音、禁用、无效、其他类型、分段骨形状内插、自引用、目标回指、其他骨约束、对象约束、驱动、动作、NLA 和未获豁免的外部约束。仅检查直接依赖。编辑预检还要核准当前层和线性蒙皮范围，规则同局部姿势编辑。
+- `plan_constraint_edit` 至少指定一项。`influence` 是 0 到 1 的绝对值，`target_space` 可选 `WORLD`、`POSE`、`LOCAL` 或 `LOCAL_WITH_PARENT`，`to_index` 为从零起的最终序号。按影响值、目标空间、移动顺序执行。`changed_count` 只计实际变化。保持目标对象、目标骨、所有者空间、输入通道、变换锁和关键帧原样。`NO_CHANGE` 和 `BLOCKED` 均不执行。
+- 只将 `ready=True` 的完整计划 `data` 交给[显式写入与恢复](#显式写入与恢复)。上例中为批次成功后的 `results[1]["data"]`。`model` 默认会临时写入。`before` 和 `after` 含 `channels`、五空间 `spaces`、蒙皮 `skins` 和约束 `stack`。`selected` 始终显示所编辑项，即使移动后落在返回页外。`owner_matrix` 取所有者空间的整栈最终结果，`target_matrix` 取所选目标空间的源骨矩阵。
+- `target_gap` 衡量最终姿势离本项全量复制目标的差距。位置用 BU，缩放用三分量差向量长度，旋转用最短角弧度。仅解释全轴、无反转、无偏移的普通复制，旋转要求替换混合。部分轴、非标准选项或不适合分解的矩阵可能返回空值。影响值为 1 仍可能被后续约束改变，影响值为 0 时改配置也可能不改变几何。另看 `pose_changed` 和 `geometry_changed`。见[双骨架实测](../docs/PHASE_THREE_CONSTRAINT_EDIT.md)。
+- 恢复核准两侧骨架、输入、整栈、绑定和求值。同一骨架上的姿势与约束操作按保留顺序倒序恢复。预演撤回中断后，仅在确认出错那一步已经完成时继续撤回其余步骤。成功回执若带 `restore_interrupted=True`，表示恢复过程中发生过异常，重新读取的完整基线已核准。失败时保留现场，先检查 `restored` 和 `preserved`。
+
 ## 网格、拓扑和 UV
 
 三项查询都按当前场景对象精确名称 `name` 或对象 `uid` 定位，同时传入时交叉核对，均省略时读活动对象。不要将网格的 `data_uid` 当对象 UID。重名时检查 `error.details.candidates` 和 `total`，最多展示 10 个候选。UID 只用于当前会话，文件重开、重连、撤销或切换上下文后重新确认身份。
