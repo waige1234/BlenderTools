@@ -346,6 +346,54 @@ def review_transfer(args, source_action_uid, source_slot_handle,
 
 见[三种传递方案与键间误差](../docs/PHASE_FOUR_RETARGET_TRANSFER.md)。
 
+## 支撑点漂移修正
+
+要让单个支撑点在指定区间停留在起点，用 `PLANT`。若希望保留源角色的自然移动，只去掉目标额外偏差，用 `MATCH_SOURCE`。先用[重定向预检](#跨角色重定向预检)确认映射和支撑区间，再核对两端的活动动作与槽。传递后再次预检时，目标动作 UID 应为当前绑定的副本 UID。
+
+```python
+import BlenderTools as bt
+
+
+def support_plan(pair, source_action_uid, source_slot_handle, target_action_uid, target_slot_handle):
+    # pair 取 start_check 的第一个返回值，需且仅需一个支撑点。
+    params = dict(pair, source_action_uid=source_action_uid, source_slot_handle=source_slot_handle,
+                  target_action_uid=target_action_uid, target_slot_handle=target_slot_handle,
+                  start=1, end=9, mode="PLANT", subdivisions=2, max_correction=0.05,
+                  tolerance=0.00002, limit=20)
+    first = None
+    offset = 0
+    while offset is not None:
+        reply = bt.plan_support_edit(**params, offset=offset)
+        if not reply["ok"]:
+            raise ValueError(reply["error"])
+        page = reply["data"]
+        if not page["ready"]:
+            print(page["status"], page["blockers"], page.get("anchor_conflicts"))
+            return None
+        if first is None:
+            first = page
+        elif page["change_id"] != first["change_id"]:
+            raise RuntimeError("动作或计划已变，请重新检查")
+        print(page["items"])
+        offset = page["next_offset"]
+    print(first["warnings"], first["before_peaks"], first["predicted"])
+    print(first["channels"], first["inserted_keys"], first["protected_keys"])
+    return first
+```
+
+**怎样判读**
+
+- 两个角色都相对各自在 `start` 的支撑位置求世界位移。`source_delta` 换算到目标世界朝向，再乘 `world_scale` 得到 `expected_delta`。`extra_delta` 等于 `target_delta` 减 `expected_delta`。`source_drift`、`target_drift`、`extra` 分别表示这些量中的源漂移、目标漂移和额外偏差的长度。
+- `error` 对应当前模式的目标量。`PLANT` 看 `target_drift`，`MATCH_SOURCE` 看 `extra`。`before_peaks` 与 `predicted` 汇总键间采样点的修正前和预测修正后峰值。`anchor_peaks` 和 `anchor_conflicts` 单列原有键时刻。`max_correction` 必填，以 Blender 世界单位限制每个采样点允许的根位移改变量。
+- 两端映射通道均要在 `start`、`end` 有键。区间内所有这些原键时刻的并集构成保护范围。`subdivisions=2` 在每段取中点，设为 4 则取三个内部点。最多 16 等分，总计至多 4096 个保护和采样时刻。`offset`、`limit` 仅分页 `items`。`inserted_keys` 按标量分量计数，也包括在稀疏分量上补入的原插值。`protected_keys` 统计目标映射曲线的原键数，含区间外的键。
+- 仅适用于同一场景两端不同的普通活动动作、单层单片段、常量外推、LINEAR 键、标准继承、根位置与 XYZ 欧拉旋转。禁止对象父级、驱动、约束、NLA 和镜像或非均匀对象缩放。`PROTECTED_ANCHOR` 表示旧键时刻已超出所选模式的容差。`CORRECTION_LIMIT` 表示所需修正过大。目标缺少必要根位置分量、目标锁定或曲线不受支持时也会阻止整批操作。
+
+**执行与恢复**
+
+核准 `READY` 计划后，`bt.model(plan=plan)` 会在目标副本上预演并恢复。`bt.model(plan=plan, keep=True)` 保留修改，立即记录 `data.recovery`。只向已有根位置曲线补键。原键的数值、时间、插值、手柄类型和坐标均受保护。**根位移会带动整个下级骨架**，同时检查其他身体部位。查看 `before`、`after` 中的 `source_world`、`target_world`、`support_error` 和当前姿势。执行时恰处原键上，`pose_changed` 可以为假。
+
+预检用简单骨链前向计算预测，执行时核对新增键的曲线值和当前帧实际世界点。两者都不切帧。换绑后重新在区间起点取得 `retarget_motion` 的参考样本，按[实测方法](../docs/PHASE_FOUR_SUPPORT_EDIT.md)复测旧键、插键和两者之间的子帧。离散采样通过不能保证连续接触。回到原帧、子帧、模式和选区后用 `bt.restore_model(token=token)`。如果先传递再修正，先恢复修正，再恢复传递。恢复发生冲突时核实原件及副本并保留凭据，不得覆盖外部改动或跨会话重放。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。

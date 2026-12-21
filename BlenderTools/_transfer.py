@@ -1,6 +1,7 @@
 """把源骨架动作中的局部变换传到目标的独立动作副本，保留两端原动作和绑定。"""
 
 from dataclasses import dataclass
+from math import dist
 
 from . import _keyframe_edit, _keyframe_state as keys
 from ._animation import require_slot, validate_handle
@@ -23,6 +24,22 @@ class TransferPlan:
         return assess(self.spec)[0]
 
 
+def validate_pair(source_uid, target_uid, source_action_uid, source_slot_handle, target_action_uid,
+                  target_slot_handle, root, mapping, supports, scale_bone, offset, limit):
+    spec = validate(source_uid, target_uid, mapping, root, supports, scale_bone)
+    _validate_uid("source_action_uid", source_action_uid)
+    _validate_uid("target_action_uid", target_action_uid)
+    for handle in (source_slot_handle, target_slot_handle):
+        validate_handle(handle)
+    if type(offset) is not int or offset < 0:
+        _invalid("offset", "须为非负整数")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        _invalid("limit", "须为 1 至 100 的整数")
+    return dict(spec, source_action_uid=source_action_uid, source_slot_handle=source_slot_handle,
+                target_action_uid=target_action_uid, target_slot_handle=target_slot_handle,
+                offset=offset, limit=limit)
+
+
 def plan_retarget_transfer(*, source_uid, target_uid, source_action_uid, source_slot_handle,
                            target_action_uid, target_slot_handle, root, mapping=None, supports=(),
                            scale_bone=None, root_scale=None, compensate_rest=True, offset=0, limit=10):
@@ -34,25 +51,15 @@ def plan_retarget_transfer(*, source_uid, target_uid, source_action_uid, source_
     offset 和 limit 仅分页显示通道，写入始终覆盖完整计划。核对范围和 READY 后交给 model。
     只核对当前帧求值。不会切帧或修正接触，另用 retarget_motion 复测支撑区间。
     """
-    spec = validate(source_uid, target_uid, mapping, root, supports, scale_bone)
-    _validate_uid("source_action_uid", source_action_uid)
-    _validate_uid("target_action_uid", target_action_uid)
-    for handle in (source_slot_handle, target_slot_handle):
-        validate_handle(handle)
+    spec = validate_pair(source_uid, target_uid, source_action_uid, source_slot_handle, target_action_uid,
+                         target_slot_handle, root, mapping, supports, scale_bone, offset, limit)
     if root_scale is not None:
         if type(root_scale) not in (int, float) or not 0 < root_scale <= _MAX_FLOAT or not _single(root_scale):
             _invalid("root_scale", "须为单精度范围内的正有限数")
         root_scale = float(root_scale)
     if type(compensate_rest) is not bool:
         _invalid("compensate_rest", "须为布尔值")
-    if type(offset) is not int or offset < 0:
-        _invalid("offset", "须为非负整数")
-    if type(limit) is not int or not 1 <= limit <= 100:
-        _invalid("limit", "须为 1 至 100 的整数")
-    spec.update(action="RETARGET_TRANSFER", source_action_uid=source_action_uid,
-                source_slot_handle=source_slot_handle, target_action_uid=target_action_uid,
-                target_slot_handle=target_slot_handle, root_scale=root_scale,
-                compensate_rest=compensate_rest, offset=offset, limit=limit)
+    spec.update(action="RETARGET_TRANSFER", root_scale=root_scale, compensate_rest=compensate_rest)
     return TransferPlan(spec)
 
 
@@ -122,6 +129,13 @@ def measure_pair(transfer, target_state, result, linked):
     result["source_pose_id"] = reading["pose_id"]
     result["source_world"] = _end(state, transfer["root"], transfer["supports"], "bone")
     result["target_world"] = _end(target_state, transfer["target_root"], transfer["supports"], "target")
+    if "support_check" in transfer:
+        predicted = transfer["support_check"]
+        errors = [dist(result[side + "_world"]["supports"][0]["world"], predicted[key])
+                  for side, key in (("source", "source"), ("target", "after" if linked else "before"))]
+        if max(errors) > predicted["tolerance"]:
+            raise QueryError("EVALUATION_MISMATCH", "支撑点预测与当前帧实际求值不符", errors=errors)
+        result["support_error"] = max(errors)
     rows = result["curves"]
     if linked:
         for row, expected in checked(zip(rows, transfer["expected_counts"], strict=True)):
@@ -139,9 +153,9 @@ def _measure_spec(spec, side, channels, frames):
                 end=frames[-1], destination=frames[0], limit=spec["limit"], offset=spec["offset"])
 
 
-def assess(spec):
-    offset, limit = spec["offset"], spec["limit"]
-    pair, _ = _read(spec, limit)
+def inspect_pair(spec, operation):
+    """本次预检专用的双端现场。返回的宿主对象不得写入计划或恢复记录。"""
+    pair, _ = _read(spec, spec["limit"])
     src, donor = _bound(spec, "source")
     dst, original = _bound(spec, "target")
     owners, donor_id, left = _inspect(src, donor)
@@ -149,6 +163,21 @@ def assess(spec):
     reasons = pair["blockers"] + left + right
     if donor == original:
         reasons.append("SAME_ACTION")
+    ids = {k: v for k, v in spec.items() if k.endswith(("_uid", "_handle"))}
+    plan = dict(ids, args=spec, action=spec["action"], uid=spec["target_uid"], operation=operation,
+                source_action=_ref(donor), target_action=_ref(original), slot_handle=spec["target_slot_handle"],
+                source_owner_total=len(owners), target_owner_total=len(users), target_slot_total=len(original.slots),
+                binding_id=pair["binding_id"], mapping_total=len(pair["items"]), warnings=pair["warnings"],
+                bone_scale=pair["scale"], ready=False, status="BLOCKED", blockers=list(dict.fromkeys(reasons)))
+    return plan, pair, (src, donor, owners, donor_id), (dst, original, users, signature)
+
+
+def assess(spec):
+    offset, limit = spec["offset"], spec["limit"]
+    plan, pair, source, target = inspect_pair(spec, "REPLACE_CURVES")
+    src, donor, _, _ = source
+    dst, original, _, _ = target
+    reasons = plan["blockers"]
     scale = pair["scale"] if spec["root_scale"] is None else spec["root_scale"]
     frames, inputs, summaries, changes = [], [], [], {}
     if pair["ready"] and not reasons:
@@ -156,31 +185,40 @@ def assess(spec):
             pair, src[3], dst[3], keys.curves(donor, dict(slot_handle=spec["source_slot_handle"])),
             keys.curves(original, dict(slot_handle=spec["target_slot_handle"])), scale, spec["compensate_rest"])
         reasons.extend(issues)
-    ids = {k: v for k, v in spec.items() if k.endswith(("_uid", "_handle"))}
     page = summaries[offset:offset+limit]
-    plan = dict(ids, args=spec, action=spec["action"], uid=spec["target_uid"], operation="REPLACE_CURVES",
-                source_action=_ref(donor), target_action=_ref(original), slot_handle=spec["target_slot_handle"],
-                source_owner_total=len(owners), target_owner_total=len(users), target_slot_total=len(original.slots),
-                binding_id=pair["binding_id"], mapping_total=len(pair["items"]), warnings=pair["warnings"],
-                bone_scale=pair["scale"], root_scale=scale, compensate_rest=spec["compensate_rest"],
+    plan.update(root_scale=scale, compensate_rest=spec["compensate_rest"],
                 frame_total=len(frames), frame_range=[frames[0], frames[-1]] if frames else None,
                 channel_total=len(summaries), channels=page, channels_truncated=len(summaries) > len(page),
                 offset=offset, next_offset=offset+limit if offset+limit < len(summaries) else None,
                 changed_count=len(changes), replaced_keys=sum(s["original_count"] for s in summaries if s["changed"]),
-                written_keys=sum(len(v) for v in changes.values()), ready=False, status="BLOCKED",
+                written_keys=sum(len(v) for v in changes.values()),
                 blockers=list(dict.fromkeys(reasons)))
     if reasons:
         return plan, None, {}
+    return finish_pair(plan, pair, source, target, frames, inputs, summaries, changes)
+
+
+def finish_pair(plan, pair, source, target, frames, inputs, summaries, changes, support_check=None):
+    spec = plan["args"]
+    ids = {k: v for k, v in spec.items() if k.endswith(("_uid", "_handle"))}
+    src, donor, owners, donor_id = source
+    dst, original, users, signature = target
     channels = [dict(data_path=c["data_path"], array_index=c["array_index"]) for c in summaries]
     measure = _measure_spec(spec, "source", inputs, frames)
+    destination = _measure_spec(spec, "target", channels, frames)
+    if support_check is not None:
+        # 支撑修正分页的是键间样本，回执中的曲线从第一条开始。
+        measure["offset"] = destination["offset"] = 0
     transfer = dict(ids=ids, donor=_donor(src, donor, owners, donor_id), target_structure=_structure(dst[3]),
                     measure=measure, source_reading=digest(keys._measure(src, donor, measure)),
                     root=pair["root"], target_root=pair["target_root"], supports=pair["supports"],
                     expected_counts=[c["planned_count"] for c in summaries])
-    record = dict(kind="keyframe", spec=_measure_spec(spec, "target", channels, frames),
+    record = dict(kind="keyframe", spec=destination,
                   source=keys.action_id(original), source_id=signature, users=users,
                   context=keys.context(dst), last_slot=dst[3].animation_data.last_slot_identifier,
                   transfer=transfer)
+    if support_check is not None:
+        transfer["support_check"] = support_check
     record["before"] = keys.verify(record, False)
     # 各页共用相同的改动指纹，避免把先后两组不同的键误作同一范围。
     change_id = digest((pair["binding_id"], donor_id, signature, list(changes.items())))

@@ -27,15 +27,15 @@ def bind(obj, action, slot):
     check(ad.action == action and ad.action_slot == action.slots[slot], "action slot assignment")
 
 
-def setup():
+def setup(ratio=1.5):
     scene = bpy.context.scene
     scene.render.fps, scene.render.fps_base = 30, 1.001
     source_uid = fixture.build("BT_Source", (1, 2))[1][0]
-    target_uid = fixture.build("BT_Target", (1.5, 3))[1][0]
+    target_uid = fixture.build("BT_Target", (ratio, 2*ratio))[1][0]
     edit = fixture.switch(target_uid, "OBJECT", "EDIT").data.edit_bones
     root, child = edit["Root"], edit["Child"]
     root.name, child.name = reference.BONES[1]
-    child.tail = (-3*math.sin(reference.PHI), 1.5+3*math.cos(reference.PHI), 0)
+    child.tail = (-2*ratio*math.sin(reference.PHI), ratio+2*ratio*math.cos(reference.PHI), 0)
     child.roll = 0
     target = fixture.switch(target_uid, "EDIT", "OBJECT")
     source = next(o for o in bpy.context.view_layer.objects if o.session_uid == source_uid)

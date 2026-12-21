@@ -10,7 +10,7 @@ from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, reso
 from ._queries import _invalid
 from . import _constraint_edit, _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
-from . import _keyframe_edit, _nla_edit, _transfer
+from . import _keyframe_edit, _nla_edit, _support_edit, _transfer
 
 
 _pending = {}
@@ -188,6 +188,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, _support_edit.SupportPlan):
+        return _support_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _transfer.TransferPlan):
         return _transfer.execute(run, supplied, keep, _pending)
     if isinstance(run, _nla_edit.NlaPlan):
@@ -271,6 +273,7 @@ def model(*, plan, keep=False):
     protected_verified 和 pose_changed。恢复前请保留原动作，即使其使用者为零。
     NLA 只调整指定条带。selected 是条带设置，channels 是混合读数，pose_changed 比较当前帧世界变换。
     跨角色传递在目标动作副本上替换映射曲线。保留两个原动作，恢复前保持源角色、目标及其他绑定不变。
+    支撑修正在目标副本的根位置曲线上补键，保护旧键。predicted 为采样预测，after 为当前帧实测。
     """
     if type(keep) is not bool:
         _invalid("keep", "keep 须为布尔值")

@@ -34,7 +34,7 @@ def plan():
 class API(unittest.TestCase):
     def test_discovery_and_no_host(self):
         self.assertEqual({r["name"] for r in bt.catalog("retarget")},
-                         {"plan_retarget", "retarget_motion", "plan_retarget_transfer"})
+                         {"plan_retarget", "retarget_motion", "plan_retarget_transfer", "plan_support_edit"})
         with patch.dict(sys.modules, {"bpy": None}):
             for tool in ("plan_retarget", "retarget_motion"):
                 info = bt.help(tool)

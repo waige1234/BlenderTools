@@ -30,6 +30,7 @@ _STAGES = {
     "nla_edit": ("nla_edit", {"baseline.blend", "nla.blend"}),
     "retarget": ("retarget", {"baseline.blend", "retarget.blend"}),
     "retarget_transfer": ("retarget_transfer", {"baseline.blend", "transfer.blend"}),
+    "support_edit": ("support_edit", {"baseline.blend", "support.blend"}),
 }
 
 

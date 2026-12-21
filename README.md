@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第四阶段第五批已实现可恢复的跨角色动画传递。** `plan_retarget_transfer` 预检两端动作槽、骨骼映射及待替换曲线。`model` 复制目标动作，按静止姿势补偿旋转并缩放根位移，仅切换目标对象的绑定。见[调用和恢复](BlenderTools/README.md#跨角色动画传递)及[键点和键间实测](docs/PHASE_FOUR_RETARGET_TRANSFER.md)。
+**第四阶段第六批已实现保留原键的支撑点漂移修正。** `plan_support_edit` 可以固定单个支撑点，也可以只消除目标相对源动作多出的位移。`model` 只在目标动作副本的根位置曲线上插键。见[前五批复核](docs/PHASE_FOUR_REVIEW.md)、[修正与恢复用法](BlenderTools/README.md#支撑点漂移修正)和[实机验收](docs/PHASE_FOUR_SUPPORT_EDIT.md)。
+
+`plan_retarget_transfer` 预检两端动作槽、骨骼映射及待替换曲线。`model` 复制目标动作，按静止姿势补偿旋转并缩放根位移，仅切换目标对象的绑定。见[调用和恢复](BlenderTools/README.md#跨角色动画传递)及[键点和键间实测](docs/PHASE_FOUR_RETARGET_TRANSFER.md)。
 
 `plan_retarget` 核对两套骨架的映射、父链、静止姿势和长度比例。`retarget_motion` 比较同一参考时刻以来的根运动与支撑点漂移。两个入口均只读，可在传递前后分别测量。详见[调用与判读](BlenderTools/README.md#跨角色重定向预检)和[不同骨架的实测](docs/PHASE_FOUR_RETARGET.md)。
 
@@ -61,6 +63,7 @@ python -B -X utf8 -m BlenderTools help plan_nla_edit
 python -B -X utf8 -m BlenderTools help plan_retarget
 python -B -X utf8 -m BlenderTools help retarget_motion
 python -B -X utf8 -m BlenderTools help plan_retarget_transfer
+python -B -X utf8 -m BlenderTools help plan_support_edit
 python -B -X utf8 -m BlenderTools help nla_tracks
 python -B -X utf8 -m BlenderTools help nla_strips
 python -B -X utf8 -m BlenderTools help topology

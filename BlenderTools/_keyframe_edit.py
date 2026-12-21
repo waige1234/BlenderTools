@@ -6,7 +6,7 @@ from secrets import token_hex
 
 from ._animation import require_slot, resolve_action, validate_handle
 from ._core import QueryError, check_time, checked, recovery_scope
-from ._keyframe_data import patch_curve, points, snapshot
+from ._keyframe_data import insert_points, patch_curve, points, snapshot
 from ._keyframe_state import action_id, assess, check, curves, isolated, locate, verify
 from ._keyframe_values import validate_interval
 from ._plans import _validate_uid, digest
@@ -115,8 +115,9 @@ def _prepare(record, changes):
         raise QueryError("CHANGE_MISMATCH", "独立动作的初始内容与源动作不符")
     mapping = curves(copy, record["spec"])
     written = {}
+    writer = insert_points if "support_check" in record.get("transfer", {}) else patch_curve
     for key, planned in checked(changes.items()):
-        written[key] = digest(patch_curve(mapping[key], planned))
+        written[key] = digest(writer(mapping[key], planned))
     mapping = curves(copy, record["spec"])
     if any(digest(points(mapping[key])) != value for key, value in checked(written.items())):
         raise QueryError("CHANGE_MISMATCH", "后续写入改变了已核实的目标曲线")
@@ -234,10 +235,12 @@ def execute_copy(plan, record, changes, supplied, keep, pending):
                       source_action_uid=record["spec"]["action_uid"], copy_action_uid=record["copy"][0][0],
                       protected_verified=True, recovery=None, restored=False)
         if "transfer" in record:
+            extra = (("mode", "inserted_keys", "protected_keys", "predicted", "sample_total")
+                     if "support_check" in record["transfer"] else ("root_scale", "compensate_rest"))
             result.update({k: plan[k] for k in ("source_uid", "target_uid", "source_action_uid",
                            "target_action_uid", "source_slot_handle", "target_slot_handle", "frame_total",
-                           "root_scale", "compensate_rest", "channel_total", "channels_truncated",
-                           "offset", "next_offset", "replaced_keys", "written_keys")})
+                           "channel_total", "channels_truncated", "offset", "next_offset",
+                           "replaced_keys", "written_keys", *extra)})
         digest(result)
         check_time()
         if keep:

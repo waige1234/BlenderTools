@@ -124,8 +124,7 @@ def _check_points(planned, actual):
                 raise QueryError("CHANGE_MISMATCH", "副本关键帧读回与计划不符", index=index, field=key)
 
 
-def patch_curve(curve, planned_points):
-    """重写未挂接动作副本中的现有曲线。调用方先核准副本身份、通道范围和预检指纹。"""
+def _writable(curve, planned_points):
     action = curve.id_data
     if (action.users or action.library or action.override_library or not action.is_editable or action.is_evaluated
             or curve.modifiers or curve.sampled_points or curve.driver is not None):
@@ -137,6 +136,41 @@ def patch_curve(curve, planned_points):
             raise QueryError("INVALID_RESULT", "计划关键帧不完整、非有限或未严格递增", index=index)
         previous = row["frame"]
 
+
+def _write_point(p, row):
+    p.co = (row["frame"], row["value"])
+    for name in _HANDLES:
+        setattr(p, name, row[name])
+    for name in _POINT_SETTINGS:
+        setattr(p, name, row[name])
+
+
+def insert_points(curve, planned_points):
+    """只追加新线性键并排序，避免 update 重算已有键的自动手柄。逐字段核准所有旧键。"""
+    _writable(curve, planned_points)
+    original = points(curve)
+    frames = {row["frame"] for row in original}
+    new = [row for row in checked(planned_points) if row["frame"] not in frames]
+    if (not new or any(row["interpolation"] != "LINEAR" for row in checked(planned_points))
+            or [r for r in checked(planned_points) if r["frame"] in frames] != original):
+        raise QueryError("CHANGE_MISMATCH", "插入计划未能保护全部原始线性键")
+    curve.keyframe_points.add(len(new))
+    for i, row in enumerate(checked(new), len(original)):
+        _write_point(curve.keyframe_points[i], row)
+    curve.keyframe_points.sort()
+    written = points(curve)
+    if digest([r for r in written if r["frame"] in frames]) != digest(original):
+        raise QueryError("CHANGE_MISMATCH", "已有关键帧或手柄改变")
+    _check_points(planned_points, written)
+    for row in checked(new):
+        if curve.evaluate(row["frame"]) != row["value"]:
+            raise QueryError("CHANGE_MISMATCH", "新增关键帧求值不符", frame=row["frame"])
+    return written
+
+
+def patch_curve(curve, planned_points):
+    """重写未挂接动作副本中的现有曲线。调用方先核准副本身份、通道范围和预检指纹。"""
+    _writable(curve, planned_points)
     keys = curve.keyframe_points
     delta = len(planned_points) - len(keys)
     if delta > 0:
@@ -145,11 +179,7 @@ def patch_curve(curve, planned_points):
         for _ in checked(range(-delta)):
             keys.remove(keys[len(keys) - 1], fast=True)
     for p, row in checked(zip(curve.keyframe_points, planned_points, strict=True)):
-        p.co = (row["frame"], row["value"])
-        for name in _HANDLES:
-            setattr(p, name, row[name])
-        for name in _POINT_SETTINGS:
-            setattr(p, name, row[name])
+        _write_point(p, row)
     curve.update()
     # 增减键及更新后不能复用旧键引用。允许自动手柄随新邻域重算，FREE 必须完全一致。
     written = points(curve)
