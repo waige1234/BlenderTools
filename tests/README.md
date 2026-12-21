@@ -8,6 +8,8 @@ python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
 
 [修改器栈](test_modifiers.py)、[建模预检与恢复](test_modeling.py)、[候选点及焊后拓扑](test_weld.py)、[属性映射](test_mesh_data.py)和[修复预检与恢复](test_repair.py)也在上述离线测试内。实际建模和焊接分别使用第三和第四个命令核验。
 
+[权重值与组保护](test_weight_values.py)和[权重事务](test_weight_edit.py)覆盖单精度、非法记录、截断、冲突、凭据重试与中断补偿。`--phase weight_edit` 运行[精确权重与恢复台架](blender_weight_edit.py)，独立核对目标及共享对象的全点坐标、锁定组、显式零值、形态键和遮罩。覆盖赋值后中断、挂接后中断及外部变化。见[验收记录](../docs/PHASE_THREE_WEIGHT_EDIT.md)。
+
 ## 显式后台实测
 
 在仓库根目录运行以下命令，替换为可信 Blender 程序的实际路径。每次选择一个**尚不存在**的新目录。此命令会启动独立后台进程、生成合成文件并测试写入与恢复。不要向它传入用户作品。
@@ -23,6 +25,7 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase sculpt_modes --output ".local/reports/run-008"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase rig --output ".local/reports/run-009"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase skin --output ".local/reports/run-010"
+python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase weight_edit --output ".local/reports/run-011"
 ```
 
 [运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。默认运行[第一阶段](blender_phase_one.py)，创建两个合成文件并检查基础查询和变换恢复。`--phase 2` 运行[网格对照](blender_phase_two.py)，创建一份合成基线，切换编辑模式、增加并移除一个未同步顶点，复查求值与恢复。两组均只在独立进程操作。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次合成文件，保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。后台进程时限含启动，默认 120 秒，可用 `--timeout` 指定 1 到 3600 的整数秒数。超时只终止本次启动的子进程，工具调用的时限另计。

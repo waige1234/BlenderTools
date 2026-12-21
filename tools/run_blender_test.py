@@ -21,6 +21,7 @@ _STAGES = {
     "sculpt_modes": ("sculpt_modes", {"baseline.blend"}),
     "rig": ("rig", {"baseline.blend"}),
     "skin": ("skin", {"baseline.blend"}),
+    "weight_edit": ("weight_edit", {"baseline.blend"}),
 }
 
 

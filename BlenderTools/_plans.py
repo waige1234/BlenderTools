@@ -36,11 +36,15 @@ def _geometry_id(mesh):
     return h.hexdigest()
 
 
+def measure_view(view):
+    result = view.counts(("triangles", "loops", "bounds", "world_bounds"))
+    result["geometry_id"] = _geometry_id(view.data)
+    return result
+
+
 def measure(bpy, layer, obj):
     with mesh_view(bpy, layer, obj, "EVALUATED") as view:
-        result = view.counts(("triangles", "loops", "bounds", "world_bounds"))
-        result["geometry_id"] = _geometry_id(view.data)
-        return result
+        return measure_view(view)
 
 
 def _identity(block):

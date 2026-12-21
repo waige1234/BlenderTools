@@ -91,6 +91,28 @@ def inspect_skin(uid, modifier, armature_uid):
 
 三个入口只读，支持对象、姿势或权重绘制上下文的原始网格，不切换模式。预览没有写入凭据，不能交给 `model`。权重诊断始终检查存储的组权重，禁用、包络、遮罩、前置修改器等不会改变统计。实际形变须另查依赖图。[多骨混合与锁定组验收](../docs/PHASE_THREE_SKIN.md)。
 
+## 精确权重编辑与归一化
+
+先用 `bindings` 核对网格对象、修改器与骨架对象的身份，用 `weights` 查原始点号、组名、锁和现有记录。以下两个函数仅做预检，各自返回一份独立计划。
+
+```python
+import BlenderTools as bt
+
+def exact(uid, modifier, armature_uid, vertex, group, weight):
+    return bt.plan_weight_edit(uid=uid, modifier=modifier, armature_uid=armature_uid,
+                               indices=[vertex], operation="SET", values={group: weight})
+
+def normalize(uid, modifier, armature_uid, vertices):
+    return bt.plan_weight_edit(uid=uid, modifier=modifier, armature_uid=armature_uid,
+                               indices=vertices, operation="NORMALIZE", max_influences=4)
+```
+
+- `indices` 需要 1 至 10000 个互异的零基原始点号。`SET` 向每个点写入同一份组名到绝对权重的映射，允许一次指定多个组。值在 0 到 1 之间，预检显示实际可写的单精度值。仅修改已存在的变形组记录，可写显式零，禁止新增记录、触碰锁定组或使顶点失去全部变形影响。其余组保持原值，总和可能偏离 1。
+- `NORMALIZE` 不传 `values`。保留锁定项，按比例分配剩余额度。默认和容差 `1e-5`，默认正影响上限 4。未绑定、超限、无可调项且和异常、剩余额度不足或舍入后无法满足要求都会阻止整批。锁定组的存储值不变时，实际混合比例仍可能改变。
+- 对象模式，当前层内仅有一个线性骨架修改器的目标网格，骨架显示姿势。禁用视口、包络、保体积、分段变形骨、其他修改器、绝对形态键和网格或形态键动画均不支持。保护修改器遮罩和每个形态键的 `vertex_group`，包括静音和零滑块。`shape_mask_hits` 报告冲突。`limit` 限制样例，未返回的变化同样参与检查。
+- `BLOCKED` 查 `blockers`、`blocked_groups` 和 `blocked_vertices`。`NO_CHANGE` 不生成可执行操作。仅当 `ok` 和 `data.ready` 成立时，核对 `samples`、`changes`、`changed_count`（点数）和 `change_total`（记录数），再按下文的[写入与恢复流程](#显式写入与恢复)传完整 `data`。先后执行两次需重新预检。
+- `model` 仅将目标切换到独立网格和形态键。`attributes_verified` 表示副本已按完整预期核对。`before` 和 `after` 含变更点的 `world_samples`、其他全部点的 `control_id` 和全网格 `geometry_id`。`geometry_changed` 为假时也可能已经写入权重。恢复时须保留原件及副本，检查两侧引用、组锁、形态键、骨架姿势及求值。出现冲突先查外部改动。见[实机对照](../docs/PHASE_THREE_WEIGHT_EDIT.md)。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。
@@ -357,6 +379,7 @@ result = bt.batch([
 | `SINGULAR_TRANSFORM`、`EVALUATION_MISMATCH` | 检查父骨缩放、求值骨骼和约束次序，停止使用不可靠读数 |
 | `NO_BINDING`、`AMBIGUOUS_BINDING`、`BINDING_UNAVAILABLE` | 先查 bindings 核对修改器和骨架目标及模式 |
 | `INVALID_GROUP`、`INVALID_WEIGHT` | 检查未知或重复的顶点组引用、权重范围或非有限值 |
+| `WEIGHT_BLOCKED` | 查看权重预检的 `blockers`，核实已有记录、组锁、余额、影响数、遮罩、使用者和绑定配置 |
 | `CURVE_BLOCKED` | 核实样条、手柄约束、共享关系与曲线数据依赖，查看只读预检的 blockers |
 | `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE`、`CONTEXT_CHANGED` | 核对视图层、帧和求值对象身份。若曾写入，先检查恢复状态 |
 | `UV_LAYER_NOT_FOUND`、`UV_ISLAND_NOT_FOUND`、`INVALID_GEOMETRY` | 核对原始层、容差、岛 id、面角与边的引用关系，不创建或修复数据 |

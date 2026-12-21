@@ -8,7 +8,7 @@ from secrets import token_hex
 from ._core import QueryError, check_time, recovery_scope
 from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, resolve, stack
 from ._queries import _invalid
-from . import _curve_edit, _mesh_edit, _sculpt_edit
+from . import _curve_edit, _mesh_edit, _sculpt_edit, _weight_edit
 from ._repair import MeshPlan
 
 
@@ -187,6 +187,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, _weight_edit.WeightPlan):
+        return _weight_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _sculpt_edit.SculptPlan):
         return _sculpt_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _curve_edit.CurvePlan):
@@ -247,7 +249,8 @@ def model(*, plan, keep=False):
     keep=True 保留修改器、新顺序、网格或曲线副本，返回仅在当前模块会话可用的 recovery。
     before 和 after 为实际求值，geometry_changed 指几何读数变化。UV 操作另看
     changed_loops、uv_before、uv_after。雕刻属性另看 changed_count、create_layer 和
-    attributes_verified。
+    attributes_verified。权重操作另看变化顶点数 changed_count、记录数 change_total
+    和求值前后的 world_samples。归一化可能改变形变。
     """
     if type(keep) is not bool:
         _invalid("keep", "keep 须为布尔值")
@@ -279,6 +282,8 @@ def restore_model(*, token):
                 baseline = _curve_edit.restore(record)
             elif record.get("kind") == "sculpt":
                 baseline = _sculpt_edit.restore(record)
+            elif record.get("kind") == "weight":
+                baseline = _weight_edit.restore(record)
             else:
                 baseline = _undo(record)
             del _pending[token]

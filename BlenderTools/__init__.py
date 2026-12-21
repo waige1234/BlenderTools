@@ -21,6 +21,7 @@ from ._armature import ARMATURE_DEFAULT_FIELDS, ARMATURE_FIELDS, armature, bone_
 from ._constraints import CONSTRAINT_DEFAULT_FIELDS, CONSTRAINT_FIELDS, constraints
 from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
 from ._bindings import BINDING_DEFAULT_FIELDS, BINDING_FIELDS, bindings
+from ._weight_edit import plan_weight_edit
 from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT_ISSUES,
                        weight_groups, weights)
 
@@ -39,6 +40,7 @@ DEFAULT_FIELDS.update(WEIGHT_DEFAULT_FIELDS, bindings=BINDING_DEFAULT_FIELDS)
 PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
+PLANNERS["plan_weight_edit"] = plan_weight_edit
 QUERIES.update(PLANNERS)
 DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
 FIELDS.update(CURVE_FIELDS)
@@ -69,6 +71,8 @@ _EXAMPLES = {
     "bindings": {"limit": 5, "fields": ["index", "name", "object", "status", "use_vertex_groups"]},
     "weight_groups": {"kind": "UNMATCHED", "limit": 5},
     "weights": {"issue": "ANY", "limit": 5, "fields": ["index", "weight_sum", "issues", "preview"]},
+    "plan_weight_edit": {"uid": 1, "modifier": "Armature", "armature_uid": 2,
+                         "indices": [4], "operation": "NORMALIZE"},
     "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
     "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
@@ -138,9 +142,10 @@ def help(tool):
         **({"spaces": list(POSE_SPACES)} if tool == "pose_bones" else {}),
         **({"kinds": list(GROUP_KINDS)} if tool == "weight_groups" else {}),
         **({"issues": list(WEIGHT_ISSUES)} if tool == "weights" else {}),
+        **({"operations": ["SET", "NORMALIZE"]} if tool == "plan_weight_edit" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
-            "plan_weld", "plan_uv_transform", "plan_sculpt_edit") else {}),
+            "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit") else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }
