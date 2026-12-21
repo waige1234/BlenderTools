@@ -256,6 +256,54 @@ def inspect_strip(uid, track_index, strip_index):
 - **仅在已获准的副本中执行**。`bt.model(plan=request["data"])` 会临时写入、求值并恢复，仍可能标脏文件。`keep=True` 保留修改，须保存返回的 `data.recovery`。只调整目标条带，动作本身及共享槽不写入。`pose_changed` 只比较当前帧的世界矩阵和骨端，重复次数变化可能只在其他帧生效。
 - 同一模块会话中，回到执行时的文件、帧、子帧、模式和选择，按同一对象的保留顺序逆序调用 `bt.restore_model(token=...)`。恢复会核对条带、动作、引用和求值，外部变化导致冲突时先检查现场。预演或写入补偿中断时查看 `error.details.recovery`，不要重放写入。成功后凭据失效，重开文件或卸载模块不保留凭据。
 
+## 跨角色重定向预检
+
+先用 `objects(type="ARMATURE")` 核实两个对象 UID，再用 `armature` 对照精确骨名。以下示例对应[实机台架](../docs/PHASE_FOUR_RETARGET.md)。以源角色的 Child 骨尾作为指定支撑点，取两个角色当前的实际动画做对照。两个入口均可用 `batch`，不会切帧、切换模式、建立动作或修改绑定。
+
+```python
+import BlenderTools as bt
+
+
+def start_check(source_uid, target_uid):
+    args = dict(source_uid=source_uid, target_uid=target_uid, root="Root",
+                mapping=[dict(source="Root", target="Base"),
+                         dict(source="Child", target="Tip")],
+                supports=[dict(bone="Child", point="TAIL")], scale_bone="Child")
+    plan = bt.plan_retarget(**args)
+    if not plan["ok"]:
+        raise ValueError(plan["error"])
+    report = plan["data"]
+    print(report["items"], report["warnings"], report["blockers"])
+    if not report["ready"]:
+        raise ValueError(report["blockers"])
+    result = bt.retarget_motion(**args)
+    if not result["ok"]:
+        raise ValueError(result["error"])
+    return args, result["data"]["sample"]
+
+
+def compare_now(args, reference):
+    result = bt.retarget_motion(**args, reference=reference, tolerance=0.00002)
+    if not result["ok"]:
+        raise ValueError(result["error"])
+    return result["data"]["comparison"]
+```
+
+在支撑起始时刻调用 `args, reference = start_check(source_uid, target_uid)`。时间线到达其他待测帧或子帧后，用同一参考样本调用 `compare_now(args, reference)`。若逐次替换参考样本，得到的是相邻两次的变化。判断一个支撑区间要保留区间起点，检查中间峰值及键间时刻。
+
+**结构和比例**
+
+- 需要同一视图层内的两个不同骨架对象，处于对象或姿势模式。`root`、`scale_bone` 及支撑骨名都指源骨。省略 `mapping` 时逐根精确同名匹配，不猜测前后缀或左右侧。显式映射允许省略无关分支。`source_coverage` 和 `target_coverage` 只计存在且一对一的对应。`valid_total` 另计结构有效项。
+- `offset`、`limit` 对 `items` 和 `unmapped_source`、`unmapped_target` 各自分页。查看每项及全局 `blockers`、`warnings`，还可单看 `source` 和 `target` 的对象身份、共享关系、动作槽、轨道及驱动数量。根不在顶层、缺骨、重复、父链缺口、错误父级、连接不一致或无效支撑会阻止对照。参考姿势不同、比例不统一、共享数据、约束及驱动等需人工复核。
+- 距离使用 Blender 单位。`ratio` 是骨架空间中目标骨长除以源骨长。`scale` 默认取有效对应的中位数，也可用 `scale_bone` 指定单骨依据。`world_scale` 再乘两端的对象世界缩放比。`direction_angle_deg` 比较骨架空间头尾方向，`rest_angle_deg` 比较相对父骨的静止旋转基，包含绕轴差异。`rest_offset` 检查根起点或非连接子骨的父骨局部偏移。
+- `READY` 只表示可以测量。没有动作时也能核对静止骨架，动作是否覆盖指定骨骼可另查 `animation`、`fcurves`、`nla_strips`。此预检不交给 `model`，不会生成或烘焙目标动画。
+
+**根运动与支撑点**
+
+- `comparison.root` 把两端相对各自参考位置的世界位移分成对象带动量 `*_carried_delta` 与骨骼自身残差 `*_pose_delta`。按参考时刻两对象的坐标轴和长度比例换算 `expected_delta`。`error` 是目标实测与预期的距离，`angle_error_deg` 是转角误差，需另定角度容差。对象或根骨世界基存在镜像、奇异、剪切或非均匀缩放时停止对照。
+- 可传入最多 32 个 `HEAD` 或 `TAIL` 支撑点。`source_drift` 和 `target_drift` 为三维漂移距离，`*_horizontal` 为世界 XY 距离，`*_dz` 为有符号高度变化。`tolerance` 默认为 0.0001。源点在容差内时，`TARGET_DRIFT` 表示目标超限，`PLANTED` 表示两端均在容差内。`SOURCE_MOVED` 说明源点也移动了。这些标记由指定点的位置得出，不能判断地面接触力。
+- `reference` 使用完整的 `data.sample`。换对象、骨架、静止结构、动作绑定、映射、帧率或场景后重新取样。样本只用于当前文件会话，不冻结所有关键帧、控制器和外部约束。编辑动画或依赖后应重新采集。检查 `REFERENCE_MISMATCH`、`BLOCKED` 和 `INVALID_ARGUMENT`，不要拼接不同样本的字段。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。

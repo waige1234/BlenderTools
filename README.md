@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第四阶段第三批已实现 NLA 时间映射、混合贡献分析与条带调整。** `nla_time` 查场景帧对应的动作帧，也可反查同一动作帧出现在哪些周期。`nla_contributions` 列出每层对变换分量的影响。`plan_nla_edit` 预检缩放、重复、反向、静音和已有单键影响值。详见[调用与边界](BlenderTools/README.md#条带时间映射与混合贡献)和[双轨实测](docs/PHASE_FOUR_NLA_EDIT.md)。
+**第四阶段第四批已实现跨角色动画重定向预检。** `plan_retarget` 核对两套骨架的映射、父链、静止姿势和长度比例。`retarget_motion` 比较同一参考时刻以来的根运动与支撑点漂移。两个入口均只读，目标动画需要事先准备。详见[调用与判读](BlenderTools/README.md#跨角色重定向预检)和[不同骨架的实测](docs/PHASE_FOUR_RETARGET.md)。
+
+`nla_time` 查场景帧对应的动作帧，也可反查同一动作帧出现在哪些周期。`nla_contributions` 列出每层对变换分量的影响。`plan_nla_edit` 预检缩放、重复、反向、静音和已有单键影响值。详见[调用与边界](BlenderTools/README.md#条带时间映射与混合贡献)和[双轨实测](docs/PHASE_FOUR_NLA_EDIT.md)。
 
 `plan_keyframe_edit` 预检当前动作槽的指定通道、端点、重叠和目标占用。`model` 在独立动作副本上写入并切换目标绑定，`restore_model` 检查原动作、未选槽及求值后恢复。详见[用法与保护范围](BlenderTools/README.md#关键帧区间复制与移动)和[双骨架验收](docs/PHASE_FOUR_KEYFRAME_EDIT.md)。
 
@@ -54,6 +56,8 @@ python -B -X utf8 -m BlenderTools help plan_keyframe_edit
 python -B -X utf8 -m BlenderTools help nla_time
 python -B -X utf8 -m BlenderTools help nla_contributions
 python -B -X utf8 -m BlenderTools help plan_nla_edit
+python -B -X utf8 -m BlenderTools help plan_retarget
+python -B -X utf8 -m BlenderTools help retarget_motion
 python -B -X utf8 -m BlenderTools help nla_tracks
 python -B -X utf8 -m BlenderTools help nla_strips
 python -B -X utf8 -m BlenderTools help topology
