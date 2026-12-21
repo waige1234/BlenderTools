@@ -64,6 +64,46 @@ result = page
 result = bt.mesh()  # 不传标识时读取当前活动对象
 ```
 
+## 骨架、集合、姿势与约束
+
+四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。
+
+```python
+import BlenderTools as bt
+
+rigs = bt.objects(type="ARMATURE", limit=5, fields=["name", "uid", "data_uid"])
+
+def inspect_bone(uid, bone):
+    return bt.batch([
+        {"tool": "armature", "args": {"uid": uid, "bone": bone,
+            "fields": ["name", "parent", "head", "tail", "matrix", "collections"]}},
+        {"tool": "bone_collections", "args": {"uid": uid, "limit": 5}},
+        {"tool": "pose_bones", "args": {"uid": uid, "bone": bone, "space": "WORLD",
+            "fields": ["name", "rotation_mode", "rotation", "locks", "drivers",
+                       "matrix_basis", "matrix", "head", "tail"]}},
+        {"tool": "constraints", "args": {"uid": uid, "bone": bone}},
+    ])
+```
+
+`fields` 筛选 `items` 中的行。`offset` 和 `limit` 控制分页，`limit` 取 1 到 100，也限制每行的成员或驱动样本。`owner_total` 按文件中的对象统计，`users` 为骨架数据块用户数。共享静止数据的对象可以具有不同的姿势和约束。
+
+- `armature` 默认 `source="REST"`。`parent` 和 `depth` 描述层级，`connected` 与 `deform` 分别指连接及变形开关。`head`、`tail`、`matrix` 在骨架空间。指定 `bone` 时 `total` 计匹配数，`bone_total` 计整套骨架，`index` 保持原序号。已处于骨架编辑模式时用 `bt.armature(uid=uid, source="EDIT")` 读取未同步的编辑骨及其 `roll`。不会切换模式。
+- `bone_collections` 包括子集合、空集合和直接成员。`visible` 是自身开关，`visible_effectively` 是有效可见性，`solo` 表示独显。编辑模式下请从编辑骨的 `collections` 检查成员关系。
+- `pose_bones` 需要骨架位于当前视图层。`location`、`rotation`、`scale` 和 `matrix_basis` 取自当前原对象的姿势通道，可能已同步驱动结果。`rotation_mode` 决定分量意义，四元数为 WXYZ，轴角为弧度和轴 XYZ，欧拉按 XYZ 存放，旋转顺序看模式。`locks` 记录变换和 IK 锁，`selected`、`hidden` 为姿势通道标记。`drivers` 只列直接作用于该姿势骨属性的对象驱动，不追踪间接依赖。
+- `constraints` 省略 `bone` 查骨架对象约束，传入骨名查该姿势骨的栈。`target` 返回原始对象身份，`subtarget` 常为目标骨名。`settings` 列出复制、限制、IK 和多目标骨架约束的常用配置，其余类型为空。`evaluated` 单列求值影响、静音、启用、有效性与宿主残差。只需原始配置时可通过 `fields` 省略 `evaluated`。残差为零时仍需核对实际骨端和方向。
+
+`pose_bones` 的 `space` 作用于求值结果 `matrix`、`head`、`tail`、`length`。矩阵按行输出，平移在最后一列，长度为 BU。骨端按局部 +Y 轴和静止骨长转换。`pose_position` 表示骨架数据当前显示静止还是姿势状态。
+
+| 空间 | 读数含义 |
+|---|---|
+| `POSE` | 默认值。求值骨架对象空间 |
+| `WORLD` | 纳入求值骨架对象的世界矩阵 |
+| `LOCAL` | Blender 以骨骼自身局部空间表达最终姿势 |
+| `LOCAL_WITH_PARENT` | Blender 的静止局部空间，包含父级作用 |
+| `PARENT` | 相对当前求值父骨坐标系，根骨使用 `POSE`。父矩阵不可逆时拒绝 |
+
+`rest_matrix` 始终为骨架空间静止矩阵。`evaluated_basis` 和 `matrix_channel` 分别为求值姿势骨的基础矩阵与通道矩阵。`object_matrix_world` 为求值对象的世界矩阵。上述字段保持各自原有空间。骨架的四个入口没有写入计划，参见[第三阶段首批实测](../docs/PHASE_THREE_RIG.md)。
+
 ## 网格、拓扑和 UV
 
 三项查询都按当前场景对象精确名称 `name` 或对象 `uid` 定位，同时传入时交叉核对，均省略时读活动对象。不要将网格的 `data_uid` 当对象 UID。重名时检查 `error.details.candidates` 和 `total`，最多展示 10 个候选。UID 只用于当前会话，文件重开、重连、撤销或切换上下文后重新确认身份。
@@ -285,7 +325,9 @@ result = bt.batch([
 | `UNKNOWN_TOOL`、`INVALID_ARGUMENT`、`INVALID_BATCH`、`INVALID_STEP` | 查签名和参数类型，修正输入 |
 | `NO_HOST`、`WRONG_THREAD`、`NO_CONTEXT` | 核对实际 Blender 进程、主线程和场景 |
 | `NO_ACTIVE`、`NOT_FOUND`、`AMBIGUOUS`、`IDENTITY_MISMATCH` | 重新查询范围、名称和 UID，不自行改选 |
-| `NOT_MESH`、`NOT_CURVE`、`WRONG_MODE`、`EVALUATED` | 核对对象类型、模式和数据来源 |
+| `NOT_MESH`、`NOT_CURVE`、`NOT_ARMATURE`、`WRONG_MODE`、`EVALUATED` | 核对对象类型、模式和数据来源 |
+| `BONE_NOT_FOUND`、`INVALID_HIERARCHY` | 核对骨架对象、精确骨名及父级关系 |
+| `SINGULAR_TRANSFORM`、`EVALUATION_MISMATCH` | 检查父骨缩放、求值骨骼和约束次序，停止使用不可靠读数 |
 | `CURVE_BLOCKED` | 核实样条、手柄约束、共享关系与曲线数据依赖，查看只读预检的 blockers |
 | `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE`、`CONTEXT_CHANGED` | 核对视图层、帧和求值对象身份。若曾写入，先检查恢复状态 |
 | `UV_LAYER_NOT_FOUND`、`UV_ISLAND_NOT_FOUND`、`INVALID_GEOMETRY` | 核对原始层、容差、岛 id、面角与边的引用关系，不创建或修复数据 |

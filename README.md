@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第二阶段第六批雕刻辅助已通过 Blender 5.1.2 实机验收。** `sculpt` 检查遮罩、面组、隐藏范围、动态拓扑与多级细分。`plan_sculpt_edit` 预检基础网格的点遮罩或面组变更，执行时为目标建立独立副本，保留其他对象的原始数据。
+**第二阶段六批验收已复核，第三阶段首批骨架与姿势检查已通过 Blender 5.1.2 实测。** `armature` 和 `bone_collections` 检查骨架层级、静止骨、编辑骨及集合。`pose_bones` 和 `constraints` 将直接通道、约束配置与依赖图求值分开，支持对照五种变换空间。四个入口均为只读。
+
+`sculpt` 检查遮罩、面组、隐藏范围、动态拓扑与多级细分。`plan_sculpt_edit` 预检基础网格的点遮罩或面组变更，执行时为目标建立独立副本，保留其他对象的原始数据。
 
 已有场景、对象、共享关系、网格、拓扑、UV、修改器与传统曲线检查。属性编辑、曲线编辑、UV 变换、修改器顺序调整、布尔、倒角、共享网格单用户化和重复点焊接先只读预检，再单独执行。`model` 和 `restore_model` 会写入，默认预演也会临时改变场景。普通 Python 可离线查帮助，宿主操作在 Blender 主线程中执行，无需安装扩展或启动新服务。
 
@@ -11,6 +13,10 @@
 ```sh
 python -B -X utf8 -m BlenderTools
 python -B -X utf8 -m BlenderTools help objects
+python -B -X utf8 -m BlenderTools help armature
+python -B -X utf8 -m BlenderTools help bone_collections
+python -B -X utf8 -m BlenderTools help pose_bones
+python -B -X utf8 -m BlenderTools help constraints
 python -B -X utf8 -m BlenderTools help topology
 python -B -X utf8 -m BlenderTools help uv
 python -B -X utf8 -m BlenderTools help uv_islands
@@ -32,7 +38,7 @@ import BlenderTools as bt
 result = bt.objects(type="MESH", visible=True, limit=10, fields=["name", "uid", "data_uid"])
 ```
 
-[加载与调用示例](BlenderTools/README.md) · [雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md) · [曲线控制与求值](docs/PHASE_TWO_CURVE.md) · [多层 UV 变换](docs/PHASE_TWO_UV.md) · [独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md) · [修改器顺序与建模恢复](docs/PHASE_TWO_MODELING.md) · [三种网格来源对照](docs/PHASE_TWO.md) · [基础查询](docs/PHASE_ONE.md)
+[加载与调用示例](BlenderTools/README.md) · [骨架、姿势与约束](docs/PHASE_THREE_RIG.md) · [第二阶段覆盖复核](docs/PHASE_TWO_REVIEW.md) · [雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md) · [曲线控制与求值](docs/PHASE_TWO_CURVE.md) · [多层 UV 变换](docs/PHASE_TWO_UV.md) · [独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md) · [修改器顺序与建模恢复](docs/PHASE_TWO_MODELING.md) · [三种网格来源对照](docs/PHASE_TWO.md) · [基础查询](docs/PHASE_ONE.md)
 
 ## 从这里开始
 

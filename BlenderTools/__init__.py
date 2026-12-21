@@ -17,11 +17,19 @@ from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
 from ._curve_edit import plan_curve_edit
 from ._sculpt import SCULPT_FIELDS, sculpt
 from ._sculpt_edit import plan_sculpt_edit
+from ._armature import ARMATURE_DEFAULT_FIELDS, ARMATURE_FIELDS, armature, bone_collections
+from ._constraints import CONSTRAINT_DEFAULT_FIELDS, CONSTRAINT_FIELDS, constraints
+from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
 
 QUERIES["modifiers"] = modifiers
 QUERIES.update(curve=curve, curve_points=curve_points)
 QUERIES["sculpt"] = sculpt
 FIELDS["sculpt"] = SCULPT_FIELDS
+QUERIES.update(armature=armature, bone_collections=bone_collections, pose_bones=pose_bones,
+               constraints=constraints)
+FIELDS.update(ARMATURE_FIELDS, pose_bones=POSE_FIELDS, constraints=CONSTRAINT_FIELDS)
+DEFAULT_FIELDS.update(ARMATURE_DEFAULT_FIELDS, pose_bones=POSE_DEFAULT_FIELDS,
+                      constraints=CONSTRAINT_DEFAULT_FIELDS)
 PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
@@ -48,6 +56,10 @@ _EXAMPLES = {
     "plan_curve_edit": {"uid": 1, "spline": 0, "point": 0, "handle_right": [1, 1, 0]},
     "sculpt": {"limit": 5, "fields": ["available", "mask", "face_sets", "hidden", "dyntopo", "multires"]},
     "plan_sculpt_edit": {"uid": 1, "attribute": "MASK", "indices": [0, 2], "value": 0.5},
+    "armature": {"limit": 5, "fields": ["name", "parent", "depth", "head", "tail", "collections"]},
+    "bone_collections": {"limit": 5, "fields": ["name", "parent", "bones", "visible_effectively"]},
+    "pose_bones": {"space": "WORLD", "limit": 5, "fields": ["name", "head", "tail", "matrix"]},
+    "constraints": {"bone": "Root", "limit": 5, "fields": ["name", "type", "target", "evaluated"]},
     "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
     "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
@@ -102,12 +114,17 @@ def help(tool):
                      else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
                      else "Blender 主线程，对象模式传统曲线，求值须在当前视图层" if tool in CURVE_FIELDS
                      else "Blender 主线程，当前场景内对象或雕刻模式的基础网格" if tool == "sculpt"
+                     else "Blender 主线程，当前场景骨架，EDIT 要求目标正处于骨架编辑模式" if tool == "armature"
+                     else "Blender 主线程，对象或姿势模式的骨架，求值须在当前视图层"
+                     if tool in ("bone_collections", "pose_bones", "constraints")
                      else "Blender 主线程，当前视图层内的对象模式网格" if tool in PLANNERS
                      else "Blender 主线程，当前场景与视图层"),
         "description": inspect.getdoc(fn),
         "fields": list(FIELDS.get(tool, ())),
         "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS.get(tool, ()))),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands") else {}),
+        **({"sources": ["REST", "EDIT"]} if tool == "armature" else {}),
+        **({"spaces": list(POSE_SPACES)} if tool == "pose_bones" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
             "plan_weld", "plan_uv_transform", "plan_sculpt_edit") else {}),

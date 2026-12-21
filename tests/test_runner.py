@@ -56,7 +56,7 @@ class RunnerTests(unittest.TestCase):
                          [self.folder / "baseline.blend"])
         self.assertEqual(runner.verify_files(self.folder, self.result, phase="uv"),
                          [self.folder / "baseline.blend"])
-        for phase in ("curve", "sculpt", "sculpt_modes"):
+        for phase in ("curve", "sculpt", "sculpt_modes", "rig"):
             self.assertEqual(runner.verify_files(self.folder, self.result, phase=phase),
                              [self.folder / "baseline.blend"])
         with self.assertRaises(RuntimeError):

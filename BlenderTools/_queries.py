@@ -267,6 +267,8 @@ def _target(s, layer, name, uid, *, expected="MESH"):
     if obj is None:
         raise QueryError("NOT_FOUND", "当前场景中没有指定对象")
     if obj.type != expected or obj.data is None:
+        if expected == "ARMATURE":
+            raise QueryError("NOT_ARMATURE", "需要 ARMATURE 骨架对象", type=obj.type)
         if expected == "CURVE":
             raise QueryError("NOT_CURVE", "需要传统 CURVE 对象", type=obj.type)
         raise QueryError("NOT_MESH", "目标没有网格数据", type=obj.type)

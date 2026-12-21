@@ -21,6 +21,7 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase curve --output ".local/reports/run-006"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase sculpt --output ".local/reports/run-007"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase sculpt_modes --output ".local/reports/run-008"
+python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase rig --output ".local/reports/run-009"
 ```
 
 [运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。默认运行[第一阶段](blender_phase_one.py)，创建两个合成文件并检查基础查询和变换恢复。`--phase 2` 运行[网格对照](blender_phase_two.py)，创建一份合成基线，切换编辑模式、增加并移除一个未同步顶点，复查求值与恢复。两组均只在独立进程操作。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次合成文件，保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。后台进程时限含启动，默认 120 秒，可用 `--timeout` 指定 1 到 3600 的整数秒数。超时只终止本次启动的子进程，工具调用的时限另计。
@@ -34,6 +35,8 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase
 `--phase curve` 运行[第五批传统曲线验收](blender_curve.py)。合成两点贝塞尔、三点折线、共享对照和混合样条，独立用三次贝塞尔公式和预期连边验证求值结果。另测同长度异形状、未用端部手柄、空曲线和失败恢复。参见[只读测试](test_curves.py)、[编辑测试](test_curve_edit.py)和[实机结果](../docs/PHASE_TWO_CURVE.md)。
 
 `--phase sculpt` 运行[共享网格属性验收](blender_sculpt.py)，检查点遮罩、面组、隐藏保护、缺层创建、共享副本、嵌套恢复和故障补偿。`--phase sculpt_modes` 运行[雕刻模式验收](blender_sculpt_modes.py)，在专用工厂进程建立撤销基线，开关动态拓扑并做两次多级细分。不得在用户场景运行。另见[只读测试](test_sculpt.py)、[编辑保护测试](test_sculpt_edit.py)与[第六批结果](../docs/PHASE_TWO_SCULPT.md)。
+
+`--phase rig` 运行[骨架与约束验收](blender_rig.py)和[单骨驱动与蒙皮对照](rig_deform.py)。使用独立工厂场景切换编辑与姿势模式，检查两种骨长、嵌套集合、共享静止数据、五种空间、复制旋转约束、锁定权重和形态键。实际改动只在台架中发生。另见[离线骨架](test_armature.py)、[姿势](test_pose.py)、[约束](test_constraints.py)和[第三阶段首批结果](../docs/PHASE_THREE_RIG.md)。
 
 ## 覆盖计划
 

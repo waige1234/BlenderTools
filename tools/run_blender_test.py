@@ -19,6 +19,7 @@ _STAGES = {
     "curve": ("curve", {"baseline.blend"}),
     "sculpt": ("sculpt", {"baseline.blend"}),
     "sculpt_modes": ("sculpt_modes", {"baseline.blend"}),
+    "rig": ("rig", {"baseline.blend"}),
 }
 
 
