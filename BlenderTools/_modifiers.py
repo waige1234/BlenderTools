@@ -15,6 +15,10 @@ MODIFIER_FIELDS = MODIFIER_DEFAULT_FIELDS + (
 
 # 原样报告配置，包括当前未启用的选项。对象引用只保留身份，避免递归读取。
 _SETTINGS = {
+    "ARMATURE": (
+        "object", "use_vertex_groups", "use_bone_envelopes", "use_deform_preserve_volume",
+        "use_multi_modifier", "vertex_group", "invert_vertex_group",
+    ),
     "MULTIRES": MULTIRES_SETTINGS,
     "ARRAY": (
         "fit_type", "count", "fit_length", "curve", "use_relative_offset",
@@ -86,7 +90,7 @@ def modifiers(*, name=None, uid=None, offset=0, limit=20, fields=None):
     """按栈顺序分页读取当前场景网格对象的修改器。省略目标时读取活动对象。
 
     fields 只筛选 items。index 与 active_index 从零开始，无活动项时后者为空。
-    settings 列出 ARRAY、BOOLEAN、BEVEL、SOLIDIFY、MIRROR、SUBSURF、MULTIRES 的常用配置，
+    settings 列出 ARRAY、BOOLEAN、BEVEL、SOLIDIFY、MIRROR、SUBSURF、MULTIRES 和 ARMATURE 的常用配置，
     含未启用选项，其余类型为空。owner_total 按全文件网格使用对象计，shape_keys 含基形。
     编辑模式也读取对象的原始栈，不切换模式。开关值不代表修改器已实际参与求值。
     """

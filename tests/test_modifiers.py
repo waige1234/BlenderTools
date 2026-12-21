@@ -32,7 +32,10 @@ class ModifierTests(unittest.TestCase):
             object=self.cutter, collection=None, material_mode="INDEX", double_threshold=1e-6,
             use_self=False, use_hole_tolerant=False,
         )
-        self.stack = Stack([modifier("NODES", 11), self.boolean, modifier("ARMATURE", 13)])
+        rig = modifier("ARMATURE", 13, object=block("Rig", 8), use_vertex_groups=True,
+                       use_bone_envelopes=False, use_multi_modifier=False, use_deform_preserve_volume=True,
+                       vertex_group="Mask", invert_vertex_group=True)
+        self.stack = Stack([modifier("NODES", 11), self.boolean, rig])
         self.stack.active = self.boolean
         self.obj = block("Target", 1, type="MESH", mode="OBJECT", data=self.data,
                          modifiers=self.stack, vertex_groups=["Group"])
@@ -109,7 +112,10 @@ class ModifierTests(unittest.TestCase):
         self.stack.active = self.stack[1]
         self.assertEqual(self.read(offset=1, limit=1, fields=list(vars(self.stack[1])))["items"],
                          [vars(self.stack[1])])
-        self.assertEqual(self.read(offset=2, fields=["settings"])["items"], [{"settings": None}])
+        row, = self.read(offset=2, fields=["settings"])["items"]
+        self.assertEqual(row["settings"]["object"], {"name": "Rig", "uid": 8, "library_uid": None})
+        self.assertTrue(row["settings"]["use_deform_preserve_volume"])
+        self.assertEqual(row["settings"]["vertex_group"], "Mask")
 
     def test_configuration_and_vector_conversion(self):
         self.stack[:] = [

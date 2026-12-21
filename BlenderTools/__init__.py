@@ -20,6 +20,9 @@ from ._sculpt_edit import plan_sculpt_edit
 from ._armature import ARMATURE_DEFAULT_FIELDS, ARMATURE_FIELDS, armature, bone_collections
 from ._constraints import CONSTRAINT_DEFAULT_FIELDS, CONSTRAINT_FIELDS, constraints
 from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
+from ._bindings import BINDING_DEFAULT_FIELDS, BINDING_FIELDS, bindings
+from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT_ISSUES,
+                       weight_groups, weights)
 
 QUERIES["modifiers"] = modifiers
 QUERIES.update(curve=curve, curve_points=curve_points)
@@ -30,6 +33,9 @@ QUERIES.update(armature=armature, bone_collections=bone_collections, pose_bones=
 FIELDS.update(ARMATURE_FIELDS, pose_bones=POSE_FIELDS, constraints=CONSTRAINT_FIELDS)
 DEFAULT_FIELDS.update(ARMATURE_DEFAULT_FIELDS, pose_bones=POSE_DEFAULT_FIELDS,
                       constraints=CONSTRAINT_DEFAULT_FIELDS)
+QUERIES.update(bindings=bindings, weight_groups=weight_groups, weights=weights)
+FIELDS.update(WEIGHT_FIELDS, bindings=BINDING_FIELDS)
+DEFAULT_FIELDS.update(WEIGHT_DEFAULT_FIELDS, bindings=BINDING_DEFAULT_FIELDS)
 PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
@@ -60,6 +66,9 @@ _EXAMPLES = {
     "bone_collections": {"limit": 5, "fields": ["name", "parent", "bones", "visible_effectively"]},
     "pose_bones": {"space": "WORLD", "limit": 5, "fields": ["name", "head", "tail", "matrix"]},
     "constraints": {"bone": "Root", "limit": 5, "fields": ["name", "type", "target", "evaluated"]},
+    "bindings": {"limit": 5, "fields": ["index", "name", "object", "status", "use_vertex_groups"]},
+    "weight_groups": {"kind": "UNMATCHED", "limit": 5},
+    "weights": {"issue": "ANY", "limit": 5, "fields": ["index", "weight_sum", "issues", "preview"]},
     "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
     "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
@@ -114,6 +123,8 @@ def help(tool):
                      else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
                      else "Blender 主线程，对象模式传统曲线，求值须在当前视图层" if tool in CURVE_FIELDS
                      else "Blender 主线程，当前场景内对象或雕刻模式的基础网格" if tool == "sculpt"
+                     else "Blender 主线程，原始网格，对象、姿势或权重绘制上下文"
+                     if tool == "bindings" or tool in WEIGHT_FIELDS
                      else "Blender 主线程，当前场景骨架，EDIT 要求目标正处于骨架编辑模式" if tool == "armature"
                      else "Blender 主线程，对象或姿势模式的骨架，求值须在当前视图层"
                      if tool in ("bone_collections", "pose_bones", "constraints")
@@ -125,6 +136,8 @@ def help(tool):
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands") else {}),
         **({"sources": ["REST", "EDIT"]} if tool == "armature" else {}),
         **({"spaces": list(POSE_SPACES)} if tool == "pose_bones" else {}),
+        **({"kinds": list(GROUP_KINDS)} if tool == "weight_groups" else {}),
+        **({"issues": list(WEIGHT_ISSUES)} if tool == "weights" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
             "plan_weld", "plan_uv_transform", "plan_sculpt_edit") else {}),

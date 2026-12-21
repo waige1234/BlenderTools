@@ -64,6 +64,33 @@ result = page
 result = bt.mesh()  # 不传标识时读取当前活动对象
 ```
 
+## 骨架绑定与蒙皮权重
+
+先用 `objects(type="MESH")` 确认网格对象 UID，再用 `bindings` 定位实际的骨架修改器。父子关系、数据共享和修改器目标各自报告。`bindings` 返回完整栈内的 `index`，`total` 仅计 ARMATURE 修改器。`available` 表示可读取目标的静止骨。核对 `show_viewport`、`use_vertex_groups`、`use_bone_envelopes`、`vertex_group`、`pose_position` 后再判断需要验证的效果。
+
+```python
+import BlenderTools as bt
+
+def inspect_skin(uid, modifier, armature_uid):
+    binding = dict(uid=uid, modifier=modifier, armature_uid=armature_uid)
+    return bt.batch([
+        {"tool": "weight_groups", "args": dict(binding, kind="UNMATCHED", limit=8)},
+        {"tool": "weight_groups", "args": dict(binding, locked=True, limit=8)},
+        {"tool": "weights", "args": dict(binding, issue="ANY", max_influences=4,
+            tolerance=1e-5, limit=8, fields=["index", "issues", "influences",
+                                          "weight_sum", "locked_sum", "entries", "preview"])},
+    ])
+```
+
+`uid` 始终指网格对象，`armature_uid` 指修改器的目标骨架对象。可用 `bt.bindings(uid=uid)` 的 `items` 查 `name` 和 `object.uid`。只有一个候选时可以省略后两项。禁用的修改器也算候选。同一骨架被引用多次时须提供精确修改器名。没有修改器时 `bindings` 返回空页，两个权重入口返回 `NO_BINDING`。修改器没有目标时先核对 `status`。
+
+- `weight_groups` 按组序号分页。`kind` 分为 `DEFORM` 同名变形骨、`AUXILIARY` 同名非变形骨和 `UNMATCHED` 无同名骨。无对应骨的组可能用于形态键、修改器遮罩或其他用途，`mask` 单列是否为当前修改器的遮罩组。`locked=True` 可筛选全部锁定组。`assignments` 包含显式零权重，`positive` 只计正值，`vertices` 为正权重点号样本。
+- `weights` 按原始顶点号分页。`weight_sum` 和 `influences` 只计严格大于 0 的变形骨权重，`locked_sum` 只计其中的锁定部分。`entries` 列出原始条目，包括显式零值和非变形组。`max_influences` 默认 4，可按项目调整。`tolerance` 是相对目标值 1 的绝对容差，范围为 [0, 1)。
+- `issue` 省略时返回全部点。`UNBOUND` 表示没有正变形权重，`SUM` 表示已绑定且权重和偏差大于容差，`OVER_LIMIT` 表示影响数超过上限。`ANY` 取上述三类并集。另可用 `LOCKED`、`UNMATCHED`、`AUXILIARY` 筛选具有对应正权重的点。顶层 `unbound`、`sum_anomalies`、`over_limit` 始终按全网格统计，`affected` 为并集大小。`total` 和 `next_offset` 用于当前筛选分页。
+- 在 `fields` 中加入 `preview` 可试算单点归一化。保留锁定权重，将剩余额度按原比例分配给已有的未锁定正变形权重，并核对单精度结果。已满足条件为 `NO_CHANGE`，可调整为 `READY`。无法满足锁定、影响上限或精度要求时为 `BLOCKED`，详见 `blockers`。不会为未绑定点猜测骨骼。`changes`、`entries`、证据索引和每页行数各受 `limit` 限制，统计与试算使用完整数据。
+
+三个入口只读，支持对象、姿势或权重绘制上下文的原始网格，不切换模式。预览没有写入凭据，不能交给 `model`。权重诊断始终检查存储的组权重，禁用、包络、遮罩、前置修改器等不会改变统计。实际形变须另查依赖图。[多骨混合与锁定组验收](../docs/PHASE_THREE_SKIN.md)。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。
@@ -249,7 +276,7 @@ import BlenderTools as bt
 result = bt.modifiers(limit=10, fields=["index", "name", "type", "show_viewport", "settings"])
 ```
 
-`modifiers` 与 `mesh` 采用相同的对象定位方式。`items` 按实际栈顺序分页，索引从零开始。`active_index` 对应整个栈。`persistent_uid` 只在该对象的修改器栈内标识修改器。`owner_total` 统计全文件原网格使用对象，`shape_keys` 包含基形。`settings` 提供阵列、布尔、倒角、实体化、镜像、表面细分和多级细分的常用参数，其余类型为 `None`。开关与实际效果分别核对。
+`modifiers` 与 `mesh` 采用相同的对象定位方式。`items` 按实际栈顺序分页，索引从零开始。`active_index` 对应整个栈。`persistent_uid` 只在该对象的修改器栈内标识修改器。`owner_total` 统计全文件原网格使用对象，`shape_keys` 包含基形。`settings` 提供阵列、布尔、倒角、实体化、镜像、表面细分、多级细分和骨架修改器的常用参数，其余类型为 `None`。开关与实际效果分别核对。
 
 下列函数只生成计划。对象 UID 来自本次 `bt.objects` 或 `bt.modifiers` 结果。移动时使用精确名称，`to_index` 是移动后的最终索引。布尔操作数是另一个对象，支持 `DIFFERENCE`、`UNION`、`INTERSECT`。倒角 `width` 使用局部 BU，按边偏移，允许限制重叠。计划只对本次文件、实例、场景、视图层、帧和相应栈状态有效。
 
@@ -328,6 +355,8 @@ result = bt.batch([
 | `NOT_MESH`、`NOT_CURVE`、`NOT_ARMATURE`、`WRONG_MODE`、`EVALUATED` | 核对对象类型、模式和数据来源 |
 | `BONE_NOT_FOUND`、`INVALID_HIERARCHY` | 核对骨架对象、精确骨名及父级关系 |
 | `SINGULAR_TRANSFORM`、`EVALUATION_MISMATCH` | 检查父骨缩放、求值骨骼和约束次序，停止使用不可靠读数 |
+| `NO_BINDING`、`AMBIGUOUS_BINDING`、`BINDING_UNAVAILABLE` | 先查 bindings 核对修改器和骨架目标及模式 |
+| `INVALID_GROUP`、`INVALID_WEIGHT` | 检查未知或重复的顶点组引用、权重范围或非有限值 |
 | `CURVE_BLOCKED` | 核实样条、手柄约束、共享关系与曲线数据依赖，查看只读预检的 blockers |
 | `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE`、`CONTEXT_CHANGED` | 核对视图层、帧和求值对象身份。若曾写入，先检查恢复状态 |
 | `UV_LAYER_NOT_FOUND`、`UV_ISLAND_NOT_FOUND`、`INVALID_GEOMETRY` | 核对原始层、容差、岛 id、面角与边的引用关系，不创建或修复数据 |

@@ -27,7 +27,8 @@ class ApiTests(unittest.TestCase):
                           "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
                           "uv_islands", "plan_uv_transform", "curve", "curve_points", "plan_curve_edit",
                           "sculpt", "plan_sculpt_edit", "model", "restore_model",
-                          "armature", "bone_collections", "pose_bones", "constraints"})
+                          "armature", "bone_collections", "pose_bones", "constraints",
+                          "bindings", "weight_groups", "weights"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)
