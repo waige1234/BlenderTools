@@ -24,7 +24,8 @@ class ApiTests(unittest.TestCase):
         rows = bt.catalog()
         self.assertEqual({r["name"] for r in rows},
                          {"scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
-                          "plan_bevel", "plan_boolean", "model", "restore_model"})
+                          "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
+                          "model", "restore_model"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)

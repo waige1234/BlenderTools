@@ -12,8 +12,10 @@ from ._queries import DEFAULT_FIELDS, FIELDS, OBJECT_TYPES, QUERIES
 from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
 from ._plans import PLANNERS
 from ._changes import WRITES
+from ._repair import MESH_PLANNERS
 
 QUERIES["modifiers"] = modifiers
+PLANNERS.update(MESH_PLANNERS)
 QUERIES.update(PLANNERS)
 DEFAULT_FIELDS["modifiers"] = MODIFIER_DEFAULT_FIELDS
 FIELDS["modifiers"] = MODIFIER_FIELDS
@@ -32,6 +34,8 @@ _EXAMPLES = {
     "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
     "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
+    "plan_single_user": {"uid": 1},
+    "plan_weld": {"uid": 1, "epsilon": 1e-6, "limit": 5},
     "model": {"plan": "<plan_* 返回的 data 字典>", "keep": False},
     "restore_model": {"token": "<model 保留时返回的 recovery>"},
 }
@@ -83,7 +87,7 @@ def help(tool):
         "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS.get(tool, ()))),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv") else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
-        **({"limit": [1, 100]} if tool in FIELDS else {}),
+        **({"limit": [1, 100]} if tool in FIELDS or tool == "plan_weld" else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }

@@ -8,6 +8,8 @@ from secrets import token_hex
 from ._core import QueryError, check_time, recovery_scope
 from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, resolve, stack
 from ._queries import _invalid
+from . import _mesh_edit
+from ._repair import MeshPlan
 
 
 _pending = {}
@@ -173,7 +175,7 @@ def _rebuild(plan):
         _invalid("plan", "须传入 plan_* 成功回执的完整 data")
     args = plan["args"].copy()
     action = args.pop("action", None)
-    if action not in ("MOVE", "BOOLEAN", "BEVEL"):
+    if type(action) is not str or "plan_" + action.lower() not in PLANNERS or action != action.upper():
         _invalid("plan", "未知建模动作")
     try:
         run = PLANNERS["plan_" + action.lower()](**args)
@@ -185,6 +187,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, MeshPlan):
+        return _mesh_edit.execute(run, supplied, keep, _pending)
     plan = run()
     # JSON 中 1.0 可能经客户端变成 1。执行参数一律取重新生成且通过校验的计划。
     if plan != supplied:
@@ -236,7 +240,7 @@ def _execute(run, supplied, keep):
 def model(*, plan, keep=False):
     """执行 plan_* 返回的完整 data。默认临时写入并恢复，可能标脏文件，不能用于只读现场。
 
-    keep=True 保留可编辑修改器或新顺序，返回仅在当前模块会话可用的 recovery。
+    keep=True 保留可编辑修改器、新顺序或网格副本，返回仅在当前模块会话可用的 recovery。
     before 和 after 为实际求值，geometry_changed 指读数变化，仍需按任务核对效果。
     """
     if type(keep) is not bool:
@@ -263,7 +267,10 @@ def restore_model(*, token):
                 raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已使用")
             check_time()
             record = _pending[token]
-            baseline = _undo(record)
+            if record.get("kind") == "mesh":
+                baseline = _mesh_edit.restore(record)
+            else:
+                baseline = _undo(record)
             del _pending[token]
             return {"restored": True, "uid": record["spec"]["uid"], "baseline": baseline}
     return execute

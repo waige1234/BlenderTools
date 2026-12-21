@@ -14,6 +14,7 @@ _STAGES = {
     1: ("one", {"baseline.blend", "twin.blend"}),
     2: ("two", {"baseline.blend"}),
     "modeling": ("modeling", {"baseline.blend"}),
+    "repair": ("repair", {"baseline.blend"}),
 }
 
 
@@ -34,7 +35,7 @@ def verify_files(folder, result, phase=1):
 def run(blender, output, phase=1):
     label, _ = _STAGES[phase]
     exe = blender.resolve(strict=True)
-    stem = "modeling" if phase == "modeling" else f"phase_{label}"
+    stem = label if isinstance(phase, str) else f"phase_{label}"
     script = Path(__file__).resolve().parents[1] / "tests" / f"blender_{stem}.py"
     root = output.absolute()
     root.mkdir(parents=True, exist_ok=False)
@@ -90,7 +91,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blender", type=Path, required=True, help="可信 Blender 可执行文件")
     parser.add_argument("--output", type=Path, required=True, help="本次新建的私有验收目录")
-    parser.add_argument("--phase", choices=["1", "2", "modeling"], default="1", help="验收阶段，默认 1")
+    parser.add_argument("--phase", choices=list(map(str, _STAGES)), default="1", help="验收阶段，默认 1")
     args = parser.parse_args()
-    phase = args.phase if args.phase == "modeling" else int(args.phase)
+    phase = int(args.phase) if args.phase.isdecimal() else args.phase
     print(json.dumps(run(args.blender, args.output, phase), ensure_ascii=False))

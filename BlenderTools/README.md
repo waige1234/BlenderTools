@@ -127,6 +127,28 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 逐项检查 `ok`。成功计划的 `data` 中有目标和原网格 UID、共享者（最多 10 个及总数）、形态键与顶点组数量、`change`、求值基线 `before` 和校验用 `guard`。指定的本地目标须可编辑、位于当前视图层且处于对象模式。保留已有网格、形态键和顶点组。检查常见布尔反向依赖、同名、固定末尾及原位移动。栈序的宿主限制还需由实际预演核实。
 
+## 重复点预检与独立网格
+
+```python
+import BlenderTools as bt
+
+def inspect_repair(uid):
+    return bt.batch([
+        {"tool": "plan_single_user", "args": {"uid": uid}},
+        {"tool": "plan_weld", "args": {"uid": uid, "epsilon": 1e-6, "limit": 5}},
+    ])
+```
+
+`plan_single_user` 检查全文件直接使用这个网格的对象。已有其他使用者时，可单独给目标一份独立的 Mesh 和形态键 Key，继续引用原材质。`plan_weld` 自带副本保护，无需先执行单用户化。两个计划都要求对象模式和当前视图层内的本地可编辑目标，预检不创建数据块。
+
+**先读 `ok`，再读 `data.ready`。** `READY` 表示可以用完整的 `data` 调用 `bt.model`。`NO_CHANGE` 表示已是唯一使用对象或没有重复点。`BLOCKED` 表示整次操作被阻止，检查 `blockers` 与 `conflicts`。没有可执行变更时 `model` 不会创建副本。
+
+`plan_weld` 按原始网格全部顶点的局部欧氏距离检查。`epsilon` 默认 1e-6 BU，0 表示完全重合。每组保留最低序号的原始位置，不取平均。`candidate_count` 含歧义候选，`remove_count` 是允许移除的数量，`expected` 在可执行时给出预计顶点、边、面和面角数。`pairs` 每项为 [源序号, 保留序号]，仅用于查看。`limit` 为 1 至 100，每种证据单独截断，不影响执行范围。请勿自行裁剪或修改计划。
+
+- 链式归属不清、折叠边面、新增重面、多面共边、绕序冲突、分离面扇会阻止焊接。权重、各形态键位置、点属性或合并边的标记与属性不兼容时也会阻止。只要有一组冲突，全部保持原样。
+- 共享边两侧的 UV 和面材质可以不同。工具在副本上按顶点映射、面绕序与面角位置核对原有属性，包括各层 UV 和固定点。`original` 与 `edited` 描述两份原始网格，`before` 与 `after` 描述对象实际求值。保留后对同一对象重新预检，应返回零候选。
+- 当前拒绝链接或覆盖网格、网格或形态键上的动画数据、已知不支持的属性、自定义法线和蒙皮层。对焊接另检查顶点父级和部分依赖顶点编号或缓存的修改器。完整口径见[网格修复验收](../docs/PHASE_TWO_REPAIR.md)。
+
 ## 显式写入与恢复
 
 **只在允许修改的场景使用。** `bt.model` 需要传入单个成功计划的完整 `data`，执行前会重新预检。默认预演有临时写入，可能触发回调和标脏文件。`keep=True` 保留真实变更。下面的例子把两种写入分开，不自动执行。
@@ -142,9 +164,9 @@ def restore_change(kept):
     return bt.restore_model(token=kept["data"]["recovery"])
 ```
 
-先查 `ok`，再比较 `before` 和 `after` 的数量、局部与世界范围以及 `geometry_id`。`geometry_changed` 指这些读数是否变化，不判断创作目标已达成。核实预演 `restored=True` 后，按需保留其中一个计划，后续操作重新预检。只改变目标对象的栈，不应用修改器，不隐藏或删除切割器，不切换活动对象、选择或模式。
+先查 `ok`，再比较 `before` 和 `after` 的数量、局部与世界范围以及 `geometry_id`。`geometry_changed` 指这些读数是否变化，不判断创作目标已达成。核实预演 `restored=True` 后，按需保留其中一个计划，后续操作重新预检。修改器操作只改变目标对象的栈，不应用修改器，不隐藏或删除切割器。网格操作只让目标改用新网格，不在原件上焊接。两类操作都不切换活动对象、选择或模式。
 
-保留成功后保存 `recovery`。它只在同一已加载模块与宿主会话有效，成功恢复后失效。多步变更按反序恢复，重新加载文件、撤销、进程退出或重新导入库后不能依靠它恢复工作。先保留独立备份。恢复仅逆向移动或移除可核实归属的新增项，核对初始顺序、活动修改器与求值几何，不清脏或自动保存。参见[实机证据与保护边界](../docs/PHASE_TWO_MODELING.md)。
+保留成功后保存 `recovery`。它只在同一已加载模块与宿主会话有效，成功恢复后失效。多步变更按反序恢复。重新加载文件、撤销、进程退出或重新导入库后不能依靠它恢复工作，先保留独立备份。修改器恢复只逆向移动或移除可核实归属的新增项。网格恢复重新挂接原网格，核准副本完整性和零引用后才移除它。原网格若仅有一个使用者，保留副本时原件可能成为零用户数据，不要在恢复前清理孤立项。库不清脏或自动保存。
 
 ## 批量与失败
 
@@ -174,6 +196,7 @@ result = bt.batch([
 | `READ_ONLY`、`NAME_CONFLICT`、`ANIMATED_PATH`、`DEPENDENCY_CYCLE` | 检查对象来源、重名、已有动画及布尔依赖 |
 | `EMPTY_MESH`、`SINGULAR_TRANSFORM` | 检查求值网格和布尔变换 |
 | `STALE_PLAN`、`UNKNOWN_RECOVERY` | 核实会话和现场，旧计划或旧凭据不可继续使用 |
+| `REPAIR_BLOCKED`、`ATTRIBUTE_MISMATCH` | 查看预检冲突和保护范围，核对原始网格与副本，禁止强行焊接 |
 | `CHANGE_FAILED`、`CHANGE_MISMATCH`、`RESTORE_CONFLICT`、`RESTORE_FAILED` | 查看 `error.details.restored` 与现场，保留冲突，不盲目重试或清理 |
 | `TIMEOUT`、`INVALID_RESULT`、`HOST_ERROR` | 核对现场和已完成项，不采信失败结果 |
 
