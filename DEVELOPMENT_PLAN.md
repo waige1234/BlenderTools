@@ -1,6 +1,6 @@
 # BlenderTools 开发计划
 
-**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)、[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)、[形态键与驱动](docs/PHASE_THREE_SHAPE.md)、[姿势依赖与局部编辑](docs/PHASE_THREE_POSE_EDIT.md)和[约束调整与恢复](docs/PHASE_THREE_CONSTRAINT_EDIT.md)六批已验收并完成[覆盖复核](docs/PHASE_THREE_REVIEW.md)。第四阶段已完成[动作、槽位、曲线与 NLA 检查](docs/PHASE_FOUR_ANIMATION.md)和[关键帧区间编辑](docs/PHASE_FOUR_KEYFRAME_EDIT.md)。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
+**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)、[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)、[形态键与驱动](docs/PHASE_THREE_SHAPE.md)、[姿势依赖与局部编辑](docs/PHASE_THREE_POSE_EDIT.md)和[约束调整与恢复](docs/PHASE_THREE_CONSTRAINT_EDIT.md)六批已验收并完成[覆盖复核](docs/PHASE_THREE_REVIEW.md)。第四阶段已完成[动作、槽位、曲线与 NLA 检查](docs/PHASE_FOUR_ANIMATION.md)、[关键帧区间编辑](docs/PHASE_FOUR_KEYFRAME_EDIT.md)和[NLA 时间与条带调整](docs/PHASE_FOUR_NLA_EDIT.md)。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
 
 ## 目标与判断依据
 
@@ -94,7 +94,9 @@
 
 **第二批完成**　`plan_keyframe_edit` 已通过[区间复制与移动验收](docs/PHASE_FOUR_KEYFRAME_EDIT.md)。按对象、动作槽、路径和分量定位已有通道。保护目标区间内的保留键，用独立副本核实未选槽、插值和手柄。双骨架实测端点、重叠移动、约束跟随、逆序恢复和另存重开。
 
-下一批先对照 NLA 条带的场景时间与动作时间，明确重复、缩放、反向、混合、静音和控制曲线的可逆范围。跨槽传递、跨角色重定向和支撑点漂移另验。
+**第三批完成**　`nla_time`、`nla_contributions` 和 `plan_nla_edit` 已通过[双轨与条带恢复验收](docs/PHASE_FOUR_NLA_EDIT.md)。覆盖普通时间映射与多解、动画时间正查、四种标量混合、缩放、重复、反向、静音和已有单键影响值。逐帧复核受约束骨端、共享动作对照与重开。复杂控制曲线和过渡条带编辑留待单独验证。
+
+下一批先用两套不同骨长、参考姿势和命名的骨架做重定向预检。检查层级、骨骼映射、比例和根运动，建立支撑点漂移基线。跨槽传递和写入另验。
 
 - 以本机 5.1 构建为准。明确区分 Action、槽位、层、片段、通道集合、曲线和实际目标。查询不创建槽位或缺失通道。处理多对象共用动作、形态键动画、关键帧插值、句柄、外推、循环和驱动。
 - 区间复制与移动先快照完整源数据。重叠区间、端点、关键帧冲突、分数帧、NLA 时间映射、混合、静音与重复要有明确策略。求值采样与原始键单列。跨角色先做层级、参考姿势、映射、根运动和比例检查。

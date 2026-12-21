@@ -27,6 +27,7 @@ _STAGES = {
     "constraint_edit": ("constraint_edit", {"baseline.blend"}),
     "animation": ("animation", {"baseline.blend", "animation.blend"}),
     "keyframe_edit": ("keyframe_edit", {"baseline.blend", "edited.blend"}),
+    "nla_edit": ("nla_edit", {"baseline.blend", "nla.blend"}),
 }
 
 

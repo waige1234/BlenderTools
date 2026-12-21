@@ -53,6 +53,13 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase="animation")
 
+    def test_nla_edit_requires_edited_sample(self):
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase="nla_edit")
+        (self.folder / "twin.blend").rename(self.folder / "nla.blend")
+        self.result["files"]["nla.blend"] = self.result["files"].pop("twin.blend")
+        self.assertEqual(len(runner.verify_files(self.folder, self.result, phase="nla_edit")), 2)
+
     def test_keyframe_edit_requires_edited_sample(self):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase="keyframe_edit")

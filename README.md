@@ -2,9 +2,11 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第四阶段第二批已实现可恢复的关键帧区间复制和移动。** `plan_keyframe_edit` 预检当前动作槽的指定通道、端点、重叠和目标占用。`model` 在独立动作副本上写入并切换目标绑定，`restore_model` 检查原动作、未选槽及求值后恢复。详见[用法与保护范围](BlenderTools/README.md#关键帧区间复制与移动)和[双骨架验收](docs/PHASE_FOUR_KEYFRAME_EDIT.md)。
+**第四阶段第三批已实现 NLA 时间映射、混合贡献分析与条带调整。** `nla_time` 查场景帧对应的动作帧，也可反查同一动作帧出现在哪些周期。`nla_contributions` 列出每层对变换分量的影响。`plan_nla_edit` 预检缩放、重复、反向、静音和已有单键影响值。详见[调用与边界](BlenderTools/README.md#条带时间映射与混合贡献)和[双轨实测](docs/PHASE_FOUR_NLA_EDIT.md)。
 
-第三阶段[六批覆盖复核](docs/PHASE_THREE_REVIEW.md)已完成。第四阶段首批提供八个只读动画检查入口。 可从对象、数据或形态键查到动作与实际槽，反查哪些 ID 和 NLA 条带使用该槽，再按动作时间读取原始曲线和键。用当前场景帧的 `pose_bones` 对照约束后的姿势。见[使用方法](BlenderTools/README.md#动作绑定与动画检查)和[实机验收](docs/PHASE_FOUR_ANIMATION.md)。
+`plan_keyframe_edit` 预检当前动作槽的指定通道、端点、重叠和目标占用。`model` 在独立动作副本上写入并切换目标绑定，`restore_model` 检查原动作、未选槽及求值后恢复。详见[用法与保护范围](BlenderTools/README.md#关键帧区间复制与移动)和[双骨架验收](docs/PHASE_FOUR_KEYFRAME_EDIT.md)。
+
+第三阶段[六批覆盖复核](docs/PHASE_THREE_REVIEW.md)已完成。第四阶段首批提供八个只读动画检查入口。可从对象、数据或形态键查到动作与实际槽，反查哪些 ID 和 NLA 条带使用该槽，再按动作时间读取原始曲线和键。用当前场景帧的 `pose_bones` 对照约束后的姿势。见[使用方法](BlenderTools/README.md#动作绑定与动画检查)和[实机验收](docs/PHASE_FOUR_ANIMATION.md)。
 
 `constraint_dependencies` 检查整条姿势骨约束栈及两侧骨架的直接依赖。`plan_constraint_edit` 预检复制位置、旋转或缩放约束的影响值、目标空间与顺序。执行后核对原始通道、最终骨端、目标差距和蒙皮。详见[双骨架验收](docs/PHASE_THREE_CONSTRAINT_EDIT.md)。
 
@@ -49,6 +51,9 @@ python -B -X utf8 -m BlenderTools help action_bindings
 python -B -X utf8 -m BlenderTools help fcurves
 python -B -X utf8 -m BlenderTools help keyframes
 python -B -X utf8 -m BlenderTools help plan_keyframe_edit
+python -B -X utf8 -m BlenderTools help nla_time
+python -B -X utf8 -m BlenderTools help nla_contributions
+python -B -X utf8 -m BlenderTools help plan_nla_edit
 python -B -X utf8 -m BlenderTools help nla_tracks
 python -B -X utf8 -m BlenderTools help nla_strips
 python -B -X utf8 -m BlenderTools help topology

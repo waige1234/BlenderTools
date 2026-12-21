@@ -225,6 +225,37 @@ if binding["ok"] and binding["data"]["slot_status"] == "BOUND":
 - **执行有写入**。核准副本与范围后，把 `request["data"]` 完整交给 `bt.model(plan=...)`。默认预演会实际挂接副本再恢复，可能标脏。`keep=True` 保留副本，记录 `copy_action_uid` 和 `recovery`。原动作即便暂时零使用者也必须保留。核对 `protected_verified`、`before`、`after`、`curves`、`bones` 及 `pose_changed`。`times` 是曲线采样帧，姿势只测当前场景帧。对其他时刻须在单独获准的台架切帧复读。
 - **恢复**。回到执行时的文件、视图层、模式、选择、帧和子帧，调用 `bt.restore_model(token=...)`，多步逆序。发生冲突先核对外部变化。预演逆操作中断时检查 `error.details.recovery` 和 `source_reattached`。禁止盲目重发。凭据仅限当前模块会话，不能跨重开、卸载或清理原件使用。详见[实机证据](../docs/PHASE_FOUR_KEYFRAME_EDIT.md)。
 
+## 条带时间映射与混合贡献
+
+先从 `nla_tracks`、`nla_strips` 确认对象、轨道与顶层条带。以下示例针对[双轨台架](../docs/PHASE_FOUR_NLA_EDIT.md)中名为 Root 的姿势骨。只读查询不切帧。先核对所属对象与绑定，再决定是否执行计划。
+
+```python
+import BlenderTools as bt
+
+
+def inspect_strip(uid, track_index, strip_index):
+    target = dict(uid=uid, track_index=track_index, strip_index=strip_index)
+    frames = [14, 15.25, 18, 22, 30]
+    timing = bt.nla_time(**target, frames=frames, action_frame=3, limit=5)
+    if not timing["ok"]:
+        return timing
+    strip = timing["data"]
+    mix = bt.nla_contributions(uid=uid, data_path='pose.bones["Root"].location',
+                               array_index=0, frames=frames)
+    print(strip["items"], strip["inverse"], mix)
+    if not strip["strip_action"] or not strip["strip_slot"]:
+        return timing
+    return bt.plan_nla_edit(**target, action_uid=strip["strip_action"]["uid"],
+                            slot_handle=strip["strip_slot"]["handle"],
+                            scale=2, repeat=2, use_reverse=True, influence=0.5)
+```
+
+- `nla_time` 支持 `OBJECT`、`DATA` 和 `SHAPE_KEYS`。`frames` 为 1 至 100 个场景帧，可含子帧，默认当前帧。`cycle` 从零开始，`region` 和 `held` 表示相对本条带的位置及延伸取样。静音条带仍有时间映射。`action_frame` 另查区间内所有对应的场景时刻，`inverse.status` 为 `NONE`、`UNIQUE`、`MULTIPLE` 或 `UNSUPPORTED`。`offset` 和 `limit` 只分页逆查结果，区间外保持不计。动画时间只正查。
+- `nla_contributions` 针对对象或姿势骨的位置、欧拉旋转、缩放单分量。按轨道顺序列有效层，`weight` 为实际使用的权重，`delta` 为该层混合前后差，`final_delta` 表示略去该层混合时预测终值会减少多少。后续替换或相乘可改变下层影响。`limit` 只截断明细。`base_value` 可指定假设底值，默认位置和欧拉为 0，缩放为 1。`supported=False` 时检查 `reasons`。`predicted` 是通道预测，`actual` 只取当前场景时刻的求值分量。约束后的骨端另用 `pose_bones(space="WORLD", ...)` 检查。
+- `plan_nla_edit` 的索引从零开始。`scale` 在 0.0001 至 1000 之间，`repeat` 在 0.1 至 1000 之间，`use_reverse` 和 `mute` 为布尔值。`influence` 在 0 至 1 之间，要求已启用且仅含一个可写键的恒定外推控制曲线。至少指定一项绝对值。预检会拒绝推移邻条、锁定、驱动、独奏、活动动作叠加、过渡、淡入淡出、动画时间及复杂控制等情况。检查 `status`、`blockers`、`changes` 和 `proposed`。只执行 `READY` 计划。
+- **仅在已获准的副本中执行**。`bt.model(plan=request["data"])` 会临时写入、求值并恢复，仍可能标脏文件。`keep=True` 保留修改，须保存返回的 `data.recovery`。只调整目标条带，动作本身及共享槽不写入。`pose_changed` 只比较当前帧的世界矩阵和骨端，重复次数变化可能只在其他帧生效。
+- 同一模块会话中，回到执行时的文件、帧、子帧、模式和选择，按同一对象的保留顺序逆序调用 `bt.restore_model(token=...)`。恢复会核对条带、动作、引用和求值，外部变化导致冲突时先检查现场。预演或写入补偿中断时查看 `error.details.recovery`，不要重放写入。成功后凭据失效，重开文件或卸载模块不保留凭据。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。

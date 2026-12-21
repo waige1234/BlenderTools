@@ -22,6 +22,9 @@ from ._constraints import CONSTRAINT_DEFAULT_FIELDS, CONSTRAINT_FIELDS, constrai
 from . import _constraint_dependencies as _constraint_deps
 from ._constraint_edit import plan_constraint_edit
 from ._keyframe_edit import plan_keyframe_edit
+from ._nla_time import nla_time
+from ._nla_mix import nla_contributions
+from ._nla_edit import plan_nla_edit
 from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
 from ._pose_dependencies import DEPENDENCY_DEFAULT_FIELDS, DEPENDENCY_FIELDS, pose_dependencies
 from ._pose_edit import plan_pose_edit
@@ -63,6 +66,7 @@ PLANNERS["plan_shape_edit"] = plan_shape_edit
 PLANNERS["plan_pose_edit"] = plan_pose_edit
 PLANNERS["plan_constraint_edit"] = plan_constraint_edit
 PLANNERS["plan_keyframe_edit"] = plan_keyframe_edit
+PLANNERS["plan_nla_edit"] = plan_nla_edit
 QUERIES.update(PLANNERS)
 DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
 FIELDS.update(CURVE_FIELDS)
@@ -71,7 +75,8 @@ FIELDS["modifiers"] = MODIFIER_FIELDS
 
 QUERIES.update(animation=_animation.animation, actions=_animation.actions, action_slots=_animation.action_slots,
                action_bindings=_animation.action_bindings, fcurves=_fcurves.fcurves, keyframes=_fcurves.keyframes,
-               nla_tracks=_nla.nla_tracks, nla_strips=_nla.nla_strips)
+               nla_tracks=_nla.nla_tracks, nla_strips=_nla.nla_strips,
+               nla_time=nla_time, nla_contributions=nla_contributions)
 FIELDS.update(_animation.ACTION_FIELDS)
 FIELDS.update(_fcurves.CURVE_FIELDS)
 FIELDS.update(_nla.NLA_FIELDS)
@@ -115,6 +120,10 @@ _EXAMPLES = {
     "keyframes": {"action_uid": 1, "slot_handle": 3, "data_path": "location", "array_index": 0},
     "nla_tracks": {"owner": "SHAPE_KEYS"},
     "nla_strips": {"track_index": 0},
+    "nla_time": {"track_index": 0, "strip_index": 0, "frames": [10, 11.5, 15], "action_frame": 2},
+    "nla_contributions": {"data_path": "location", "array_index": 0, "frames": [10, 11.5]},
+    "plan_nla_edit": {"uid": 1, "track_index": 0, "strip_index": 0, "action_uid": 2,
+                      "slot_handle": 3, "scale": 2, "repeat": 1.5},
     "bindings": {"limit": 5, "fields": ["index", "name", "object", "status", "use_vertex_groups"]},
     "weight_groups": {"kind": "UNMATCHED", "limit": 5},
     "weights": {"issue": "ANY", "limit": 5, "fields": ["index", "weight_sum", "issues", "preview"]},
@@ -176,8 +185,10 @@ def help(tool):
         "requires": ("Blender 主线程，当前视图层，模式及目标类型按对应预检" if tool in WRITES
                      else "Blender 主线程，当前视图层内的对象或姿势模式，已绑定对象动作槽"
                      if tool == "plan_keyframe_edit"
+                     else "Blender 主线程，当前视图层的对象或姿势模式，绑定对象槽的普通 NLA 条带"
+                     if tool == "plan_nla_edit"
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
-                     if tool == "animation" or tool in _nla.NLA_FIELDS
+                     if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
                      else "Blender 主线程，当前文件的动作，槽句柄仅在所属动作内有效"
                      if tool in _animation.ACTION_FIELDS or tool in _fcurves.CURVE_FIELDS
                      else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
@@ -206,10 +217,12 @@ def help(tool):
         **({"operations": ["COPY", "MOVE"], "time_basis": "ACTION", "channels": [1, 100]}
            if tool == "plan_keyframe_edit" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
-        **({"owners": list(_animation.OWNER_KINDS)} if tool == "animation" or tool in _nla.NLA_FIELDS else {}),
+        **({"owners": list(_animation.OWNER_KINDS)} if tool in ("animation", "nla_time") or tool in _nla.NLA_FIELDS
+           else {"owners": ["OBJECT"]} if tool in ("nla_contributions", "plan_nla_edit") else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
             "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
-            "plan_pose_edit", "plan_constraint_edit", "plan_keyframe_edit") else {}),
+            "plan_pose_edit", "plan_constraint_edit", "plan_keyframe_edit", "plan_nla_edit",
+            "nla_time", "nla_contributions") else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }
