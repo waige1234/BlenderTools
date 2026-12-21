@@ -1,6 +1,12 @@
 # 验收与回归计划
 
-准备阶段没有自动化用例。以下内容是首批需要编写的验证，不能计为已经通过的测试。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
+[清单比较测试](test_audit_catalog.py)使用临时目录中的合成 JSON，覆盖输入校验、重复字段、重复入口、顺序、签名变化和命令行退出码。普通 Python 在仓库根目录执行，无需安装 Blender 或连接服务。
+
+```sh
+python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
+```
+
+[第零阶段实测](../docs/PHASE_ZERO.md)另有交互只读记录。以下为分层覆盖计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
 
 | 层级 | 建议样例 | 核对项 |
 |---|---|---|
