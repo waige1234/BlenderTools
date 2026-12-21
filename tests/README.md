@@ -77,6 +77,19 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase
 
 `--phase skin` 运行[绑定与权重检查](blender_skin.py)和[多骨混合形变对照](skin_deform.py)。合成样本验证同一目标上的多个修改器、空目标、显式零权重、辅助组和无对应骨的组。单独对照锁定值及所有非目标点，计算两骨线性混合与共享形态键的预期世界坐标。参见[绑定离线测试](test_bindings.py)、[权重统计](test_weights.py)、[预览](test_weight_preview.py)和[实机结果](../docs/PHASE_THREE_SKIN.md)。
 
+## 文件交换实测
+
+[交换运行器](../tools/run_exchange_test.py)仅处理[工厂合成样本](exchange_fixture.py)，每次使用全新的输出目录和隔离配置。先运行[预检和采样](blender_exchange.py)，每个导入对照启动独立进程。FBX 步长 1 对同一文件另跑默认偏移对照。先核对清单、文件身份和 SHA-256，再核对[容器与秒数](exchange_gltf.py)、[几何与动作](exchange_compare.py)及骨架插值。检查通过后清理本次交换文件，保留原始数值与比较回执。失败保留现场，核对后再决定如何处理。
+
+```sh
+python -B -X utf8 tools/run_exchange_test.py --blender "/path/to/blender" --format FBX --output ".local/reports/fbx-24"
+python -B -X utf8 tools/run_exchange_test.py --blender "/path/to/blender" --format GLTF --output ".local/reports/gltf-24"
+python -B -X utf8 tools/run_exchange_test.py --blender "/path/to/blender" --format GLB --output ".local/reports/glb-24"
+python -B -X utf8 tools/run_exchange_test.py --blender "/path/to/blender" --format USD --output ".local/reports/usd-24"
+```
+
+复现[采样对照](../docs/PHASE_FIVE_EXCHANGE.md)时另选新目录。FBX 加 `--step 0.5`，GLB 稀疏组加 `--step 2`，glTF、GLB、USD 加密组分别加 `--rate 48`。运行器核对采样格点的实际求值和插值损耗，`validation.off_grid_loss` 标记是否存在超容差的根位移。即使脚本正常退出，也要检查 `differences` 各项误差和超限数。离线覆盖[入口和范围](test_exchange.py)、[文件保护](test_exchange_runner.py)、[容器](test_exchange_gltf.py)和[对照算法](test_exchange_compare.py)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

@@ -37,10 +37,13 @@ from ._shape_keys import SHAPE_FIELDS, SHAPE_DEFAULT_FIELDS, shape_keys
 from ._shape_drivers import DRIVER_FIELDS, DRIVER_DEFAULT_FIELDS, shape_drivers
 from ._shape_edit import plan_shape_edit
 from . import _animation, _fcurves, _nla
+from ._exchange import plan_export
+from ._exchange_formats import AXES, FORMATS, SCOPES, exchange_formats
 from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT_ISSUES,
                        weight_groups, weights)
 
 QUERIES["modifiers"] = modifiers
+QUERIES.update(exchange_formats=exchange_formats, plan_export=plan_export)
 QUERIES.update(curve=curve, curve_points=curve_points)
 QUERIES["sculpt"] = sculpt
 FIELDS["sculpt"] = SCULPT_FIELDS
@@ -98,6 +101,8 @@ __all__ = ["catalog", "help", "call", "batch", *_TOOLS]
 _DEFAULT_TIMEOUT = 5.0
 _MAX_STEPS = 32
 _EXAMPLES = {
+    "exchange_formats": {},
+    "plan_export": {"format": "GLB", "scope": "SELECTED", "animation": True, "sample_step": 1},
     "scene": {"fields": ["scene", "layer", "active", "selected"]},
     "objects": {"type": "MESH", "limit": 5, "fields": ["name", "uid", "data_uid"]},
     "mesh": {"fields": ["vertices", "polygons", "uv_layers", "shared", "objects"]},
@@ -277,7 +282,12 @@ def help(tool):
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         **({"owners": list(_animation.OWNER_KINDS)} if tool in ("animation", "nla_time") or tool in _nla.NLA_FIELDS
            else {"owners": ["OBJECT"]} if tool in ("nla_contributions", "plan_nla_edit") else {}),
+        **({"formats": list(FORMATS)} if tool in ("plan_export", "exchange_formats") else {}),
+        **({"scopes": list(SCOPES), "axes": list(AXES), "sample_step": [1, 120],
+            "fbx_step": [0.01, 100], "usd_step": 1, "time_basis": "SCENE",
+            "writes_files": False} if tool == "plan_export" else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
+            "plan_export",
             "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
             "plan_pose_edit", "plan_constraint_edit", "plan_keyframe_edit", "plan_nla_edit",
             "nla_time", "nla_contributions", "plan_retarget", "plan_retarget_transfer", "plan_support_edit",

@@ -441,6 +441,41 @@ def review_density(pair, source_action_uid, source_slot_handle, target_action_ui
 - `offset`、`limit` 分页查看 `items` 或受阻时的 `conflicts`。`NO_CHANGE` 表示无需插键。仅将核准的完整 `READY` 计划交给 `bt.model(plan=plan)` 预演，或用 `keep=True` 保留并立即记录 `data.recovery`。原键、手柄和非目标槽按单点修正规则保护。根位置改变会带动整棵下级骨架，多点冲突不会自动改关节角度。
 - 恢复前回到原执行现场并调用 `bt.restore_model(token=token)`。若在保留的副本上继续收紧容限，使用当前动作 UID 和实际槽重新预检。前一层新增键也受保护。先恢复新一层，再核对并恢复上一层。
 
+## 文件交换只读预检
+
+用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。
+
+```python
+import BlenderTools as bt
+
+def compare_exports():
+    formats = ("FBX", "GLTF", "GLB", "USD")
+    result = bt.batch([{"tool": "exchange_formats"}] + [
+        {"tool": "plan_export", "args": dict(format=f, scope="SELECTED", sample_step=1)}
+        for f in formats
+    ])
+    if not result["ok"]:
+        raise ValueError(result["error"])
+    print(result["results"][0]["data"]["items"])
+    for step in result["results"][1:]:
+        p = step["data"]
+        print(p["format"], p["status"], p["blockers"], p["warnings"])
+        print(p["types"], p["roots"], p["sampling"], p["channel_counts"])
+    return result
+```
+
+**范围与身份**
+
+- `scope="SELECTED"` 为当前视图层选区。`VIEW_LAYER` 检查整个视图层。`HIERARCHY` 必须传本次根对象的 `root_uid`，按父子树取范围。三种方案均按仅导出选中对象的选项核对，`SELECTION_MISMATCH` 表示范围与当前选区不一致。预检不会隐式带入父级、绑定骨架或实例。遗漏父级、骨架或被排除的后代会阻止通过。
+- `root_bone` 是骨架内用于核对运动的顶层骨名，不会裁剪其他骨骼。多根时显式指定并检查 `MULTIPLE_ROOTS`。`root_keys` 按绑定槽的根骨曲线标量键计数。`items` 给出原始几何数量、骨架与材质依赖、形态键和动画归属。`offset`、`limit` 只限制显示页，范围诊断与 `channel_counts` 始终覆盖全部对象。`scope_id` 只核对成员身份，不跟踪属性和动画变化。
+- `BLOCKED` 表示有范围、上下文或选项冲突，`REVIEW` 表示仍有风险要核对，`CLEAR` 表示所查字段未发现风险。三者均不能证明导出或复读保真。`profile.exporter` 与 `profile.importers` 分开报告注册和 `poll`，`dynamic` 表示静态 RNA 未提供枚举。`sidecars` 表示本批无纹理样本预期的必需附属文件，其他内容仍须查外部资源。
+
+**坐标与时间**
+
+- 源以 Y 前、Z 上描述。`axis_forward` 和 `axis_up` 须同时给出且不共轴，可选 X、Y、Z 和对应负轴。FBX 预设 −Z 前、Y 上，应用场景单位并停用末端补骨、所有动作和 NLA 分段导出。`GLTF` 选择分离式，`GLB` 选择二进制，均按 Y 向上转换。USD 预设保留原轴、米制舞台，使用 `.usda`，关闭世界材质转换。可按各格式的 `profile.options` 核对实际参数。
+- `animation` 默认为真。`start`、`end` 默认使用场景范围，显式给出后若不一致会提示冲突。`sample_step` 单位为帧，FBX 支持 0.01 至 100，glTF 和 GLB 接受 1 至 120 的整数并再检查本机构建限制，USD 动画仅支持步长 1。`sampling` 给出目标格点数、末端、实际帧率、采样频率和时长。`KEYS_OFF_GRID` 表示原键落在采样间隙，`END_OFF_GRID` 提醒末端不一定被采到。关闭动画时不生成时间格。
+- 活动槽原键、NLA 和驱动不等同于最终姿势。`IMPORT_FRAME_OFFSET` 提醒检查接收端默认偏移。检查单位比例、非均匀缩放、隐藏状态、未覆盖的修改器和外部图像后，仍需在独立进程对齐时间复读。参见[四种格式实测](../docs/PHASE_FIVE_EXCHANGE.md)。
+
 ## 局部骨链修正
 
 当 `plan_adaptive_support` 报告 `MULTI_SUPPORT_CONFLICT` 或根运动必须保留时，可单独调用 `plan_support_ik`。它对指定目标骨尾和直接父骨做两节解析逆运动学，只给目标动作副本的局部 Z 旋转曲线加键。不会自动从根平移切换到 IK，调用者应先核准可调骨链。

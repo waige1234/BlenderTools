@@ -1,6 +1,6 @@
 # BlenderTools 开发计划
 
-**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)、[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)、[形态键与驱动](docs/PHASE_THREE_SHAPE.md)、[姿势依赖与局部编辑](docs/PHASE_THREE_POSE_EDIT.md)和[约束调整与恢复](docs/PHASE_THREE_CONSTRAINT_EDIT.md)六批已验收并完成[覆盖复核](docs/PHASE_THREE_REVIEW.md)。第四阶段已完成[动作、槽位、曲线与 NLA 检查](docs/PHASE_FOUR_ANIMATION.md)、[关键帧区间编辑](docs/PHASE_FOUR_KEYFRAME_EDIT.md)、[NLA 时间与条带调整](docs/PHASE_FOUR_NLA_EDIT.md)、[跨角色重定向预检](docs/PHASE_FOUR_RETARGET.md)、[跨角色动画传递](docs/PHASE_FOUR_RETARGET_TRANSFER.md)、[单点支撑修正](docs/PHASE_FOUR_SUPPORT_EDIT.md)、[前七批复核](docs/PHASE_FOUR_REVIEW.md)、[自适应插键与多点冲突](docs/PHASE_FOUR_ADAPTIVE_SUPPORT.md)和[局部两骨 IK 修正](docs/PHASE_FOUR_SUPPORT_IK.md)。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
+**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)、[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)、[形态键与驱动](docs/PHASE_THREE_SHAPE.md)、[姿势依赖与局部编辑](docs/PHASE_THREE_POSE_EDIT.md)和[约束调整与恢复](docs/PHASE_THREE_CONSTRAINT_EDIT.md)六批已验收并完成[覆盖复核](docs/PHASE_THREE_REVIEW.md)。第四阶段已完成[动作、槽位、曲线与 NLA 检查](docs/PHASE_FOUR_ANIMATION.md)、[关键帧区间编辑](docs/PHASE_FOUR_KEYFRAME_EDIT.md)、[NLA 时间与条带调整](docs/PHASE_FOUR_NLA_EDIT.md)、[跨角色重定向预检](docs/PHASE_FOUR_RETARGET.md)、[跨角色动画传递](docs/PHASE_FOUR_RETARGET_TRANSFER.md)、[单点支撑修正](docs/PHASE_FOUR_SUPPORT_EDIT.md)、[八批复核](docs/PHASE_FOUR_REVIEW.md)、[自适应插键与多点冲突](docs/PHASE_FOUR_ADAPTIVE_SUPPORT.md)和[局部两骨 IK 修正](docs/PHASE_FOUR_SUPPORT_IK.md)。第五阶段已完成[四种格式预检与独立复读](docs/PHASE_FIVE_EXCHANGE.md)。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
 
 ## 目标与判断依据
 
@@ -110,13 +110,17 @@
 
 **前七批复核与第八批完成**　[七批证据](docs/PHASE_FOUR_REVIEW.md)确认多支撑点可能无法共用根位移。`plan_support_ik` 已通过[局部骨链预检、可恢复 IK 和原键保护](docs/PHASE_FOUR_SUPPORT_IK.md)。验证非零根运动、同槽与异槽对照、不可达、区间外保护、重开和逆序恢复。仅支持互不干涉的两节共面 Z 铰链。任意空间 IK 与复杂控制器烘焙仍需专项验收。
 
-[文件交换前置检查](docs/PHASE_FIVE_PREREQUISITES.md)已核对当前构建的读写算子和选项。下一步可开展第五阶段只读导出报告和独立样本设计，另行验证实际读写、干净进程复读及接收端角色。
+[八批覆盖复核](docs/PHASE_FOUR_REVIEW.md)已核对各阶段交付的源码与回执。[文件交换前置检查](docs/PHASE_FIVE_PREREQUISITES.md)记录第四阶段完成时的本机算子和参数基线。
 
 - 以本机 5.1 构建为准。明确区分 Action、槽位、层、片段、通道集合、曲线和实际目标。查询不创建槽位或缺失通道。处理多对象共用动作、形态键动画、关键帧插值、句柄、外推、循环和驱动。
 - 区间复制与移动先快照完整源数据。重叠区间、端点、关键帧冲突、分数帧、NLA 时间映射、混合、静音与重复要有明确策略。求值采样与原始键单列。跨角色先做层级、参考姿势、映射、根运动和比例检查。
 - **样例与验收**　覆盖无动作、两个槽位、相邻和重叠区间、约束驱动、非整数帧率和不同骨长。逐帧比较目标姿势、非目标曲线、首尾连续性和支撑点漂移。验证还原及另存重开，避免只核对曲线数量。
 
 ### 5. 文件交换与三端联动
+
+**首批完成**　`exchange_formats`、`plan_export` 已通过[四种格式实机验收](docs/PHASE_FIVE_EXCHANGE.md)。对同一合成角色分别导出 FBX、glTF、GLB、USD，在独立后台进程复读几何、UV、骨架、权重、根运动和蒙皮。已测默认时间偏移、整帧遗漏峰值、半帧与等时长加密、USD 世界材质附属资源。
+
+下一步扩展材质和纹理依赖、形态键与多动作样本，并单独验证非默认单位与轴向。实际接收端资产和绑定角色仍需另行验收。
 
 - 为 FBX、glTF、GLB 与 USD 记录实际可用读写入口和参数差异。明确导出根、选择范围、坐标轴、单位、帧率、采样、动作范围、根骨、形态键与材质外部依赖。区分目标格式的能力和导出器的实际限制。
 - 先做仅检查的导出报告。使用独立路径写入，拒绝同名覆盖。导出后在干净进程复读，比较对象、拓扑、骨架、采样时刻、动画、权重、纹理与根运动。允许的格式损耗单独记录。
