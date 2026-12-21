@@ -28,7 +28,7 @@ def _rig_id(rig):
                    matrix(rig.matrix_world), bones, pose))
 
 
-def _unsupported(obj, mod, layer):
+def _unsupported(obj, mod, layer, *, allow_pose=False):
     reasons = []
     if len(obj.modifiers) != 1:
         reasons.append("MODIFIER_STACK")
@@ -40,7 +40,7 @@ def _unsupported(obj, mod, layer):
     rig = mod.object
     if not any(o == rig for o in checked(layer.objects)):
         reasons.append("ARMATURE_OUTSIDE_LAYER")
-    if rig.mode != "OBJECT" or rig.data.pose_position != "POSE":
+    if (rig.mode != "OBJECT" and not (allow_pose and rig.mode == "POSE")) or rig.data.pose_position != "POSE":
         reasons.append("ARMATURE_STATE")
     if any(b.bbone_segments != 1 for b in checked(rig.data.bones) if b.use_deform):
         reasons.append("SEGMENTED_BONE")

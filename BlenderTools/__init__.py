@@ -20,6 +20,8 @@ from ._sculpt_edit import plan_sculpt_edit
 from ._armature import ARMATURE_DEFAULT_FIELDS, ARMATURE_FIELDS, armature, bone_collections
 from ._constraints import CONSTRAINT_DEFAULT_FIELDS, CONSTRAINT_FIELDS, constraints
 from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
+from ._pose_dependencies import DEPENDENCY_DEFAULT_FIELDS, DEPENDENCY_FIELDS, pose_dependencies
+from ._pose_edit import plan_pose_edit
 from ._bindings import BINDING_DEFAULT_FIELDS, BINDING_FIELDS, bindings
 from ._weight_edit import plan_weight_edit
 from ._shape_keys import SHAPE_FIELDS, SHAPE_DEFAULT_FIELDS, shape_keys
@@ -37,6 +39,9 @@ QUERIES.update(armature=armature, bone_collections=bone_collections, pose_bones=
 FIELDS.update(ARMATURE_FIELDS, pose_bones=POSE_FIELDS, constraints=CONSTRAINT_FIELDS)
 DEFAULT_FIELDS.update(ARMATURE_DEFAULT_FIELDS, pose_bones=POSE_DEFAULT_FIELDS,
                       constraints=CONSTRAINT_DEFAULT_FIELDS)
+QUERIES["pose_dependencies"] = pose_dependencies
+FIELDS["pose_dependencies"] = DEPENDENCY_FIELDS
+DEFAULT_FIELDS["pose_dependencies"] = DEPENDENCY_DEFAULT_FIELDS
 QUERIES.update(bindings=bindings, weight_groups=weight_groups, weights=weights)
 FIELDS.update(WEIGHT_FIELDS, bindings=BINDING_FIELDS)
 DEFAULT_FIELDS.update(WEIGHT_DEFAULT_FIELDS, bindings=BINDING_DEFAULT_FIELDS)
@@ -48,6 +53,7 @@ PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
 PLANNERS["plan_weight_edit"] = plan_weight_edit
 PLANNERS["plan_shape_edit"] = plan_shape_edit
+PLANNERS["plan_pose_edit"] = plan_pose_edit
 QUERIES.update(PLANNERS)
 DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
 FIELDS.update(CURVE_FIELDS)
@@ -74,6 +80,8 @@ _EXAMPLES = {
     "armature": {"limit": 5, "fields": ["name", "parent", "depth", "head", "tail", "collections"]},
     "bone_collections": {"limit": 5, "fields": ["name", "parent", "bones", "visible_effectively"]},
     "pose_bones": {"space": "WORLD", "limit": 5, "fields": ["name", "head", "tail", "matrix"]},
+    "pose_dependencies": {"uid": 1, "bone": "Root", "limit": 5},
+    "plan_pose_edit": {"uid": 1, "bone": "Root", "location": [0, 0, 0.2]},
     "constraints": {"bone": "Root", "limit": 5, "fields": ["name", "type", "target", "evaluated"]},
     "bindings": {"limit": 5, "fields": ["index", "name", "object", "status", "use_vertex_groups"]},
     "weight_groups": {"kind": "UNMATCHED", "limit": 5},
@@ -133,7 +141,7 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("Blender 主线程，当前视图层内的对象模式网格或传统曲线" if tool in WRITES
+        "requires": ("Blender 主线程，当前视图层内的对象模式网格或传统曲线，或对象/姿势模式骨架" if tool in WRITES
                      else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
                      else "Blender 主线程，对象模式传统曲线，求值须在当前视图层" if tool in CURVE_FIELDS
                      else "Blender 主线程，当前场景内对象或雕刻模式的基础网格" if tool == "sculpt"
@@ -141,7 +149,7 @@ def help(tool):
                      if tool in ("bindings", "shape_keys", "shape_drivers") or tool in WEIGHT_FIELDS
                      else "Blender 主线程，当前场景骨架，EDIT 要求目标正处于骨架编辑模式" if tool == "armature"
                      else "Blender 主线程，对象或姿势模式的骨架，求值须在当前视图层"
-                     if tool in ("bone_collections", "pose_bones", "constraints")
+                     if tool in ("bone_collections", "pose_bones", "constraints", "pose_dependencies", "plan_pose_edit")
                      else "Blender 主线程，当前视图层内的对象模式网格" if tool in PLANNERS
                      else "Blender 主线程，当前场景与视图层"),
         "description": inspect.getdoc(fn),
@@ -149,13 +157,14 @@ def help(tool):
         "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS.get(tool, ()))),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands") else {}),
         **({"sources": ["REST", "EDIT"]} if tool == "armature" else {}),
-        **({"spaces": list(POSE_SPACES)} if tool == "pose_bones" else {}),
+        **({"spaces": list(POSE_SPACES)} if tool in ("pose_bones", "plan_pose_edit") else {}),
         **({"kinds": list(GROUP_KINDS)} if tool == "weight_groups" else {}),
         **({"issues": list(WEIGHT_ISSUES)} if tool == "weights" else {}),
         **({"operations": ["SET", "NORMALIZE"]} if tool == "plan_weight_edit" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
-            "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit") else {}),
+            "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
+            "plan_pose_edit") else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }

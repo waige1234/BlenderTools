@@ -1,4 +1,4 @@
-"""执行已预检的修改器、网格和曲线操作。恢复记录不跨请求缓存 RNA。"""
+"""执行已预检的建模、形变和姿势操作。恢复记录不跨请求缓存 RNA。"""
 
 from array import array
 from contextlib import contextmanager
@@ -8,7 +8,7 @@ from secrets import token_hex
 from ._core import QueryError, check_time, recovery_scope
 from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, resolve, stack
 from ._queries import _invalid
-from . import _curve_edit, _mesh_edit, _sculpt_edit, _shape_edit, _weight_edit
+from . import _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
 
 
@@ -187,6 +187,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, _pose_edit.PosePlan):
+        return _pose_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _shape_edit.ShapePlan):
         return _shape_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _weight_edit.WeightPlan):
@@ -248,12 +250,13 @@ def _execute(run, supplied, keep):
 def model(*, plan, keep=False):
     """执行 plan_* 返回的完整 data。默认临时写入并恢复，可能标脏文件，不能用于只读现场。
 
-    keep=True 保留修改器、新顺序、网格或曲线副本，返回仅在当前模块会话可用的 recovery。
+    keep=True 保留修改器、新顺序、网格或曲线副本或局部姿势，返回当前模块会话的 recovery。
     before 和 after 为实际求值，geometry_changed 指几何读数变化。UV 操作另看
     changed_loops、uv_before、uv_after。雕刻属性另看 changed_count、create_layer 和
     attributes_verified。权重操作另看变化顶点数 changed_count、记录数 change_total
     和求值前后的 world_samples。归一化可能改变形变。
     形态键另看 changes、zero_mask_count 和 copy_key_uid。遮罩为零时存储值仍可改变。
+    姿势直接写目标对象的局部通道。pose_changed 比较求值骨骼，geometry_changed 比较蒙皮。
     """
     if type(keep) is not bool:
         _invalid("keep", "keep 须为布尔值")
@@ -289,6 +292,14 @@ def restore_model(*, token):
                 baseline = _weight_edit.restore(record)
             elif record.get("kind") == "shape":
                 baseline = _shape_edit.restore(record)
+            elif record.get("kind") == "pose":
+                # 同一对象可能连续经过 A→B→C→B，单靠读数相等无法确认恢复顺序。
+                latest = next(key for key in reversed(_pending) if _pending[key].get("kind") == "pose"
+                              and _pending[key]["spec"]["uid"] == record["spec"]["uid"])
+                if latest != token:
+                    raise QueryError("RESTORE_CONFLICT", "请先恢复此骨架对象较新的姿势变更",
+                                     restored=False, recovery_started=False)
+                baseline = _pose_edit.restore(record)
             else:
                 baseline = _undo(record)
             del _pending[token]

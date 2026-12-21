@@ -189,7 +189,31 @@ def inspect_bone(uid, bone):
 | `LOCAL_WITH_PARENT` | Blender 的静止局部空间，包含父级作用 |
 | `PARENT` | 相对当前求值父骨坐标系，根骨使用 `POSE`。父矩阵不可逆时拒绝 |
 
-`rest_matrix` 始终为骨架空间静止矩阵。`evaluated_basis` 和 `matrix_channel` 分别为求值姿势骨的基础矩阵与通道矩阵。`object_matrix_world` 为求值对象的世界矩阵。上述字段保持各自原有空间。骨架的四个入口没有写入计划，参见[第三阶段首批实测](../docs/PHASE_THREE_RIG.md)。
+`rest_matrix` 始终为骨架空间静止矩阵。`evaluated_basis` 和 `matrix_channel` 分别为求值姿势骨的基础矩阵与通道矩阵。`object_matrix_world` 为求值对象的世界矩阵。上述字段保持各自原有空间。参见[第三阶段首批实测](../docs/PHASE_THREE_RIG.md)。
+
+## 姿势依赖和局部编辑
+
+用骨架**对象** UID 和精确骨名定位。下面的只读示例检查子骨的姿势依赖，预检将局部 Y 缩放设为 1.5。其余分量从当前通道读取。
+
+```python
+import BlenderTools as bt
+
+def inspect_pose(uid, bone):
+    deps = bt.pose_dependencies(uid=uid, bone=bone, limit=5)
+    if not deps["ok"]:
+        return deps
+    pose = bt.pose_bones(uid=uid, bone=bone, fields=["scale", "locks"])
+    if not pose["ok"]:
+        return pose
+    x, _, z = pose["data"]["items"][0]["scale"]
+    return bt.plan_pose_edit(uid=uid, bone=bone, scale=[x, 1.5, z], limit=5)
+```
+
+- `pose_dependencies` 接受与 `pose_bones` 相同的对象定位方式，须给出 `bone`。检查整个骨架的姿势与对象约束、驱动、动作、当前绑定槽曲线及 NLA 条带。`ancestors` 从父骨向上，`descendants` 按层级展开。用 `relation` 区分目标、父链、后代、其余骨、对象、数据和外部引用。`details` 含目标、驱动变量或动作槽证据。直接读取该骨架对象或数据的外部驱动及引用该对象的约束单独计数。分页和字段裁剪不改变 `blockers` 或 `dependency_id`。不执行脚本表达式，不追踪间接依赖。
+- `plan_pose_edit` 要求对象或姿势模式，当前层可见的本地骨架处于姿势显示。`location` 和正数 `scale` 按 XYZ 给出完整局部绝对值。`rotation` 使用当前模式的 XYZ 欧拉弧度、四元数 WXYZ 或轴角 [弧度, X, Y, Z]，四元数与旋转轴长度容差为 1e-6。只检查实际改变的分量。未启用四维分量锁时，四元数或轴角遇到任意旋转锁就阻止整组变更。连接骨禁止改位置。`locks.ik` 单列 IK 锁，IK 约束本身阻止写入。
+- `channels`、`read_only`、`locks`、`conflicts` 和 `changes` 区分当前值、属性只读、分量锁、冲突下标与候选向量。`changed_count` 按向量计。`dependencies` 含首屏依赖。即使静音或失效，已识别的依赖也会阻止编辑。允许无蒙皮或一个以上分别使用单个线性骨架修改器的可见网格。骨骼父级绑定、Hook 等直接引用、保体积、包络、复杂栈及蒙皮自身的动画或约束不支持。
+- 仅将 `ready=True` 的完整 `data` 交给[写入与恢复流程](#显式写入与恢复)。直接修改该对象的姿势通道，不改共享静止骨、锁、模式或关键帧。使用同一对象的场景都可能受影响。`before` 和 `after` 中的 `spaces` 保存五种空间的骨头、骨尾和矩阵。`pose_changed` 比较全部求值姿势矩阵，`geometry_changed` 比较所有受检蒙皮的求值几何和世界矩阵。`limit` 限制 `skins` 和各自的 `world_samples`，未显示的点也参与验证。
+- `model` 默认会写入并恢复。保留后须在同一会话、帧和模式下按同一骨架对象的逆序恢复。新增依赖、权重或通道变化时先核实冲突。`RESTORE_FAILED` 表示未确认回到原始姿势，`error.details.preserved=True` 表示显式恢复的赋值中断后已核准重新回到所保留姿势。见[实测及限制](../docs/PHASE_THREE_POSE_EDIT.md)。
 
 ## 网格、拓扑和 UV
 
