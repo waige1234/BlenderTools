@@ -100,6 +100,6 @@ def solve(spec, scale, root, chains, curves, current):
                 next_offset=offset+limit if offset+limit < len(before) else None)
     if blockers:
         return info, {}, None, list(dict.fromkeys(blockers))
-    check = dict(source=_pose(chains[0], a, current)[1], before=_pose(chains[1], b, current)[1],
-                 after=_pose(chains[1], merged, current)[1], tolerance=tol)
+    check = dict(source=[_pose(chains[0], a, current)[1]], before=[_pose(chains[1], b, current)[1]],
+                 after=[_pose(chains[1], merged, current)[1]], tolerance=tol)
     return info, changes, check, []

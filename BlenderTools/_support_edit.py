@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from . import _keyframe_edit, _keyframe_state as keys
+from . import _adaptive, _keyframe_edit, _keyframe_state as keys
 from ._core import checked
 from ._keyframe_values import _MAX_FLOAT, _frame
 from ._queries import _invalid
@@ -39,18 +39,45 @@ def plan_support_edit(*, source_uid, target_uid, source_action_uid, source_slot_
                          target_slot_handle, root, mapping, supports, scale_bone, offset, limit)
     if len(supports) != 1:
         _invalid("supports", "仅支持一个明确的支撑骨端")
-    if type(mode) is not str or mode not in ("PLANT", "MATCH_SOURCE"):
-        _invalid("mode", "须为 PLANT 或 MATCH_SOURCE")
     if type(subdivisions) is not int or not 2 <= subdivisions <= 16:
         _invalid("subdivisions", "须为 2 到 16 的整数")
+    spec.update(action="SUPPORT_EDIT", subdivisions=subdivisions)
+    return _request(spec, mode, start, end, max_correction, tolerance)
+
+
+def plan_adaptive_support(*, source_uid, target_uid, source_action_uid, source_slot_handle,
+                          target_action_uid, target_slot_handle, root, supports, start, end,
+                          max_correction, tolerance, mapping=None, scale_bone=None, mode="PLANT",
+                          max_depth=8, max_keys=1024, offset=0, limit=10):
+    """按键间误差加密目标根位置曲线，预检 1 至 8 个指定支撑点能否共用根位移。
+
+    映射与简单线性动作要求同 plan_support_edit。PLANT 固定起点，MATCH_SOURCE 跟随源位移。
+    tolerance 限制各点的世界距离误差，max_correction 限制根修正幅度。保护全部旧键。
+    只细分超差段。max_depth 限制每段递归插键层数，max_keys 限制新增标量键总数。
+    多点检验最小包围球半径。受阻时分页查看 conflicts，成功时 items 为新增时刻及修正量。
+    仅 READY 可交给 model。不会切帧，预测须用独立子帧复测。根平移影响整个下级骨架。
+    """
+    spec = validate_pair(source_uid, target_uid, source_action_uid, source_slot_handle, target_action_uid,
+                         target_slot_handle, root, mapping, supports, scale_bone, offset, limit)
+    if not 1 <= len(supports) <= 8:
+        _invalid("supports", "须指定 1 至 8 个支撑骨端")
+    for name, value, upper in (("max_depth", max_depth, 12), ("max_keys", max_keys, 4096)):
+        if type(value) is not int or not 1 <= value <= upper:
+            _invalid(name, f"须为 1 至 {upper} 的整数")
+    spec.update(action="ADAPTIVE_SUPPORT", max_depth=max_depth, max_keys=max_keys)
+    return _request(spec, mode, start, end, max_correction, tolerance)
+
+
+def _request(spec, mode, start, end, max_correction, tolerance):
+    if type(mode) is not str or mode not in ("PLANT", "MATCH_SOURCE"):
+        _invalid("mode", "须为 PLANT 或 MATCH_SOURCE")
     for name, value in (("max_correction", max_correction), ("tolerance", tolerance)):
         if type(value) not in (int, float) or not 0 < value <= _MAX_FLOAT:
             _invalid(name, "须为正有限距离")
     a, b = _frame("start", start), _frame("end", end)
     if a >= b:
         _invalid("end", "支撑结束帧须晚于起始帧")
-    spec.update(action="SUPPORT_EDIT", start=a, end=b, mode=mode, max_correction=float(max_correction),
-                subdivisions=subdivisions, tolerance=float(tolerance))
+    spec.update(start=a, end=b, mode=mode, max_correction=float(max_correction), tolerance=float(tolerance))
     return SupportPlan(spec)
 
 
@@ -60,11 +87,12 @@ def _side(spec, pair, side, data, reasons):
     mapping = keys.curves(action, dict(slot_handle=spec[side + "_slot_handle"]))
     names = {row[side] for row in pair["items"]}
     root = pair["root" if side == "source" else "target_root"]
-    support = pair["supports"][0]
-    bone = support["bone" if side == "source" else "target"]
     curves = _channels(obj, mapping, names, root, side == "target", reasons)
-    chain = None if reasons else prepare(_rest(obj), matrix(obj.matrix_world), root, bone, support["point"])
-    return curves, chain
+    if reasons:
+        return curves, []
+    rest, world = _rest(obj), matrix(obj.matrix_world)
+    key = "bone" if side == "source" else "target"
+    return curves, [prepare(rest, world, root, s[key], s["point"]) for s in checked(pair["supports"])]
 
 
 def _channel(obj, key):
@@ -74,11 +102,17 @@ def _channel(obj, key):
 
 def assess(spec):
     plan, pair, source, target = inspect_pair(spec, "INSERT_SUPPORT_KEYS")
+    adaptive = spec["action"] == "ADAPTIVE_SUPPORT"
     plan.update(mode=spec["mode"], max_correction=spec["max_correction"], tolerance=spec["tolerance"],
-                frame_range=[spec["start"], spec["end"]], subdivisions=spec["subdivisions"],
+                frame_range=[spec["start"], spec["end"]],
                 offset=spec["offset"], next_offset=None, world_scale=pair["world_scale"],
-                support=pair["supports"][0], items=[], channels=[], changed_count=0, replaced_keys=0,
+                items=[], channels=[], changed_count=0, replaced_keys=0,
                 inserted_keys=0, written_keys=0, anchor_total=0, sample_total=0)
+    if adaptive:
+        plan.update(supports=pair["supports"], max_keys=spec["max_keys"], max_depth=spec["max_depth"],
+                    conflicts=[], conflict_total=0, refinement_total=0)
+    else:
+        plan.update(support=pair["supports"][0], subdivisions=spec["subdivisions"])
     reasons = plan["blockers"]
     if reasons:
         return plan, None, {}
@@ -87,7 +121,8 @@ def assess(spec):
     if reasons:
         plan["blockers"] = list(dict.fromkeys(reasons))
         return plan, None, {}
-    info, edits, check, issues = solve(spec, pair["scale"], pair["target_root"], (src, dst), (a, b), pair["frame"])
+    solver, chains = (_adaptive.solve, (src, dst)) if adaptive else (solve, (src[0], dst[0]))
+    info, edits, check, issues = solver(spec, pair["scale"], pair["target_root"], chains, (a, b), pair["frame"])
     plan.update(info, blockers=issues, protected_keys=sum(len(points) for points in b.values()),
                 frame_total=info["anchor_total"] + info["sample_total"])
     if issues:

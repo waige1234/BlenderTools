@@ -26,7 +26,9 @@ python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
 
 [传递入口与通道范围](test_transfer.py)、[参考姿势补偿](test_transfer_math.py)和[整条曲线替换](test_transfer_keys.py)可离线验证。`--phase retarget_transfer` 运行[跨角色传递](blender_retarget_transfer.py)及[故障和冲突保护](transfer_guards.py)。从工厂基线分别构造三轴滚转样本、双槽共享对照。后者逐组预演、保留、测量和恢复，补偿结果另存 `transfer.blend` 并重开，最后复核 `baseline.blend`。见[验收记录](../docs/PHASE_FOUR_RETARGET_TRANSFER.md)。
 
-[单点修正与范围](test_support_edit.py)、[骨链求值](test_support_fk.py)、[保护网格与原键保留](test_support_keys.py)均有纯 Python 测试。`--phase support_edit` 运行[支撑修正](blender_support_edit.py)和[保护及中断用例](support_guards.py)。台架以 129 个时刻核对原键、插入时刻和未插键处。另验传递与修正两层副本逆序恢复。重新打开 `support.blend` 复测后回到 `baseline.blend`。见[前五批复核](../docs/PHASE_FOUR_REVIEW.md)及[第六批实测](../docs/PHASE_FOUR_SUPPORT_EDIT.md)。
+[单点修正与范围](test_support_edit.py)、[骨链求值](test_support_fk.py)、[保护网格与原键保留](test_support_keys.py)均有纯 Python 测试。`--phase support_edit` 运行[支撑修正](blender_support_edit.py)和[保护及中断用例](support_guards.py)。台架以 129 个时刻核对原键、插入时刻和未插键处。另验传递与修正两层副本逆序恢复。重新打开 `support.blend` 复测后回到 `baseline.blend`。见[前六批复核](../docs/PHASE_FOUR_REVIEW.md)及[第六批实测](../docs/PHASE_FOUR_SUPPORT_EDIT.md)。
+
+[误差加密](test_adaptive.py)和[多点几何](test_support_fit.py)可在普通 Python 中验证。`--phase adaptive_support` 运行[快慢分段台架](blender_adaptive_support.py)及[多点兼容与冲突](adaptive_multi.py)。四档容限在相同 513 个时刻比较，另核对其中 256 个独立子帧与固定等分对照。另存 `adaptive.blend` 后复测并重开 `baseline.blend`。见[第七批验收](../docs/PHASE_FOUR_ADAPTIVE_SUPPORT.md)。
 
 ## 显式后台实测
 
@@ -53,6 +55,7 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase retarget --output ".local/reports/run-018"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase retarget_transfer --output ".local/reports/run-019"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase support_edit --output ".local/reports/run-020"
+python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase adaptive_support --output ".local/reports/run-021"
 ```
 
 [运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。默认运行[第一阶段](blender_phase_one.py)，创建两个合成文件并检查基础查询和变换恢复。`--phase 2` 运行[网格对照](blender_phase_two.py)，创建一份合成基线，切换编辑模式、增加并移除一个未同步顶点，复查求值与恢复。两组均只在独立进程操作。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次合成文件，保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。后台进程时限含启动，默认 120 秒，可用 `--timeout` 指定 1 到 3600 的整数秒数。超时只终止本次启动的子进程，工具调用的时限另计。

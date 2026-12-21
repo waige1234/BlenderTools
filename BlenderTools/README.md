@@ -394,6 +394,53 @@ def support_plan(pair, source_action_uid, source_slot_handle, target_action_uid,
 
 预检用简单骨链前向计算预测，执行时核对新增键的曲线值和当前帧实际世界点。两者都不切帧。换绑后重新在区间起点取得 `retarget_motion` 的参考样本，按[实测方法](../docs/PHASE_FOUR_SUPPORT_EDIT.md)复测旧键、插键和两者之间的子帧。离散采样通过不能保证连续接触。回到原帧、子帧、模式和选区后用 `bt.restore_model(token=token)`。如果先传递再修正，先恢复修正，再恢复传递。恢复发生冲突时核实原件及副本并保留凭据，不得覆盖外部改动或跨会话重放。
 
+## 自适应插键与多点冲突
+
+要按最大允许误差控制密度，或核对多个支撑点能否同时满足约束，用 `plan_adaptive_support`。它沿用[单点修正](#支撑点漂移修正)的绑定、时间范围、坐标系与动作限制。`supports` 指定 1 至 8 个源骨端，需映射到同一目标根下。`PLANT` 固定各自的起点，`MATCH_SOURCE` 匹配按朝向和比例换算的源位移。
+
+```python
+import BlenderTools as bt
+
+
+def review_density(pair, source_action_uid, source_slot_handle, target_action_uid, target_slot_handle):
+    # pair 含两端对象 UID、root、mapping、supports，可另含 scale_bone。
+    params = dict(pair, source_action_uid=source_action_uid, source_slot_handle=source_slot_handle,
+                  target_action_uid=target_action_uid, target_slot_handle=target_slot_handle,
+                  start=1, end=9, mode="PLANT", tolerance=0.001, max_correction=0.05,
+                  max_depth=8, max_keys=256, limit=20)
+    first = None
+    offset = 0
+    while offset is not None:
+        reply = bt.plan_adaptive_support(**params, offset=offset)
+        if not reply["ok"]:
+            raise ValueError(reply["error"])
+        page = reply["data"]
+        if first is None:
+            first = page
+        elif (page["status"], page.get("change_id")) != (first["status"], first.get("change_id")):
+            raise RuntimeError("预检现场已变，请重新核对")
+        print(page["items"], page["conflicts"])
+        offset = page["next_offset"]
+    print(first["status"], first["blockers"], first["warnings"])
+    if first["ready"]:
+        print(first["channels"], first["inserted_keys"], first["predicted"])
+        return first
+    return None
+```
+
+**怎样选误差与预算**
+
+- 用 Blender 世界单位指定 `tolerance` 和 `max_correction`。前者限制每点的跟踪误差，后者限制单次求得的根平移幅度。两者都必填。每个原段先查中点，按角度行程和骨链长度估计弦与曲线之间的偏差，必要时再查子帧。只给检出超差的段插键，复查插键之间的误差。
+- `max_depth` 为每个原段的插键深度上限，默认 8，范围 1 至 12。`max_keys` 为新增标量键总上限，默认 1024，范围 1 至 4096。`refinement_total` 计新增修正时刻，`inserted_keys` 按分量计数，包含保护稀疏通道所需的补键。`sample_total` 计实际检查的键间时刻，包含最终未插键的位置。
+- `before_peak` 为检查过的时刻中的原始最大误差。`predicted.error` 为插键后这些时刻的预测峰值，`predicted.per_support` 按 `supports` 顺序列出各点预测。`predicted.linear_bound` 是简单线性通道模型的分段误差估计。它不包含宿主浮点求值误差。换绑后须在原键、插键及独立子帧上实测，见[第七批结果](../docs/PHASE_FOUR_ADAPTIVE_SUPPORT.md)。
+
+**冲突与执行**
+
+- `MULTI_SUPPORT_CONFLICT` 表示同一时刻各点需要的世界平移向量无法在容限内共用一个根位移。`conflicts` 给出时刻、原因、按支撑点顺序排列的 `requests` 及最小可达的最大残差 `radius`。即使每对点都能协调，所有点也可能没有共同解。
+- `PROTECTED_ANCHOR` 表示已有键时刻超差。`MISSING_TARGET_CHANNEL` 表示已有根位置轴不足。`CORRECTION_LIMIT` 表示所选根修正超过限额。达到 `KEY_LIMIT`、`DEPTH_LIMIT`、`PROBE_LIMIT`、`SAMPLE_LIMIT` 或精度不足时也会阻止整批操作，无可执行的局部结果。检查预算与冲突后重新预检。
+- `offset`、`limit` 分页查看 `items` 或受阻时的 `conflicts`。`NO_CHANGE` 表示无需插键。仅将核准的完整 `READY` 计划交给 `bt.model(plan=plan)` 预演，或用 `keep=True` 保留并立即记录 `data.recovery`。原键、手柄和非目标槽按单点修正规则保护。根位置改变会带动整棵下级骨架，多点冲突不会自动改关节角度。
+- 恢复前回到原执行现场并调用 `bt.restore_model(token=token)`。若在保留的副本上继续收紧容限，使用当前动作 UID 和实际槽重新预检。前一层新增键也受保护。先恢复新一层，再核对并恢复上一层。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。

@@ -33,7 +33,8 @@ class ApiTests(unittest.TestCase):
                           "constraint_dependencies", "plan_constraint_edit", "actions", "animation",
                           "action_slots", "action_bindings", "fcurves", "keyframes", "nla_tracks", "nla_strips",
                           "plan_keyframe_edit", "nla_time", "nla_contributions", "plan_nla_edit",
-                          "plan_retarget", "retarget_motion", "plan_retarget_transfer", "plan_support_edit"})
+                          "plan_retarget", "retarget_motion", "plan_retarget_transfer", "plan_support_edit",
+                          "plan_adaptive_support"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)

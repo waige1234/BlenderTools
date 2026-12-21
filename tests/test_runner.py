@@ -53,6 +53,13 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase="animation")
 
+    def test_adaptive_support_does_not_replace_fixed_sample(self):
+        (self.folder / "twin.blend").rename(self.folder / "adaptive.blend")
+        self.result["files"]["adaptive.blend"] = self.result["files"].pop("twin.blend")
+        self.assertEqual(len(runner.verify_files(self.folder, self.result, phase="adaptive_support")), 2)
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase="support_edit")
+
     def test_support_edit_requires_its_own_copy(self):
         (self.folder / "twin.blend").rename(self.folder / "support.blend")
         self.result["files"]["support.blend"] = self.result["files"].pop("twin.blend")

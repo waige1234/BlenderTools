@@ -131,8 +131,9 @@ def measure_pair(transfer, target_state, result, linked):
     result["target_world"] = _end(target_state, transfer["target_root"], transfer["supports"], "target")
     if "support_check" in transfer:
         predicted = transfer["support_check"]
-        errors = [dist(result[side + "_world"]["supports"][0]["world"], predicted[key])
-                  for side, key in (("source", "source"), ("target", "after" if linked else "before"))]
+        errors = [dist(actual["world"], expected)
+                  for side, key in (("source", "source"), ("target", "after" if linked else "before"))
+                  for actual, expected in zip(result[side + "_world"]["supports"], predicted[key], strict=True)]
         if max(errors) > predicted["tolerance"]:
             raise QueryError("EVALUATION_MISMATCH", "支撑点预测与当前帧实际求值不符", errors=errors)
         result["support_error"] = max(errors)
