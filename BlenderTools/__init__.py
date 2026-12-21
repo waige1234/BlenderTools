@@ -13,10 +13,16 @@ from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
 from ._plans import PLANNERS
 from ._changes import WRITES
 from ._repair import MESH_PLANNERS
+from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
+from ._curve_edit import plan_curve_edit
 
 QUERIES["modifiers"] = modifiers
+QUERIES.update(curve=curve, curve_points=curve_points)
 PLANNERS.update(MESH_PLANNERS)
+PLANNERS["plan_curve_edit"] = plan_curve_edit
 QUERIES.update(PLANNERS)
+DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
+FIELDS.update(CURVE_FIELDS)
 DEFAULT_FIELDS["modifiers"] = MODIFIER_DEFAULT_FIELDS
 FIELDS["modifiers"] = MODIFIER_FIELDS
 
@@ -32,6 +38,9 @@ _EXAMPLES = {
     "uv": {"fields": ["source", "layer", "islands", "marked_seams", "split_edges"]},
     "uv_islands": {"limit": 5, "fields": ["layer", "total", "items", "next_offset", "tiles"]},
     "modifiers": {"limit": 5, "fields": ["index", "name", "type", "show_viewport", "settings"]},
+    "curve": {"limit": 5, "fields": ["uid", "shared", "points", "items", "evaluated"]},
+    "curve_points": {"spline": 0, "limit": 5, "fields": ["index", "co", "handle_right_type"]},
+    "plan_curve_edit": {"uid": 1, "spline": 0, "point": 0, "handle_right": [1, 1, 0]},
     "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
     "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
@@ -82,7 +91,10 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("Blender 主线程，当前视图层内的对象模式网格" if tool in PLANNERS or tool in WRITES
+        "requires": ("Blender 主线程，当前视图层内的对象模式网格或传统曲线" if tool in WRITES
+                     else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
+                     else "Blender 主线程，对象模式传统曲线，求值须在当前视图层" if tool in CURVE_FIELDS
+                     else "Blender 主线程，当前视图层内的对象模式网格" if tool in PLANNERS
                      else "Blender 主线程，当前场景与视图层"),
         "description": inspect.getdoc(fn),
         "fields": list(FIELDS.get(tool, ())),

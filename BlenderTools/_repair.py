@@ -2,39 +2,15 @@
 
 from dataclasses import dataclass
 from itertools import islice
-import os
 
 from ._core import QueryError, checked
+from ._data_edit import context_id, identity, owners
 from ._geometry import MeshView
 from ._mesh_data import snapshot
-from ._plans import _bindings, _identity, _validate_uid, active, digest, measure, resolve, stack
-from ._queries import _epsilon, _invalid, _uid
+from ._plans import _validate_uid, digest, measure, resolve
+from ._queries import _epsilon, _invalid
 from ._uv_edit import parameters, transform
 from ._weld import analyze
-
-
-def context_id(bpy, scene, layer, obj):
-    """对象换网格前后必须保持的状态，不含网格本身的身份。"""
-    return digest((os.getpid(), bpy.data.filepath, _identity(scene), layer.as_pointer(), layer.name,
-                   scene.frame_current, scene.frame_subframe, _identity(obj), stack(obj), active(obj),
-                   _bindings(obj), [list(r) for r in obj.matrix_world],
-                   [(slot.link, _uid(slot.material)) for slot in obj.material_slots],
-                   obj.active_material_index, obj.active_shape_key_index, obj.show_only_shape_key,
-                   obj.vertex_groups.active_index, [(g.name, g.lock_weight) for g in obj.vertex_groups],
-                   sorted((child.session_uid, child.parent_type, tuple(child.parent_vertices))
-                          for child in checked(bpy.data.objects)
-                          if child.parent == obj and child.parent_type in {"VERTEX", "VERTEX_3"})))
-
-
-def owners(bpy, mesh):
-    return sorted(o.session_uid for o in checked(bpy.data.objects) if o.data == mesh)
-
-
-def identity(mesh):
-    keys = mesh.shape_keys
-    return (_identity(mesh), mesh.use_fake_user, mesh.use_extra_user,
-            (_identity(keys), keys.users, keys.use_fake_user, keys.use_extra_user,
-             _uid(keys.user)) if keys else None)
 
 
 def _blockers(bpy, obj, data, welding):

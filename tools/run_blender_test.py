@@ -16,6 +16,7 @@ _STAGES = {
     "modeling": ("modeling", {"baseline.blend"}),
     "repair": ("repair", {"baseline.blend"}),
     "uv": ("uv", {"baseline.blend"}),
+    "curve": ("curve", {"baseline.blend"}),
 }
 
 
@@ -33,7 +34,9 @@ def verify_files(folder, result, phase=1):
     return files
 
 
-def run(blender, output, phase=1):
+def run(blender, output, phase=1, *, timeout=120):
+    if type(timeout) is not int or not 1 <= timeout <= 3600:
+        raise ValueError("验收进程时限须为 1 到 3600 秒的整数。")
     label, _ = _STAGES[phase]
     exe = blender.resolve(strict=True)
     stem = label if isinstance(phase, str) else f"phase_{label}"
@@ -53,7 +56,7 @@ def run(blender, output, phase=1):
     with subprocess.Popen(cmd, env=env, cwd=root, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as process:
         try:
-            raw, _ = process.communicate(timeout=120)
+            raw, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             # 这是本次创建的独立进程，禁止将超时请求重发到编辑器。
             process.kill()
@@ -78,7 +81,8 @@ def run(blender, output, phase=1):
         if not any(directory.iterdir()):
             directory.rmdir()
     report = {
-        "phase": phase, "started_utc": started, "elapsed_ms": elapsed, "exit_code": process.returncode,
+        "phase": phase, "started_utc": started, "elapsed_ms": elapsed, "timeout_seconds": timeout,
+        "exit_code": process.returncode,
         "result": result, "removed": [p.name for p in files if not p.exists()],
         "remaining": sorted(p.relative_to(root).as_posix() for p in root.rglob("*")),
     }
@@ -93,6 +97,7 @@ if __name__ == "__main__":
     parser.add_argument("--blender", type=Path, required=True, help="可信 Blender 可执行文件")
     parser.add_argument("--output", type=Path, required=True, help="本次新建的私有验收目录")
     parser.add_argument("--phase", choices=list(map(str, _STAGES)), default="1", help="验收阶段，默认 1")
+    parser.add_argument("--timeout", type=int, default=120, help="后台进程时限秒数，含启动，默认 120")
     args = parser.parse_args()
     phase = int(args.phase) if args.phase.isdecimal() else args.phase
-    print(json.dumps(run(args.blender, args.output, phase), ensure_ascii=False))
+    print(json.dumps(run(args.blender, args.output, phase, timeout=args.timeout), ensure_ascii=False))

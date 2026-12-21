@@ -2,7 +2,7 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第二阶段的 UV 岛检查与可恢复变换已通过 Blender 5.1.2 实机验收。** 可分页查看各层 UV 岛、固定面角与跨块分布，也可查询场景、对象、共享者、三种来源的网格、拓扑和修改器栈。UV 变换、顺序调整、布尔、倒角、共享网格单用户化和重复点焊接先只读预检，再单独执行。`model` 和 `restore_model` 会写入，默认预演也会临时改变场景。普通 Python 可离线查帮助，宿主操作在 Blender 主线程中执行，无需安装扩展或启动新服务。
+**第二阶段的传统曲线检查与可恢复编辑已通过 Blender 5.1.2 实机验收。** 可分页读取样条、控制点、贝塞尔手柄、闭合状态和实际求值几何，也可检查场景、对象、共享关系、网格、拓扑、UV 和修改器。曲线编辑、UV 变换、修改器顺序调整、布尔、倒角、共享网格单用户化和重复点焊接先只读预检，再单独执行。`model` 和 `restore_model` 会写入，默认预演也会临时改变场景。普通 Python 可离线查帮助，宿主操作在 Blender 主线程中执行，无需安装扩展或启动新服务。
 
 在仓库根目录查签名和字段。
 
@@ -13,6 +13,9 @@ python -B -X utf8 -m BlenderTools help topology
 python -B -X utf8 -m BlenderTools help uv
 python -B -X utf8 -m BlenderTools help uv_islands
 python -B -X utf8 -m BlenderTools help plan_uv_transform
+python -B -X utf8 -m BlenderTools help curve
+python -B -X utf8 -m BlenderTools help curve_points
+python -B -X utf8 -m BlenderTools help plan_curve_edit
 python -B -X utf8 -m BlenderTools help modifiers
 python -B -X utf8 -m BlenderTools help plan_boolean
 python -B -X utf8 -m BlenderTools help plan_weld
@@ -25,7 +28,7 @@ import BlenderTools as bt
 result = bt.objects(type="MESH", visible=True, limit=10, fields=["name", "uid", "data_uid"])
 ```
 
-[加载与调用示例](BlenderTools/README.md) · [多层 UV 变换](docs/PHASE_TWO_UV.md) · [独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md) · [修改器顺序与建模恢复](docs/PHASE_TWO_MODELING.md) · [三种网格来源对照](docs/PHASE_TWO.md) · [基础查询](docs/PHASE_ONE.md)
+[加载与调用示例](BlenderTools/README.md) · [曲线控制与求值](docs/PHASE_TWO_CURVE.md) · [多层 UV 变换](docs/PHASE_TWO_UV.md) · [独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md) · [修改器顺序与建模恢复](docs/PHASE_TWO_MODELING.md) · [三种网格来源对照](docs/PHASE_TWO.md) · [基础查询](docs/PHASE_ONE.md)
 
 ## 从这里开始
 

@@ -27,6 +27,15 @@ class RunnerTests(unittest.TestCase):
                 runner.run(Path(__file__), self.folder)
             launch.assert_not_called()
 
+    def test_invalid_process_deadline_rejected_before_creating_directory(self):
+        output = self.folder / "new"
+        with patch.object(runner.subprocess, "Popen") as launch:
+            for value in (None, False, 0, 0.5, 3601):
+                with self.assertRaises(ValueError):
+                    runner.run(Path(__file__), output, phase="curve", timeout=value)
+            self.assertFalse(output.exists())
+            launch.assert_not_called()
+
     def test_changed_file_retains_entire_pair(self):
         self.assertEqual(len(runner.verify_files(self.folder, self.result)), 2)
         (self.folder / self.names[1]).write_bytes(b"changed")
@@ -46,6 +55,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.verify_files(self.folder, self.result, phase="repair"),
                          [self.folder / "baseline.blend"])
         self.assertEqual(runner.verify_files(self.folder, self.result, phase="uv"),
+                         [self.folder / "baseline.blend"])
+        self.assertEqual(runner.verify_files(self.folder, self.result, phase="curve"),
                          [self.folder / "baseline.blend"])
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase=1)

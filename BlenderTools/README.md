@@ -138,6 +138,45 @@ def plan_shift(uid, layer, island_ids):
 2. `ok=True` 表示已完成检查。仅当 `ready=True` 才能把完整 `data` 交给 `model`。`NO_CHANGE` 无需执行。`BLOCKED` 时检查 `blockers` 和 `conflicts`。任何固定面角移动都会阻止整批，固定点恰在枢轴且坐标不动时允许变换。新增或消失的断边、选中多面共边、边坍缩、面退化、翻转及选中面的块覆盖不明也会阻止执行。
 3. `model` 在独立副本中只写指定层的变动面角。挂接前逐角核实目标值并比对其他属性，挂接后复查求值几何和共享原件。成功时 `geometry_changed=False`，UV 效果查看 `changed_loops`、`uv_before` 与 `uv_after`。相对变换可累积，保留后需要新计划。当前不检测岛间重叠，不自动排布或创建图像块。
 
+## 传统曲线与控制点
+
+`objects(type="CURVE")` 可以先筛出传统曲线。`curve` 和 `curve_points` 在对象模式下读原始数据。可指定精确对象名、对象 UID 或当前活动对象。文本、曲面与毛发用的 `CURVES` 对象不在本接口范围内。
+
+```python
+import BlenderTools as bt
+
+def inspect_path(uid):
+    return bt.curve(uid=uid, limit=5, fields=[
+        "uid", "data_uid", "shared", "owner_total", "points", "cyclic_splines",
+        "items", "evaluated"
+    ])
+
+def inspect_controls(uid, spline):
+    return bt.curve_points(uid=uid, spline=spline, offset=0, limit=8,
+                           fields=["index", "co", "weight", "handle_left_type",
+                                   "handle_left_length", "handle_left_used", "handle_right"])
+```
+
+- `curve` 按样条分页。`fields` 过滤顶层，`items` 自动附带页信息。`points` 为全对象原始控制点数。每条样条的 `cyclic` 是闭合开关，`endpoint_gap` 是首末控制点距离，`coincident_endpoints` 表示两点是否重合。闭合不要求端点相同。`control_length` 为控制多边形长度，闭合时计入首尾连线。
+- `curve_points` 按指定样条内的点分页，`fields` 过滤各行。样条序号和点号分别从 0 开始。`co`、左右手柄均为局部绝对 XYZ，长度按 BU，倾斜角 `tilt` 按弧度。折线和 NURBS 点的第四坐标单列 `weight`，没有的手柄字段返回 `None`。开放贝塞尔首点的左手柄和末点的右手柄不参与线段。`zero_handles` 包含这些端部，`zero_used_handles` 按线段端点排除未用手柄。
+- 仅显式请求 `evaluated` 时读取整个对象的当前依赖图求值网格，需要对象在当前视图层。`vertices`、`edges`、`polygons` 与 `bounds`、`world_bounds` 描述实际网格。`length` 与 `world_length` 为无面网格的局部和世界采样边长之和，受分辨率和修改器影响。有面时两个长度为空。宿主没有返回网格时 `available=False`。`geometry_id` 对顶点坐标及连接顺序等取指纹，重排也可能改变它。
+
+## 曲线编辑预检
+
+```python
+def plan_out_handle(uid, spline, point, xyz):
+    return bt.plan_curve_edit(uid=uid, spline=spline, point=point, handle_right=xyz)
+
+def plan_close(uid, spline):
+    return bt.plan_curve_edit(uid=uid, spline=spline, cyclic=True)
+```
+
+`plan_curve_edit` 要求当前视图层内的本地传统曲线。明确指定绝对局部坐标 `co`、`handle_left`、`handle_right` 中的一项或多项，并给出 `point`。可同时设置 `cyclic`。单独开闭时省略点号。贝塞尔移点时未显式指定的手柄跟随锚点，折线只改 XYZ 并保留第四坐标。坐标以宿主单精度比较。`original` 和 `expected` 给出指定点与样条的变化，`before` 记录对象求值基线。
+
+仅 `READY` 的完整计划可交给 `model`。`NO_CHANGE` 表示目标值已经满足。`BLOCKED` 查看 `blockers`。当前支持 POLY 和整条手柄均为 FREE 的 BEZIER。自动、对齐或矢量手柄、形态键、曲线数据动画、顶点组、挂钩及几何节点等依赖会阻止编辑。NURBS 仅作原始检查。详见[曲线实测](../docs/PHASE_TWO_CURVE.md)。
+
+写入会先复制整份曲线并核对所有样条和控制点，再让目标对象单独引用它。`original` 与 `edited` 是原始控制数据摘要，`before` 与 `after` 是实际求值摘要。`geometry_changed` 仅指求值读数是否变化。修改开放端未参与当前线段的手柄时，控制数据可以改变而求值仍相同。
+
 ## 修改器栈和只读预检
 
 ```python
@@ -197,9 +236,9 @@ def restore_change(kept):
     return bt.restore_model(token=kept["data"]["recovery"])
 ```
 
-先查 `ok`，再比较 `before` 和 `after` 的数量、局部与世界范围以及 `geometry_id`。`geometry_changed` 指这些读数是否变化，不判断创作目标已达成。核实预演 `restored=True` 后，按需保留其中一个计划，后续操作重新预检。修改器操作只改变目标对象的栈，不应用修改器，不隐藏或删除切割器。网格操作只让目标改用新网格，不在原件上焊接。两类操作都不切换活动对象、选择或模式。
+先查 `ok`，再比较 `before` 和 `after` 的数量、局部与世界范围以及 `geometry_id`。`geometry_changed` 指这些读数是否变化，不判断创作目标已达成。核实预演 `restored=True` 后，按需保留其中一个计划，后续操作重新预检。修改器操作只改变目标对象的栈，不应用修改器，不隐藏或删除切割器。网格与曲线编辑只让目标改用独立副本。所有操作均保持活动对象、选择和模式。
 
-保留成功后保存 `recovery`。它只在同一已加载模块与宿主会话有效，成功恢复后失效。多步变更按反序恢复。重新加载文件、撤销、进程退出或重新导入库后不能依靠它恢复工作，先保留独立备份。修改器恢复只逆向移动或移除可核实归属的新增项。网格恢复重新挂接原网格，核准副本完整性和零引用后才移除它。原网格若仅有一个使用者，保留副本时原件可能成为零用户数据，不要在恢复前清理孤立项。库不清脏或自动保存。
+保留成功后保存 `recovery`。它只在同一已加载模块与宿主会话有效，成功恢复后失效。多步变更按反序恢复。重新加载文件、撤销、进程退出或重新导入库后不能依靠它恢复工作，先保留独立备份。修改器恢复只逆向移动或移除可核实归属的新增项。网格和曲线恢复重新挂接原数据，核准副本完整性和零引用后才移除它。原件若仅有一个使用者，保留副本时可能成为零用户数据，不要在恢复前清理孤立项。库不清脏或自动保存。若未能核准副本内容，检查 `error.details.copy_uid` 与实际引用，保留现场。
 
 ## 批量与失败
 
@@ -221,8 +260,9 @@ result = bt.batch([
 | `UNKNOWN_TOOL`、`INVALID_ARGUMENT`、`INVALID_BATCH`、`INVALID_STEP` | 查签名和参数类型，修正输入 |
 | `NO_HOST`、`WRONG_THREAD`、`NO_CONTEXT` | 核对实际 Blender 进程、主线程和场景 |
 | `NO_ACTIVE`、`NOT_FOUND`、`AMBIGUOUS`、`IDENTITY_MISMATCH` | 重新查询范围、名称和 UID，不自行改选 |
-| `NOT_MESH`、`WRONG_MODE`、`EVALUATED` | 核对对象类型、模式和数据来源 |
-| `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE` | 核对视图层和求值对象身份，不自动改读原网格 |
+| `NOT_MESH`、`NOT_CURVE`、`WRONG_MODE`、`EVALUATED` | 核对对象类型、模式和数据来源 |
+| `CURVE_BLOCKED` | 核实样条、手柄约束、共享关系与曲线数据依赖，查看只读预检的 blockers |
+| `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE`、`CONTEXT_CHANGED` | 核对视图层、帧和求值对象身份。若曾写入，先检查恢复状态 |
 | `UV_LAYER_NOT_FOUND`、`UV_ISLAND_NOT_FOUND`、`INVALID_GEOMETRY` | 核对原始层、容差、岛 id、面角与边的引用关系，不创建或修复数据 |
 | `WRITE_IN_BATCH`、`BUSY` | 写入只能单项执行，禁止在写入中递归修改 |
 | `MODIFIER_NOT_FOUND`、`INDEX_OUT_OF_RANGE`、`NO_CHANGE`、`PINNED` | 重查栈、索引和固定项 |

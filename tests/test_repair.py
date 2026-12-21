@@ -39,7 +39,7 @@ class RepairTests(unittest.TestCase):
         for status, code in (("NO_CHANGE", "NO_CHANGE"), ("BLOCKED", "REPAIR_BLOCKED")):
             plan = {"args": {"action": "WELD", "uid": 1}, "status": status, "ready": False}
             with patch.object(_repair.MeshPlan, "assess", return_value=(plan, {}, None, {})), \
-                    patch.object(_mesh_edit, "_check") as check:
+                    patch.object(_mesh_edit.DataEdit, "_check") as check:
                 self.assertEqual(bt.model(plan=plan)["error"]["code"], code)
                 altered = deepcopy(plan)
                 altered["ready"] = True
@@ -50,13 +50,13 @@ class RepairTests(unittest.TestCase):
         token = "local"
         record = {"kind": "mesh", "spec": {"uid": 1}, "copy": ((7,),)}
         with patch.dict(_changes._pending, {token: record}):
-            with patch.object(_mesh_edit, "_restore", side_effect=RuntimeError("private")):
+            with patch.object(_mesh_edit.DataEdit, "_restore", side_effect=RuntimeError("private")):
                 failure = bt.restore_model(token=token)
                 self.assertEqual(failure["error"]["code"], "RESTORE_FAILED")
                 self.assertFalse(failure["error"]["details"]["restored"])
                 self.assertNotIn("private", str(failure))
             self.assertIn(token, _changes._pending)
-            with patch.object(_mesh_edit, "_restore", return_value={"vertices": 3}):
+            with patch.object(_mesh_edit.DataEdit, "_restore", return_value={"vertices": 3}):
                 self.assertTrue(bt.restore_model(token=token)["data"]["restored"])
             self.assertEqual(bt.restore_model(token=token)["error"]["code"], "UNKNOWN_RECOVERY")
 

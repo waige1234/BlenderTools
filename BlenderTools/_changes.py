@@ -1,4 +1,4 @@
-"""执行已预检的修改器及网格操作。保留的恢复记录不跨请求缓存 RNA。"""
+"""执行已预检的修改器、网格和曲线操作。恢复记录不跨请求缓存 RNA。"""
 
 from array import array
 from contextlib import contextmanager
@@ -8,7 +8,7 @@ from secrets import token_hex
 from ._core import QueryError, check_time, recovery_scope
 from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, resolve, stack
 from ._queries import _invalid
-from . import _mesh_edit
+from . import _curve_edit, _mesh_edit
 from ._repair import MeshPlan
 
 
@@ -187,6 +187,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, _curve_edit.CurvePlan):
+        return _curve_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, MeshPlan):
         return _mesh_edit.execute(run, supplied, keep, _pending)
     plan = run()
@@ -240,7 +242,7 @@ def _execute(run, supplied, keep):
 def model(*, plan, keep=False):
     """执行 plan_* 返回的完整 data。默认临时写入并恢复，可能标脏文件，不能用于只读现场。
 
-    keep=True 保留可编辑修改器、新顺序或网格副本，返回仅在当前模块会话可用的 recovery。
+    keep=True 保留修改器、新顺序、网格或曲线副本，返回仅在当前模块会话可用的 recovery。
     before 和 after 为实际求值，geometry_changed 指几何读数变化。UV 操作另看
     changed_loops、uv_before、uv_after 和 attributes_verified。
     """
@@ -270,6 +272,8 @@ def restore_model(*, token):
             record = _pending[token]
             if record.get("kind") == "mesh":
                 baseline = _mesh_edit.restore(record)
+            elif record.get("kind") == "curve":
+                baseline = _curve_edit.restore(record)
             else:
                 baseline = _undo(record)
             del _pending[token]

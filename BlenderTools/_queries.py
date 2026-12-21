@@ -253,7 +253,7 @@ def objects(*, scope="VIEW_LAYER", type=None, name=None, selected=None, visible=
     return read
 
 
-def _target(s, layer, name, uid):
+def _target(s, layer, name, uid, *, expected="MESH"):
     if uid is None and name is None:
         obj = layer.objects.active
         if obj is None:
@@ -266,7 +266,9 @@ def _target(s, layer, name, uid):
         obj = _unique(_ordered(o for o in _checked(s.objects) if o.name == name))
     if obj is None:
         raise QueryError("NOT_FOUND", "当前场景中没有指定对象")
-    if obj.type != "MESH" or obj.data is None:
+    if obj.type != expected or obj.data is None:
+        if expected == "CURVE":
+            raise QueryError("NOT_CURVE", "需要传统 CURVE 对象", type=obj.type)
         raise QueryError("NOT_MESH", "目标没有网格数据", type=obj.type)
     return obj
 
