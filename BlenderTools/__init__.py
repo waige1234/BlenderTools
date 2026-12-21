@@ -21,6 +21,7 @@ from ._armature import ARMATURE_DEFAULT_FIELDS, ARMATURE_FIELDS, armature, bone_
 from ._constraints import CONSTRAINT_DEFAULT_FIELDS, CONSTRAINT_FIELDS, constraints
 from . import _constraint_dependencies as _constraint_deps
 from ._constraint_edit import plan_constraint_edit
+from ._keyframe_edit import plan_keyframe_edit
 from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
 from ._pose_dependencies import DEPENDENCY_DEFAULT_FIELDS, DEPENDENCY_FIELDS, pose_dependencies
 from ._pose_edit import plan_pose_edit
@@ -61,6 +62,7 @@ PLANNERS["plan_weight_edit"] = plan_weight_edit
 PLANNERS["plan_shape_edit"] = plan_shape_edit
 PLANNERS["plan_pose_edit"] = plan_pose_edit
 PLANNERS["plan_constraint_edit"] = plan_constraint_edit
+PLANNERS["plan_keyframe_edit"] = plan_keyframe_edit
 QUERIES.update(PLANNERS)
 DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
 FIELDS.update(CURVE_FIELDS)
@@ -106,6 +108,9 @@ _EXAMPLES = {
     "animation": {"owner": "OBJECT"},
     "action_slots": {"action_uid": 1},
     "action_bindings": {"action_uid": 1, "slot_handle": 3},
+    "plan_keyframe_edit": {"uid": 1, "action_uid": 2, "slot_handle": 3,
+                           "channels": [{"data_path": "location", "array_index": 0}],
+                           "start": 1, "end": 5, "destination": 10, "operation": "COPY"},
     "fcurves": {"action_uid": 1, "slot_handle": 3, "frames": [1, 2.5, 4]},
     "keyframes": {"action_uid": 1, "slot_handle": 3, "data_path": "location", "array_index": 0},
     "nla_tracks": {"owner": "SHAPE_KEYS"},
@@ -168,7 +173,9 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("Blender 主线程，当前视图层内的对象模式网格或传统曲线，或对象/姿势模式骨架" if tool in WRITES
+        "requires": ("Blender 主线程，当前视图层，模式及目标类型按对应预检" if tool in WRITES
+                     else "Blender 主线程，当前视图层内的对象或姿势模式，已绑定对象动作槽"
+                     if tool == "plan_keyframe_edit"
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool == "animation" or tool in _nla.NLA_FIELDS
                      else "Blender 主线程，当前文件的动作，槽句柄仅在所属动作内有效"
@@ -196,11 +203,13 @@ def help(tool):
         **({"kinds": list(GROUP_KINDS)} if tool == "weight_groups" else {}),
         **({"issues": list(WEIGHT_ISSUES)} if tool == "weights" else {}),
         **({"operations": ["SET", "NORMALIZE"]} if tool == "plan_weight_edit" else {}),
+        **({"operations": ["COPY", "MOVE"], "time_basis": "ACTION", "channels": [1, 100]}
+           if tool == "plan_keyframe_edit" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         **({"owners": list(_animation.OWNER_KINDS)} if tool == "animation" or tool in _nla.NLA_FIELDS else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
             "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
-            "plan_pose_edit", "plan_constraint_edit") else {}),
+            "plan_pose_edit", "plan_constraint_edit", "plan_keyframe_edit") else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }

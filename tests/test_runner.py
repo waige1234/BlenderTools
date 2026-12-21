@@ -53,6 +53,15 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase="animation")
 
+    def test_keyframe_edit_requires_edited_sample(self):
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase="keyframe_edit")
+        (self.folder / "twin.blend").rename(self.folder / "edited.blend")
+        self.result["files"]["edited.blend"] = self.result["files"].pop("twin.blend")
+        self.assertEqual(len(runner.verify_files(self.folder, self.result, phase="keyframe_edit")), 2)
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase="animation")
+
     def test_phase_two_accepts_only_its_own_file_set(self):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase=2)

@@ -10,6 +10,7 @@ from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, reso
 from ._queries import _invalid
 from . import _constraint_edit, _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
+from . import _keyframe_edit
 
 
 _pending = {}
@@ -187,6 +188,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, _keyframe_edit.KeyframePlan):
+        return _keyframe_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _constraint_edit.ConstraintPlan):
         return _constraint_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _pose_edit.PosePlan):
@@ -260,6 +263,8 @@ def model(*, plan, keep=False):
     形态键另看 changes、zero_mask_count 和 copy_key_uid。遮罩为零时存储值仍可改变。
     姿势直接写目标对象的局部通道。pose_changed 比较求值骨骼，geometry_changed 比较蒙皮。
     约束直接调整本骨的既有项。另看 selected、stack 和最终姿势与完整复制目标的差距 target_gap。
+    关键帧在独立动作副本上平移，只切换目标对象的绑定。另看 copy_action_uid、channels、
+    protected_verified 和 pose_changed。恢复前请保留原动作，即使其使用者为零。
     """
     if type(keep) is not bool:
         _invalid("keep", "keep 须为布尔值")
@@ -285,7 +290,9 @@ def restore_model(*, token):
                 raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已使用")
             check_time()
             record = _pending[token]
-            if record.get("kind") == "mesh":
+            if record.get("kind") == "keyframe":
+                baseline = _keyframe_edit.restore(record)
+            elif record.get("kind") == "mesh":
                 baseline = _mesh_edit.restore(record)
             elif record.get("kind") == "curve":
                 baseline = _curve_edit.restore(record)

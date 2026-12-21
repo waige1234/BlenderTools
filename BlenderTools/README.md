@@ -193,6 +193,38 @@ if info["slot_status"] == "BOUND":
 
 **对照求值**　`fcurves` 的 `time_basis="ACTION"` 表示直接采样曲线。条带的 `influence`、`strip_time` 是原始字段，不能单独推出当前贡献。需要最终姿势时，在已核准的当前场景帧调用 `bt.pose_bones(uid=rig_uid, bone="Root", space="WORLD", fields=["evaluated_basis", "matrix", "head", "tail"])`。`evaluated_basis` 保持通道基矩阵的含义，`matrix`、`head`、`tail` 按指定空间读取约束后的结果。见[多槽与条带对照](../docs/PHASE_FOUR_ANIMATION.md)。
 
+## 关键帧区间复制与移动
+
+`plan_keyframe_edit` 只读预检同一对象、同一活动动作槽内的已有变换通道。`uid` 是场景对象 UID，`action_uid` 是当前绑定的动作 UID，`slot_handle` 取实际绑定槽。`channels` 传 1 至 100 个精确的 RNA 路径与数组分量。可从 `fcurves` 返回的行取值。同一通道不可重复，任一通道受阻就不执行整批。
+
+下面在已核准的活动骨架上预检根骨 Z 欧拉旋转，将动作区间 [2, 2.5] 移到 [2.25, 2.75]。示例本身不会执行写入。骨名、路径和时间须按实查替换。
+
+```python
+import BlenderTools as bt
+
+binding = bt.animation()
+if binding["ok"] and binding["data"]["slot_status"] == "BOUND":
+    info = binding["data"]
+    request = bt.plan_keyframe_edit(
+        uid=info["object"]["uid"], action_uid=info["action"]["uid"],
+        slot_handle=info["slot"]["handle"], operation="MOVE",
+        channels=[{"data_path": 'pose.bones["Root"].rotation_euler', "array_index": 2}],
+        start=2, end=2.5, destination=2.25, include_start=True, include_end=True, limit=5,
+    )
+    print(request)
+```
+
+| 预检结果 | 判定方法 |
+|---|---|
+| `status` | `READY` 才可执行。零平移或所有通道都没选中键时为 `NO_CHANGE`。`BLOCKED` 查看 `blockers` 和各通道冲突。无当前动作、错槽、缺曲线等身份错误直接看 `error.code`。 |
+| `channels` | `source_total` 是选中键数，`changes` 预览原帧与新帧。`relation` 区分相同、相邻、重叠、分离。`limit` 限制每条曲线的样例及骨端等回传，所有键均参与判定。 |
+| `conflicts` | `EXACT` 同帧、`NEAR` 近碰撞、`OCCUPIED` 区间内有其他保留键。`endpoint` 标记占用键在目标端点，`target_endpoint` 标记候选键在目标端点。冲突时的 `changes` 仅是候选。 |
+
+- 时间单位为动作帧，`destination` 对齐 `start`。默认 `COPY` 和闭区间，可独立排除起点或终点，目标沿用相同端点规则。单帧需双端包含。只平移已有键，不插入边界采样。先冻结整个源区间，`MOVE` 排除将移出的键后再判冲突，可复用原帧。`COPY` 拒绝内部重叠。任一保留键落在目标区间内就阻止。新键之间、新键与保留键的保护距离为 0.0001 帧，含等号。单精度折叠和过大舍入偏差也会阻止。
+- 支持对象或姿势骨的 `location`、当前 `rotation_euler`、`scale`。保留插值、缓动、键类型与选择，平移左右手柄。自由手柄按存储值核准，自动、向量与对齐手柄允许宿主重算。相邻区间的插值也可能变化。限本地单层单关键帧片段，目标无 NLA、驱动或时间重映射。显式循环、手动范围、曲线修改器、采样点、资产、动作标记和自定义动作属性等保守阻止。约束可以传递实际姿势变化。
+- **执行有写入**。核准副本与范围后，把 `request["data"]` 完整交给 `bt.model(plan=...)`。默认预演会实际挂接副本再恢复，可能标脏。`keep=True` 保留副本，记录 `copy_action_uid` 和 `recovery`。原动作即便暂时零使用者也必须保留。核对 `protected_verified`、`before`、`after`、`curves`、`bones` 及 `pose_changed`。`times` 是曲线采样帧，姿势只测当前场景帧。对其他时刻须在单独获准的台架切帧复读。
+- **恢复**。回到执行时的文件、视图层、模式、选择、帧和子帧，调用 `bt.restore_model(token=...)`，多步逆序。发生冲突先核对外部变化。预演逆操作中断时检查 `error.details.recovery` 和 `source_reattached`。禁止盲目重发。凭据仅限当前模块会话，不能跨重开、卸载或清理原件使用。详见[实机证据](../docs/PHASE_FOUR_KEYFRAME_EDIT.md)。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。
