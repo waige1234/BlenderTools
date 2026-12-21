@@ -1,6 +1,6 @@
 # BlenderTools 开发计划
 
-**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)和[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)三批已验收。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
+**进度**　[第零阶段只读审计](docs/PHASE_ZERO.md)和[第一阶段基础查询与恢复验收](docs/PHASE_ONE.md)已完成。第二阶段已通过[三种网格来源与诊断](docs/PHASE_TWO.md)、[修改器顺序与可恢复建模](docs/PHASE_TWO_MODELING.md)、[独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md)、[多层 UV 岛与可恢复变换](docs/PHASE_TWO_UV.md)、[传统曲线检查与编辑](docs/PHASE_TWO_CURVE.md)和[雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md)六批实机验收。[覆盖复核](docs/PHASE_TWO_REVIEW.md)已完成，第三阶段[骨架与姿势检查](docs/PHASE_THREE_RIG.md)、[绑定与权重检查](docs/PHASE_THREE_SKIN.md)、[精确权重编辑与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md)和[形态键与驱动](docs/PHASE_THREE_SHAPE.md)四批已验收。本文把首版设想中的 52 个模块按工作流程分组。名称用于规划，可以根据审计结果合并、直接复用现有能力或暂缓。验收以任务效果为准。
 
 ## 目标与判断依据
 
@@ -76,7 +76,9 @@
 
 **第三批完成**　`plan_weight_edit` 已通过[精确赋值、归一化与恢复验收](docs/PHASE_THREE_WEIGHT_EDIT.md)。核对指定点的已有记录、锁定组、遮罩与形态键依赖，在独立副本上写入并验证共享对照。实测保留锁定值的归一化可以改变混合比例，已分别记录存储值、实际位移、冲突和恢复效果。
 
-下一批优先检查形态键的基形、相对关系、滑块、遮罩、动画与驱动归属，验证形态键在骨架求值前的影响及可恢复的局部调整。自动分配、剪枝、姿势写入、IK 可达性与约束调整待另行验收。
+**第四批完成**　`shape_keys`、`shape_drivers` 和 `plan_shape_edit` 已通过[形态键、驱动与局部编辑验收](docs/PHASE_THREE_SHAPE.md)。复核相对链、双向直接驱动、动作槽和 NLA，验证共享对象、三种遮罩权重和骨架线性混合下的实际形变，覆盖独立副本、冲突及恢复。
+
+下一批优先检查姿势变更的可写通道、骨骼锁、约束和驱动，先在无冲突的合成骨架上验证可恢复的局部姿势调整和不同空间下的末端与蒙皮变化。复杂 IK、约束写入、自动分配和剪枝待另行验收。
 
 - 枚举骨架层级、骨骼集合、静止姿势、编辑骨骼和姿势骨骼。按目标空间读写变换，检查旋转模式、锁、约束、驱动、父级和骨架对象自身变换。记录直接驱动值与实际求值结果。
 - 绑定和蒙皮先提供检查及预览。检测未绑定顶点、无对应骨骼的组、超限影响、权重和与锁定组。分开处理变形骨和辅助骨。形态键保留基础形态、相对关系、滑块与驱动。

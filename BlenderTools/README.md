@@ -64,6 +64,44 @@ result = page
 result = bt.mesh()  # 不传标识时读取当前活动对象
 ```
 
+## 形态键、相对关系与驱动
+
+`shape_keys` 与 `shape_drivers` 都以原始网格对象为入口。用 `uid` 或 `name` 定位对象，`key` 精确匹配形态键名。未指定 `key` 时，无形态键的网格返回空页。两项查询都支持 `offset`、`limit` 和 `fields`，不创建 Key、动画数据或驱动。
+
+```python
+import BlenderTools as bt
+
+def inspect_shape(uid, key):
+    return bt.batch([
+        {"tool": "shape_keys", "args": {
+            "uid": uid, "key": key, "limit": 5,
+            "fields": ["name", "relative_key", "chain", "dependents", "status", "value",
+                       "evaluated_value", "vertex_group", "mask_exists", "lock_shape",
+                       "delta_reference", "changed_count", "max_delta", "samples"]}},
+        {"tool": "shape_drivers", "args": {"uid": uid, "key": key, "limit": 5}},
+    ])
+```
+
+- `key_uid` 是共享的 Key 数据块身份。`basis`、`active_key`、`show_only_shape_key` 与当前检查的键分开记录。`chain` 从直接父键排到基形，`dependents` 只列直接子键。链异常看 `invalid_total` 和行内 `status`。绝对键不推断相对关系，另查 `eval_time`、`frame` 和 `interpolation`。
+- `changed_count`、`max_delta` 和 `samples` 按存储坐标与直接父键的局部差值计算，绝对键相对基形。单位 BU。`value` 是原始 RNA 当前读数，也可能已经受到驱动影响。`evaluated_value` 显式读取当前视图层求值后的滑块。最终顶点位移还受遮罩、其他形态键和修改器影响。
+- `INCOMING` 记录 Key 自身的驱动，`OUTGOING` 记录其他数据块的驱动变量直接引用该 Key。全量计数含静音、无效和不能归到单键的路径，按曲线去重。指定 `key` 时筛选相关读写路径。`variables` 可查目标 ID、数据路径、骨名和变换空间，`missing_targets` 检查缺失 ID 或骨。仅显式请求 `expression` 时返回表达式文本。查询不会执行表达式或任意属性路径，也不追踪间接引用。
+- `animation` 独立报告当前动作、绑定槽的曲线以及 NLA 轨道和条带。`limit` 同时限制嵌套样例，完整数量另列。驱动列表为空仍需检查动画和外部依赖。
+
+## 局部形态键编辑
+
+```python
+import BlenderTools as bt
+
+def offset_detail(uid, key, vertices):
+    return bt.plan_shape_edit(uid=uid, key=key, indices=vertices, delta=[0, 0, 0.1], limit=5)
+```
+
+对象模式下给一个相对叶键的指定点增加局部 XYZ 偏移。`indices` 为 1 至 10000 个互异的原始网格点号。按单精度写入的结果判断变化。`changes` 列出有限的前后坐标和 `mask_weight`，`changed_count` 统计实际变化的点。增量不预乘滑块或遮罩，`zero_mask_count` 统计有存储变化的零遮罩点。
+
+仅支持无修改器或单一线性骨架修改器。保护基形、绝对键、锁定键、仍有相对子键的键、失效关系、缺失的目标遮罩及固定显示状态。网格或 Key 带动画数据、Key 被外部引用时禁止执行。`BLOCKED` 查看 `blockers` 及 `drivers`，`NO_CHANGE` 不生成副本。
+
+仅将 `ready=True` 的完整 `data` 交给[写入与恢复流程](#显式写入与恢复)。`model` 在独立 Mesh 和 Key 上变更，原件留给其他使用者。核对 `key_uid`、`copy_key_uid`、`attributes_verified`、`before` 和 `after` 中的 `world_samples`、`control_id`。仅改零遮罩点时 `geometry_changed` 可为假。恢复前保留原件和副本，检查引用、形态数据、遮罩、姿势及实际求值。见[实机对照](../docs/PHASE_THREE_SHAPE.md)。
+
 ## 骨架绑定与蒙皮权重
 
 先用 `objects(type="MESH")` 确认网格对象 UID，再用 `bindings` 定位实际的骨架修改器。父子关系、数据共享和修改器目标各自报告。`bindings` 返回完整栈内的 `index`，`total` 仅计 ARMATURE 修改器。`available` 表示可读取目标的静止骨。核对 `show_viewport`、`use_vertex_groups`、`use_bone_envelopes`、`vertex_group`、`pose_position` 后再判断需要验证的效果。
@@ -380,6 +418,7 @@ result = bt.batch([
 | `NO_BINDING`、`AMBIGUOUS_BINDING`、`BINDING_UNAVAILABLE` | 先查 bindings 核对修改器和骨架目标及模式 |
 | `INVALID_GROUP`、`INVALID_WEIGHT` | 检查未知或重复的顶点组引用、权重范围或非有限值 |
 | `WEIGHT_BLOCKED` | 查看权重预检的 `blockers`，核实已有记录、组锁、余额、影响数、遮罩、使用者和绑定配置 |
+| `NO_SHAPE_KEYS`、`SHAPE_KEY_NOT_FOUND`、`SHAPE_BLOCKED` | 复查网格、键名、相对关系、锁、遮罩、动画和驱动依赖，避免继续旧计划 |
 | `CURVE_BLOCKED` | 核实样条、手柄约束、共享关系与曲线数据依赖，查看只读预检的 blockers |
 | `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE`、`CONTEXT_CHANGED` | 核对视图层、帧和求值对象身份。若曾写入，先检查恢复状态 |
 | `UV_LAYER_NOT_FOUND`、`UV_ISLAND_NOT_FOUND`、`INVALID_GEOMETRY` | 核对原始层、容差、岛 id、面角与边的引用关系，不创建或修复数据 |

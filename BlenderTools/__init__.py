@@ -22,6 +22,9 @@ from ._constraints import CONSTRAINT_DEFAULT_FIELDS, CONSTRAINT_FIELDS, constrai
 from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
 from ._bindings import BINDING_DEFAULT_FIELDS, BINDING_FIELDS, bindings
 from ._weight_edit import plan_weight_edit
+from ._shape_keys import SHAPE_FIELDS, SHAPE_DEFAULT_FIELDS, shape_keys
+from ._shape_drivers import DRIVER_FIELDS, DRIVER_DEFAULT_FIELDS, shape_drivers
+from ._shape_edit import plan_shape_edit
 from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT_ISSUES,
                        weight_groups, weights)
 
@@ -37,10 +40,14 @@ DEFAULT_FIELDS.update(ARMATURE_DEFAULT_FIELDS, pose_bones=POSE_DEFAULT_FIELDS,
 QUERIES.update(bindings=bindings, weight_groups=weight_groups, weights=weights)
 FIELDS.update(WEIGHT_FIELDS, bindings=BINDING_FIELDS)
 DEFAULT_FIELDS.update(WEIGHT_DEFAULT_FIELDS, bindings=BINDING_DEFAULT_FIELDS)
+QUERIES.update(shape_keys=shape_keys, shape_drivers=shape_drivers)
+FIELDS.update(shape_keys=SHAPE_FIELDS, shape_drivers=DRIVER_FIELDS)
+DEFAULT_FIELDS.update(shape_keys=SHAPE_DEFAULT_FIELDS, shape_drivers=DRIVER_DEFAULT_FIELDS)
 PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
 PLANNERS["plan_weight_edit"] = plan_weight_edit
+PLANNERS["plan_shape_edit"] = plan_shape_edit
 QUERIES.update(PLANNERS)
 DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
 FIELDS.update(CURVE_FIELDS)
@@ -73,6 +80,9 @@ _EXAMPLES = {
     "weights": {"issue": "ANY", "limit": 5, "fields": ["index", "weight_sum", "issues", "preview"]},
     "plan_weight_edit": {"uid": 1, "modifier": "Armature", "armature_uid": 2,
                          "indices": [4], "operation": "NORMALIZE"},
+    "shape_keys": {"limit": 5, "fields": ["name", "relative_key", "value", "vertex_group"]},
+    "shape_drivers": {"limit": 5},
+    "plan_shape_edit": {"uid": 1, "key": "Detail", "indices": [1, 4], "delta": [0, 0, 0.1]},
     "plan_move": {"uid": 1, "modifier": "Cut", "to_index": 0},
     "plan_boolean": {"uid": 1, "operand_uid": 2, "operation": "DIFFERENCE"},
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
@@ -128,7 +138,7 @@ def help(tool):
                      else "Blender 主线程，对象模式传统曲线，求值须在当前视图层" if tool in CURVE_FIELDS
                      else "Blender 主线程，当前场景内对象或雕刻模式的基础网格" if tool == "sculpt"
                      else "Blender 主线程，原始网格，对象、姿势或权重绘制上下文"
-                     if tool == "bindings" or tool in WEIGHT_FIELDS
+                     if tool in ("bindings", "shape_keys", "shape_drivers") or tool in WEIGHT_FIELDS
                      else "Blender 主线程，当前场景骨架，EDIT 要求目标正处于骨架编辑模式" if tool == "armature"
                      else "Blender 主线程，对象或姿势模式的骨架，求值须在当前视图层"
                      if tool in ("bone_collections", "pose_bones", "constraints")
@@ -145,7 +155,7 @@ def help(tool):
         **({"operations": ["SET", "NORMALIZE"]} if tool == "plan_weight_edit" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
-            "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit") else {}),
+            "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit") else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }

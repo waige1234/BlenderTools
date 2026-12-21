@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第三阶段第三批精确权重编辑与归一化已通过 Blender 5.1.2 实测。** `plan_weight_edit` 核对绑定、点号、组锁和遮罩依赖，`model` 仅在独立网格与形态键副本上修改已有记录，`restore_model` 核准数据与求值后恢复。
+**第三阶段第四批形态键检查、驱动分析与局部编辑已通过 Blender 5.1.2 实测。** `shape_keys` 检查基形、相对链、滑块、遮罩与局部偏移。`shape_drivers` 核对直接驱动、外部读取者、动作槽和 NLA 条带。`plan_shape_edit` 预检指定点的局部调整，执行时隔离共享网格和形态键副本。
+
+`plan_weight_edit` 核对绑定、点号、组锁和遮罩依赖，`model` 仅在独立网格与形态键副本上修改已有记录，`restore_model` 核准数据与求值后恢复。
 
 `bindings` 定位网格与骨架修改器，`weight_groups` 区分变形骨、辅助骨和无对应骨骼的组，`weights` 分页诊断未绑定、权重和异常及超限影响。归一化预览保留锁定组，三个入口均只读。
 
@@ -25,6 +27,9 @@ python -B -X utf8 -m BlenderTools help bindings
 python -B -X utf8 -m BlenderTools help weight_groups
 python -B -X utf8 -m BlenderTools help weights
 python -B -X utf8 -m BlenderTools help plan_weight_edit
+python -B -X utf8 -m BlenderTools help shape_keys
+python -B -X utf8 -m BlenderTools help shape_drivers
+python -B -X utf8 -m BlenderTools help plan_shape_edit
 python -B -X utf8 -m BlenderTools help topology
 python -B -X utf8 -m BlenderTools help uv
 python -B -X utf8 -m BlenderTools help uv_islands
@@ -46,7 +51,7 @@ import BlenderTools as bt
 result = bt.objects(type="MESH", visible=True, limit=10, fields=["name", "uid", "data_uid"])
 ```
 
-[加载与调用示例](BlenderTools/README.md) · [精确权重与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md) · [绑定、权重与混合形变](docs/PHASE_THREE_SKIN.md) · [骨架、姿势与约束](docs/PHASE_THREE_RIG.md) · [第二阶段覆盖复核](docs/PHASE_TWO_REVIEW.md) · [雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md) · [曲线控制与求值](docs/PHASE_TWO_CURVE.md) · [多层 UV 变换](docs/PHASE_TWO_UV.md) · [独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md) · [修改器顺序与建模恢复](docs/PHASE_TWO_MODELING.md) · [三种网格来源对照](docs/PHASE_TWO.md) · [基础查询](docs/PHASE_ONE.md)
+[加载与调用示例](BlenderTools/README.md) · [形态键、驱动与局部编辑](docs/PHASE_THREE_SHAPE.md) · [精确权重与恢复](docs/PHASE_THREE_WEIGHT_EDIT.md) · [绑定、权重与混合形变](docs/PHASE_THREE_SKIN.md) · [骨架、姿势与约束](docs/PHASE_THREE_RIG.md) · [第二阶段覆盖复核](docs/PHASE_TWO_REVIEW.md) · [雕刻辅助与共享保护](docs/PHASE_TWO_SCULPT.md) · [曲线控制与求值](docs/PHASE_TWO_CURVE.md) · [多层 UV 变换](docs/PHASE_TWO_UV.md) · [独立网格与重复点修复](docs/PHASE_TWO_REPAIR.md) · [修改器顺序与建模恢复](docs/PHASE_TWO_MODELING.md) · [三种网格来源对照](docs/PHASE_TWO.md) · [基础查询](docs/PHASE_ONE.md)
 
 ## 从这里开始
 
