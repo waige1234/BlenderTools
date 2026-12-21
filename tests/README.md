@@ -17,6 +17,7 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --outpu
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase 2 --output ".local/reports/run-002"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase modeling --output ".local/reports/run-003"
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase repair --output ".local/reports/run-004"
+python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase uv --output ".local/reports/run-005"
 ```
 
 [运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。默认运行[第一阶段](blender_phase_one.py)，创建两个合成文件并检查基础查询和变换恢复。`--phase 2` 运行[网格对照](blender_phase_two.py)，创建一份合成基线，切换编辑模式、增加并移除一个未同步顶点，复查求值与恢复。两组均只在独立进程操作。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次合成文件，保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。超时上限为 120 秒，只终止本次启动的子进程。
@@ -24,6 +25,8 @@ python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase
 `--phase modeling` 运行[第二批合成样例](blender_modeling.py)。使用共享方盒、相交的切割器和带 UV、形态键、权重的独立方盒，分别核对两种栈序、布尔三种运算和倒角。注入超时、配置异常、修改器参数及驱动冲突，核对回读和恢复。仅创建一份 `baseline.blend`，使用相同的独立目录和清理规则。[完整结果](../docs/PHASE_TWO_MODELING.md)。
 
 `--phase repair` 运行[第三批网格修复验收](blender_repair.py)。两个对象共用带重复点的三角形网格，在独立副本验证属性对应、形态键求值、再次执行和恢复。另测无 UV 单用户网格、冲突阻止及异常补偿。本组也只在新目录生成一份 `baseline.blend`。[验收口径](../docs/PHASE_TWO_REPAIR.md)。
+
+`--phase uv` 运行[第四批多层 UV 验收](blender_uv.py)。一份合成基线覆盖两层不同的岛、负块、跨块、固定角、共享使用者及阵列求值。独立计算预期面角坐标，检查预演、两次保留、逆序恢复、写后异常和超时。有专用对象核对未同步编辑。另见[离线岛与变换](test_uv_islands.py)、[单位块覆盖](test_uv_tiles.py)和[验收结果](../docs/PHASE_TWO_UV.md)。
 
 ## 覆盖计划
 

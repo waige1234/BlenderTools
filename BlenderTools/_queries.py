@@ -10,6 +10,7 @@ from ._core import QueryError, check_time, checked as _checked
 from ._geometry import SOURCES, mesh_view
 from ._topology import TOPOLOGY_FIELDS, inspect_topology
 from ._uv import UV_FIELDS, inspect_uv, marked_seams
+from ._uv_islands import analyze as analyze_islands
 
 
 # Blender 5.1 RNA 的 Object.type。版本升级时与 object_type_items 复核。
@@ -42,6 +43,11 @@ FIELDS = {
     "mesh": _MESH_DEFAULT + _CONTEXT + ("units", "scale", "bounds", "world_bounds", "triangles"),
     "topology": _DIAGNOSTIC + ("units", "scale") + TOPOLOGY_FIELDS,
     "uv": _DIAGNOSTIC + ("layer", "uv_layers", "loops", "layer_names", "layers_truncated") + UV_FIELDS,
+    "uv_islands": _DIAGNOSTIC + (
+        "layer", "uv_layers", "total", "offset", "limit", "next_offset", "truncated", "items",
+        "pinned_loops", "invalid_faces", "tiles", "tiles_complete", "tiles_truncated", "tile_count",
+        "unknown_tile_faces", "cross_tile_islands", "cross_tile_faces", "tile_offset",
+        "next_tile_offset"),
 }
 _EXAMPLE_LIMIT = 10
 
@@ -70,6 +76,12 @@ def _options(tool, limit, fields, offset=0):
         names.extend(k for k in ("collection_total", "collections_truncated") if k not in names)
     if tool == "uv" and "layer_names" in names:
         names.extend(k for k in ("uv_layers", "layers_truncated") if k not in names)
+    if tool == "uv_islands":
+        if "tiles" in names:
+            names.extend(k for k in ("tile_count", "tiles_complete", "tiles_truncated",
+                                     "tile_offset", "next_tile_offset") if k not in names)
+        if "items" in names:
+            names.extend(k for k in ("total", "offset", "next_offset", "truncated") if k not in names)
     return tuple(names)
 
 
@@ -304,11 +316,15 @@ def mesh(*, name=None, uid=None, source="ORIGINAL", offset=0, limit=20, fields=N
     return read
 
 
-def _diagnostic(tool, name, uid, source, epsilon, limit, fields, uv_name=None):
-    keys = _mesh_options(tool, name, uid, source, limit, fields)
+def _epsilon(epsilon):
     if type(epsilon) not in (int, float) or not 0 <= epsilon <= sqrt(float_info.max):
         _invalid("epsilon", "容差须为非负数且平方必须有限")
-    epsilon = float(epsilon)
+    return float(epsilon)
+
+
+def _diagnostic(tool, name, uid, source, epsilon, limit, fields, uv_name=None):
+    keys = _mesh_options(tool, name, uid, source, limit, fields)
+    epsilon = _epsilon(epsilon)
     _text("layer", uv_name)
     is_topology = tool == "topology"
     requested = set(keys).intersection(TOPOLOGY_FIELDS if is_topology else UV_FIELDS)
@@ -364,4 +380,40 @@ def uv(*, name=None, uid=None, source="ORIGINAL", layer=None, epsilon=1e-6, limi
     return _diagnostic("uv", name, uid, source, epsilon, limit, fields, layer)
 
 
-QUERIES = {"scene": scene, "objects": objects, "mesh": mesh, "topology": topology, "uv": uv}
+def uv_islands(*, name=None, uid=None, source="ORIGINAL", layer=None, epsilon=1e-6,
+               offset=0, tile_offset=0, limit=10, fields=None):
+    """分页检查活动或指定层的岛、固定面角与正面积覆盖的整数块。不会创建缺失属性。
+
+    id 为当前来源、图层与容差下该岛的最小面序号。area 为各面有向面积绝对值之和。
+    tiles 按 V、U 排序，UDIM 范围外编号为空。无法核实覆盖时 tiles_complete=False。
+    全层 tiles 分块统计面数和岛数，用 tile_offset 单独翻页。limit 同时限制页长及每项证据。
+    无活动层返回空页，指定缺层报错。
+    """
+    keys = _mesh_options("uv_islands", name, uid, source, limit, fields, offset)
+    if type(tile_offset) is not int or tile_offset < 0:
+        _invalid("tile_offset", "tile_offset 须为非负整数")
+    _text("layer", layer)
+    epsilon = _epsilon(epsilon)
+
+    def read():
+        bpy, s, view_layer = _host()
+        obj = _target(s, view_layer, name, uid)
+        values = {**_context(s, obj, source), "epsilon": epsilon}
+        with mesh_view(bpy, view_layer, obj, source) as view:
+            selected = view.uv_layer(layer)
+            values.update(layer=selected.name if selected is not None else None, uv_layers=len(view.layers))
+            geo = (view.snapshot(topology=False, layer=selected, pins=True)
+                   if selected is not None else None)
+        if geo is None:
+            values.update(dict.fromkeys(set(keys) - values.keys()))
+            values.update(total=0, items=[], offset=offset, limit=limit, next_offset=None,
+                          truncated=False, tile_offset=tile_offset, tiles=[], tiles_truncated=False)
+        else:
+            values.update(analyze_islands(geo, epsilon, limit).page(offset, limit, tile_offset))
+        return {k: values[k] for k in keys}
+
+    return read
+
+
+QUERIES = {"scene": scene, "objects": objects, "mesh": mesh, "topology": topology,
+           "uv": uv, "uv_islands": uv_islands}

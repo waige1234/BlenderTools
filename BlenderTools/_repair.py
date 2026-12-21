@@ -1,15 +1,15 @@
-"""单用户副本与焊接预检。候选和完整属性快照只在当前调用中保留。"""
+"""单用户副本、焊接与 UV 预检。候选和完整属性快照只在当前调用中保留。"""
 
 from dataclasses import dataclass
 from itertools import islice
-from math import sqrt
 import os
-from sys import float_info
 
 from ._core import QueryError, checked
+from ._geometry import MeshView
 from ._mesh_data import snapshot
 from ._plans import _bindings, _identity, _validate_uid, active, digest, measure, resolve, stack
-from ._queries import _invalid, _uid
+from ._queries import _epsilon, _invalid, _uid
+from ._uv_edit import parameters, transform
 from ._weld import analyze
 
 
@@ -82,13 +82,22 @@ class MeshPlan:
         data = snapshot(mesh)
         owner_ids = owners(bpy, mesh)
         welding = spec["action"] == "WELD"
+        editing_uv = spec["action"] == "UV_TRANSFORM"
         blockers = _blockers(bpy, obj, data, welding)
         mapping, issues = {}, {}
         if welding:
             mapping, issues = analyze(data.points, data.edges, data.faces, spec["epsilon"])
             issues.update(data.conflicts(mapping))
-        candidates = len(mapping) + len(issues.get("ambiguous_vertices", ()))
-        no_change = not candidates if welding else len(owner_ids) <= 1
+            candidates = len(mapping) + len(issues.get("ambiguous_vertices", ()))
+            no_change = not candidates
+        elif editing_uv:
+            view = MeshView(obj, mesh, "ORIGINAL")
+            selected = view.uv_layer(spec["layer"])
+            geo = view.snapshot(topology=False, layer=selected, pins=True)
+            details, issues, mapping = transform(geo, spec)
+            no_change = not mapping and not issues
+        else:
+            no_change = len(owner_ids) <= 1
         status = "NO_CHANGE" if no_change else "BLOCKED" if issues or blockers else "READY"
         limit = spec.get("limit", 10)
         record = {"kind": "mesh", "spec": spec, "before": before, "context": context_id(bpy, scene, layer, obj),
@@ -115,6 +124,8 @@ class MeshPlan:
                           for a, b in checked(data.edges)}
                 plan["expected"] = {"vertices": len(data.points) - len(mapping), "edges": len(unique),
                                     "polygons": len(data.faces), "loops": plan["original"]["loops"]}
+        elif editing_uv:
+            plan.update(details, scope="ISLANDS", epsilon=spec["epsilon"])
         return plan, record, data, mapping
 
 
@@ -134,11 +145,25 @@ def plan_weld(*, uid, epsilon=1e-6, limit=10):
     必须相容。任何冲突都阻止整次焊接。ready=True 时 model 仅编辑独立副本。
     """
     _validate_uid("uid", uid)
-    if type(epsilon) not in (int, float) or not 0 <= epsilon <= sqrt(float_info.max):
-        _invalid("epsilon", "容差须为非负数且平方必须有限")
+    epsilon = _epsilon(epsilon)
     if type(limit) is not int or not 1 <= limit <= 100:
         _invalid("limit", "limit 须为 1 到 100 的整数")
-    return MeshPlan(dict(action="WELD", uid=uid, epsilon=float(epsilon), limit=limit))
+    return MeshPlan(dict(action="WELD", uid=uid, epsilon=epsilon, limit=limit))
 
 
-MESH_PLANNERS = {"plan_single_user": plan_single_user, "plan_weld": plan_weld}
+def plan_uv_transform(*, uid, layer, islands, translate=(0, 0), scale=(1, 1), rotation=0,
+                      pivot=(0, 0), epsilon=1e-6, limit=10):
+    """只读预检指定原始层的整岛变换。islands 用同层、同 epsilon 的 uv_islands 返回的 id。
+
+    围绕 pivot 先按 U/V 正缩放，再逆时针旋转 rotation 度，最后平移 translate。
+    面角移动以单精度结果为准。固定点移动、断边变化、退化、选中多面共边或选中面
+    块覆盖不明会阻止整批。不检测岛间重叠。
+    仅 ready=True 可传完整 data 给 model，写入独立副本。limit 只限制证据。
+    """
+    _validate_uid("uid", uid)
+    args = parameters(layer, islands, translate, scale, rotation, pivot, epsilon, limit)
+    return MeshPlan(dict(action="UV_TRANSFORM", uid=uid, **args))
+
+
+MESH_PLANNERS = {"plan_single_user": plan_single_user, "plan_weld": plan_weld,
+                 "plan_uv_transform": plan_uv_transform}

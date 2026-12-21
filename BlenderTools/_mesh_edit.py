@@ -1,6 +1,7 @@
 """在独立 Mesh 上编辑，逐域核准后切换对象引用。恢复时只移除本次已脱离的副本。"""
 
 from copy import deepcopy
+from dataclasses import replace
 from secrets import token_hex
 
 from ._core import QueryError, check_time, checked, recovery_scope
@@ -125,7 +126,30 @@ def restore(record):
                          copy_removed=record.get("copy_removed", False)) from exc
 
 
+def _transform_uv(mesh, data, updates, layer):
+    """副本只写变动面角。核准面角域顺序及整份原始快照中其余数据。"""
+    column = data.layers.get(layer)
+    if not column or column[:2] != ("CORNER", "FLOAT2"):
+        raise QueryError("ATTRIBUTE_MISMATCH", "指定 UV 层的类型或域不符")
+    before = snapshot(mesh)
+    if before.signature() != data.signature():
+        raise QueryError("ATTRIBUTE_MISMATCH", "写入前副本与原始网格不一致")
+    coords = list(column[2])
+    target = mesh.uv_layers[layer].uv
+    for i, point in checked(updates.items()):
+        target[i].vector = point
+        coords[i] = point
+    mesh.update()
+    layers = {**data.layers, layer: ("CORNER", "FLOAT2", tuple(coords))}
+    actual = snapshot(mesh)
+    if actual.signature() != replace(data, layers=layers).signature():
+        raise QueryError("ATTRIBUTE_MISMATCH", "UV 写回值或其他受保护属性与预期不符")
+    return actual
+
+
 def _prepare_copy(copy, data, mapping, spec):
+    if spec["action"] == "UV_TRANSFORM":
+        return _transform_uv(copy, data, mapping, spec["layer"])
     if mapping:
         order = _weld(copy, mapping, data.meta)
         actual = snapshot(copy)
@@ -168,13 +192,18 @@ def execute(request, supplied, keep, pending):
         after = measure(bpy, layer, obj)
         _check(record, True)
         record["after"] = after
-        if not mapping and after != record["before"]:
-            raise QueryError("CHANGE_MISMATCH", "仅复制网格时求值发生变化")
+        if spec["action"] != "WELD" and after != record["before"]:
+            raise QueryError("CHANGE_MISMATCH", "复制或变换 UV 后求值几何发生变化")
         result = {"action": spec["action"], "uid": spec["uid"], "restored": False,
                   "recovery": None, "before": record["before"], "after": after,
-                  "geometry_changed": after != record["before"], "removed_vertices": len(mapping),
+                  "geometry_changed": after != record["before"],
+                  "removed_vertices": len(mapping) if spec["action"] == "WELD" else 0,
                   "original": plan["original"], "edited": actual.counts(), "attributes_verified": True,
                   "original_data_uid": plan["data_uid"], "copy_data_uid": record["copy"][0][0]}
+        if spec["action"] == "UV_TRANSFORM":
+            # 上面已逐角核准单精度实值。所有其他域、非目标层和原始网格须保持一致。
+            result.update(layer=spec["layer"], changed_loops=len(mapping),
+                          uv_before=plan["uv_before"], uv_after=plan["uv_after"])
         digest(result)
         check_time()
         if keep:

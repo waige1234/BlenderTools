@@ -9,8 +9,10 @@ from ._queries import _uid
 
 
 # 结构由顶点、边、面的连接关系描述，材质、缝和面平滑另按宿主语义读取。
-_STRUCTURE = {"position", ".edge_verts", ".corner_vert", ".corner_edge",
-              "material_index", "uv_seam", "sharp_face"}
+_STRUCTURE = {"position": ("POINT", "FLOAT_VECTOR"), ".edge_verts": ("EDGE", "INT32_2D"),
+              ".corner_vert": ("CORNER", "INT"), ".corner_edge": ("CORNER", "INT"),
+              "material_index": ("FACE", "INT"), "uv_seam": ("EDGE", "BOOLEAN"),
+              "sharp_face": ("FACE", "BOOLEAN")}
 _UV_SELECTION = {".uv_select_vert": "CORNER", ".uv_select_edge": "CORNER", ".uv_select_face": "FACE"}
 _VALUES = {"FLOAT", "INT", "BOOLEAN", "INT8", "INT16_2D", "INT32_2D", "STRING"}
 _VECTORS = {"FLOAT_VECTOR", "FLOAT2"}
@@ -169,7 +171,7 @@ class MeshData:
 def snapshot(mesh):
     layers, unsupported = {}, []
     for attr in checked(mesh.attributes):
-        if attr.name in _STRUCTURE:
+        if _STRUCTURE.get(attr.name) == (attr.domain, attr.data_type):
             continue
         values = _read_layer(attr)
         if values is None or attr.domain not in ("POINT", "EDGE", "FACE", "CORNER"):

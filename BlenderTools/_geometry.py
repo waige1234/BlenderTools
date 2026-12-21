@@ -21,6 +21,7 @@ class Geometry:
     slots: int
     seams: list
     uv: list | None
+    pins: list | None = None
 
 
 @dataclass
@@ -90,7 +91,7 @@ class MeshView:
         for edge in checked(self.data.edges):
             yield edge.seam if self.edit else edge.use_seam
 
-    def snapshot(self, *, topology, layer=None):
+    def snapshot(self, *, topology, layer=None, pins=False):
         """序号按当前遍历顺序生成，避免依赖或修改编辑态元素的 index。"""
         mesh = self.data
         if self.edit:
@@ -108,6 +109,12 @@ class MeshView:
         geo = Geometry(points, edges, [], [], [], [], self.slots, [] if topology else list(self.seams()),
                        [] if layer is not None else None)
         uv_data = layer.uv if layer is not None and not self.edit else None
+        if pins and layer is not None:
+            if self.edit:
+                geo.pins = []
+            else:
+                # 5.1 的 pin 在未创建固定属性时返回空集合。读取不能调用 pin_ensure。
+                geo.pins = [p.value for p in checked(layer.pin)] or [False] * len(uv_data)
         for face in checked(faces):
             ids, indices = [], []
             if self.edit:
@@ -116,6 +123,8 @@ class MeshView:
                     indices.append(edge_id[loop.edge])
                     if layer is not None:
                         geo.uv.append(tuple(loop[layer].uv))
+                        if pins:
+                            geo.pins.append(loop[layer].pin_uv)
             else:
                 for i in checked(range(face.loop_start, face.loop_start + face.loop_total)):
                     loop = mesh.loops[i]

@@ -25,7 +25,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual({r["name"] for r in rows},
                          {"scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
                           "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
-                          "model", "restore_model"})
+                          "uv_islands", "plan_uv_transform", "model", "restore_model"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)
@@ -54,6 +54,44 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(invoke("catalog", "scene"), (0, bt.catalog("scene")))
         self.assertEqual(invoke("help", "mesh"), (0, bt.help("mesh")))
         self.assertEqual(invoke("help", "_read")[0], 2)
+
+    def test_uv_island_arguments(self):
+        for kw in ({"tile_offset": False}, {"tile_offset": -1}, {"offset": 0.5},
+                   {"limit": 101}, {"source": "EDIT_MESH"}, {"layer": ""},
+                   {"epsilon": float("inf")}, {"fields": ["id"]}):
+            with self.subTest(kw=kw):
+                self.assertEqual(bt.uv_islands(**kw)["error"]["code"], "INVALID_ARGUMENT")
+        self.assertEqual(bt.help("uv_islands")["sources"], bt.help("uv")["sources"])
+        self.assertEqual(bt.uv_islands(tile_offset=1, fields=["tiles"])["error"]["code"], "NO_HOST")
+
+    def test_uv_transform_requires_scoped_valid_input(self):
+        args = dict(uid=1, layer="UV", islands=[0])
+        for kw in ({"uid": False}, {"layer": None}, {"layer": " "}, {"islands": None},
+                   {"islands": []}, {"islands": [1, 1]}, {"islands": [True]}, {"islands": [-1]},
+                   {"islands": list(range(101))}, {"islands": [1.0]}, {"scale": [0, 1]},
+                   {"scale": [1, -1]}, {"scale": 1}, {"translate": [False, 1]},
+                   {"rotation": float("nan")}, {"rotation": 10**400}, {"pivot": [0, 1, 2]},
+                   {"pivot": [1, float("inf")]}, {"epsilon": -1}, {"limit": 0},
+                   {"source": "EDIT"}, {"ignore_pins": True}):
+            with self.subTest(kw=kw):
+                self.assertEqual(bt.plan_uv_transform(**{**args, **kw})["error"]["code"],
+                                 "INVALID_ARGUMENT")
+        with patch.object(bt, "_read") as read:
+            steps = [{"tool": "uv_islands"}, {"tool": "plan_uv_transform", "args": {"uid": 1}}]
+            self.assertEqual(bt.batch(steps)["phase"], "preflight")
+            read.assert_not_called()
+
+    def test_uv_plan_frozen_and_json_roundtrip(self):
+        args = dict(uid=1, layer="UV", islands=[2, 0], translate=[-0.5, 0])
+        op = bt._prepare("plan_uv_transform", args)
+        args["translate"].clear()
+        args["islands"].clear()
+        self.assertEqual(op.spec["islands"], [0, 2])
+        self.assertEqual(op.spec["translate"], [-0.5, 0])
+        plan = json.loads(json.dumps({"args": op.spec}))
+        self.assertEqual(bt.model(plan=plan)["error"]["code"], "NO_HOST")
+        self.assertEqual(bt.batch([{"tool": "model", "args": {"plan": plan}}])["error"]["code"],
+                         "WRITE_IN_BATCH")
 
     def test_help_on_legacy_stdout(self):
         p = subprocess.run([sys.executable, "-B", "-m", "BlenderTools", "help", "mesh"],

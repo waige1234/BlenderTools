@@ -15,6 +15,7 @@ _STAGES = {
     2: ("two", {"baseline.blend"}),
     "modeling": ("modeling", {"baseline.blend"}),
     "repair": ("repair", {"baseline.blend"}),
+    "uv": ("uv", {"baseline.blend"}),
 }
 
 

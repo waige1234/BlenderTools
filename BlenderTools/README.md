@@ -105,6 +105,39 @@ result = bt.uv(limit=5, fields=["source", "layer", "layer_names", "islands",
 
 **读证据**　拓扑和 UV 默认检查整个目标（`scope="ALL"`），包括隐藏和未选中元素。各问题的 `count` 是总量，`indices` 是当前来源内的零基例子，`truncated` 表示还有更多。每项 `limit` 默认 10，范围 1 至 100。禁止直接把编辑或求值序号用于原始数据。查元数据、缺层或单查标记缝时跳过完整几何快照。请求几何诊断时仍可能扫描整个网格，`fields` 和 `limit` 主要控制回传。详见[判定规则与实测](../docs/PHASE_TWO.md)。
 
+## UV 岛、固定面角和跨块分布
+
+`uv` 给出整层诊断。`uv_islands` 展开各岛并统计整数块，支持相同的三种来源。缺少活动层时返回 `layer=None` 和空页。指定层名不会切换活动层。
+
+```python
+import BlenderTools as bt
+
+def inspect_layer(uid, name):
+    return bt.uv_islands(uid=uid, layer=name, source="ORIGINAL", limit=5,
+                         fields=["layer", "items", "pinned_loops", "tiles",
+                                 "cross_tile_faces", "cross_tile_islands"])
+```
+
+- 岛用 `offset` 翻页，整层分块用 `tile_offset` 翻页，分别读取 `next_offset` 和 `next_tile_offset`。两者共用 `limit`，默认 10，范围 1 至 100。仅查 `items` 或 `tiles` 也会附带各自的分页信息。每个岛的 `id` 是该岛最小面号，可能不连续。只在相同对象、网格、来源、层、容差和几何状态下复用。
+- 每个岛的 `faces`、`loops`、`bounds` 和 `area` 分别为面数、面角数、UV 范围和各面有向面积绝对值之和。相互重叠的面会重复计面积。`face_indices` 与 `pinned_loops` 分别给出面和固定面角的数量、序号样本与截断状态。岛内的面角序号按整网格编号。
+- `tiles` 按 V、U 排序。块 `(u,v)` 只统计内部有正面积交集的面，单纯碰到整数边界不计。整层各块还列出覆盖它的面数和岛数。`cross_tile_faces` 与 `cross_tile_islands` 分开统计，多个单块面也能连成一个跨块岛。负块等超出本库编号范围的块保留坐标，`udim=None`。
+- `tiles_truncated` 表示后面还有样本。`tiles_complete=False` 表示存在无法核实的覆盖，已知块仅供排查，相关总数为 `None`。查看 `invalid_faces` 与 `unknown_tile_faces`。自交、非有限和计算预算限制详见[验收说明](../docs/PHASE_TWO_UV.md)。
+
+## 整岛变换预检
+
+只接受对象模式下的原始网格。查明目标后，显式传入对象 UID、完整层名和 1 至 100 个不同的岛 id。示例只做预检。
+
+```python
+def plan_shift(uid, layer, island_ids):
+    return bt.plan_uv_transform(uid=uid, layer=layer, islands=island_ids,
+                                pivot=[0.5, 0.5], scale=[0.75, 0.75],
+                                rotation=90, translate=[1, 0], epsilon=1e-6)
+```
+
+1. 在 UV 空间围绕共同的 `pivot` 先按 U/V 正缩放，再逆时针旋转指定度数，最后平移。默认枢轴为原点，默认变换为恒等。`limit` 只限制证据。`uv_before` 和 `uv_after` 汇总选中面，`changed_loops` 按单精度舍入后的实际坐标差异计数。溢出时无法给出完整预测。
+2. `ok=True` 表示已完成检查。仅当 `ready=True` 才能把完整 `data` 交给 `model`。`NO_CHANGE` 无需执行。`BLOCKED` 时检查 `blockers` 和 `conflicts`。任何固定面角移动都会阻止整批，固定点恰在枢轴且坐标不动时允许变换。新增或消失的断边、选中多面共边、边坍缩、面退化、翻转及选中面的块覆盖不明也会阻止执行。
+3. `model` 在独立副本中只写指定层的变动面角。挂接前逐角核实目标值并比对其他属性，挂接后复查求值几何和共享原件。成功时 `geometry_changed=False`，UV 效果查看 `changed_loops`、`uv_before` 与 `uv_after`。相对变换可累积，保留后需要新计划。当前不检测岛间重叠，不自动排布或创建图像块。
+
 ## 修改器栈和只读预检
 
 ```python
@@ -190,13 +223,13 @@ result = bt.batch([
 | `NO_ACTIVE`、`NOT_FOUND`、`AMBIGUOUS`、`IDENTITY_MISMATCH` | 重新查询范围、名称和 UID，不自行改选 |
 | `NOT_MESH`、`WRONG_MODE`、`EVALUATED` | 核对对象类型、模式和数据来源 |
 | `NOT_IN_VIEW_LAYER`、`EVALUATION_UNAVAILABLE` | 核对视图层和求值对象身份，不自动改读原网格 |
-| `UV_LAYER_NOT_FOUND`、`INVALID_GEOMETRY` | 核对指定层、面角与边的引用关系，不创建或修复数据 |
+| `UV_LAYER_NOT_FOUND`、`UV_ISLAND_NOT_FOUND`、`INVALID_GEOMETRY` | 核对原始层、容差、岛 id、面角与边的引用关系，不创建或修复数据 |
 | `WRITE_IN_BATCH`、`BUSY` | 写入只能单项执行，禁止在写入中递归修改 |
 | `MODIFIER_NOT_FOUND`、`INDEX_OUT_OF_RANGE`、`NO_CHANGE`、`PINNED` | 重查栈、索引和固定项 |
 | `READ_ONLY`、`NAME_CONFLICT`、`ANIMATED_PATH`、`DEPENDENCY_CYCLE` | 检查对象来源、重名、已有动画及布尔依赖 |
 | `EMPTY_MESH`、`SINGULAR_TRANSFORM` | 检查求值网格和布尔变换 |
 | `STALE_PLAN`、`UNKNOWN_RECOVERY` | 核实会话和现场，旧计划或旧凭据不可继续使用 |
-| `REPAIR_BLOCKED`、`ATTRIBUTE_MISMATCH` | 查看预检冲突和保护范围，核对原始网格与副本，禁止强行焊接 |
+| `REPAIR_BLOCKED`、`ATTRIBUTE_MISMATCH` | 查看预检冲突和保护范围，核对原始网格与副本，停止焊接或 UV 编辑 |
 | `CHANGE_FAILED`、`CHANGE_MISMATCH`、`RESTORE_CONFLICT`、`RESTORE_FAILED` | 查看 `error.details.restored` 与现场，保留冲突，不盲目重试或清理 |
 | `TIMEOUT`、`INVALID_RESULT`、`HOST_ERROR` | 核对现场和已完成项，不采信失败结果 |
 

@@ -42,7 +42,7 @@ def _extend(bounds, u, v):
     return bounds
 
 
-def _connect(sides, valid, uv, epsilon, splits, limit):
+def _connect(sides, valid, uv, epsilon, splits, limit, groups, split_ids):
     """有限面通过恰好两个面共用、两端 UV 连续的边连通。"""
     parent = list(range(len(valid)))
     sizes = [1] * len(valid)
@@ -67,6 +67,8 @@ def _connect(sides, valid, uv, epsilon, splits, limit):
             continue
         if apart(a, c) or apart(b, d):
             _record(splits, edge, limit)
+            if split_ids is not None:
+                split_ids.append(edge)
             continue
         x, y = root(f), root(g)
         if x != y:
@@ -75,6 +77,14 @@ def _connect(sides, valid, uv, epsilon, splits, limit):
             parent[y] = x
             sizes[x] += sizes[y]
             islands -= 1
+    if groups is not None:
+        components = {}
+        for face, finite in enumerate(valid):
+            check_time()
+            if finite:
+                components.setdefault(root(face), []).append(face)
+        # 各岛按首面顺序插入。并查集的根不保证是最小面号。
+        groups.update((faces[0], faces) for faces in components.values())
     return islands
 
 
@@ -87,7 +97,7 @@ def marked_seams(seams, limit):
     return evidence
 
 
-def inspect_uv(geo, epsilon, limit):
+def inspect_uv(geo, epsilon, limit, *, groups=None, split_ids=None):
     """各轴使用 UV 单位的绝对容差，面积阈值为 epsilon²。证据按当前来源从零编号。
 
     超出闭区间 [0, 1] 的有限面角单列。含非有限坐标的面不参与面积、边断开与岛数判定。
@@ -161,5 +171,6 @@ def inspect_uv(geo, epsilon, limit):
         span = spans[vertex]
         if span[2] - span[0] > epsilon or span[3] - span[1] > epsilon:
             _record(result["split_vertices"], vertex, limit)
-    result["islands"] = _connect(sides, valid, uv, epsilon, result["split_edges"], limit)
+    result["islands"] = _connect(sides, valid, uv, epsilon, result["split_edges"], limit,
+                                 groups, split_ids)
     return result

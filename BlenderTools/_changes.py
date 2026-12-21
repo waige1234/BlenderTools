@@ -1,4 +1,4 @@
-"""只改动已预检的对象级修改器。保留的恢复记录只含短值，不跨请求缓存 RNA。"""
+"""执行已预检的修改器及网格操作。保留的恢复记录不跨请求缓存 RNA。"""
 
 from array import array
 from contextlib import contextmanager
@@ -241,7 +241,8 @@ def model(*, plan, keep=False):
     """执行 plan_* 返回的完整 data。默认临时写入并恢复，可能标脏文件，不能用于只读现场。
 
     keep=True 保留可编辑修改器、新顺序或网格副本，返回仅在当前模块会话可用的 recovery。
-    before 和 after 为实际求值，geometry_changed 指读数变化，仍需按任务核对效果。
+    before 和 after 为实际求值，geometry_changed 指几何读数变化。UV 操作另看
+    changed_loops、uv_before、uv_after 和 attributes_verified。
     """
     if type(keep) is not bool:
         _invalid("keep", "keep 须为布尔值")
