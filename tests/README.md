@@ -1,6 +1,6 @@
 # 验收与回归计划
 
-[清单比较](test_audit_catalog.py)、[公共入口](test_api.py)、[查询语义](test_queries.py)和[验收目录保护](test_runner.py)均可离线验证。普通 Python 在仓库根目录执行，无需安装 Blender 或连接服务。
+[清单比较](test_audit_catalog.py)、[公共入口](test_api.py)、[查询语义](test_queries.py)、[来源与临时资源](test_geometry.py)、[拓扑](test_topology.py)、[UV](test_uv.py)和[验收目录保护](test_runner.py)均可离线验证。普通 Python 在仓库根目录执行，无需安装 Blender 或连接服务。
 
 ```sh
 python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
@@ -12,13 +12,14 @@ python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
 
 ```sh
 python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --output ".local/reports/run-001"
+python -B -X utf8 tools/run_blender_test.py --blender "/path/to/blender" --phase 2 --output ".local/reports/run-002"
 ```
 
-[运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。[测试脚本](blender_phase_one.py)只在此独立进程中创建样例和备份。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次两个合成文件。保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。超时上限为 120 秒，只终止本次启动的子进程。
+[运行器](../tools/run_blender_test.py)使用工厂设置、离线模式和独立用户目录，禁用自动脚本。默认运行[第一阶段](blender_phase_one.py)，创建两个合成文件并检查基础查询和变换恢复。`--phase 2` 运行[网格对照](blender_phase_two.py)，创建一份合成基线，切换编辑模式、增加并移除一个未同步顶点，复查求值与恢复。两组均只在独立进程操作。进程成功退出后对照 PID、输出回执、文件清单与 SHA-256，再移除本次合成文件，保留 `receipt.json` 和 `sample/result.json`。失败时先核对保留现场，勿直接重放。超时上限为 120 秒，只终止本次启动的子进程。
 
 ## 覆盖计划
 
-[第零阶段](../docs/PHASE_ZERO.md)和[第一阶段](../docs/PHASE_ONE.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
+[第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
 
 | 层级 | 建议样例 | 核对项 |
 |---|---|---|

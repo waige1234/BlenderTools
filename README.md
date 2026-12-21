@@ -2,13 +2,15 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第一阶段已通过 Blender 5.1.2 验收。** 提供场景摘要、分页对象查询、原始网格与共享者统计。可用普通 Python 离线查帮助。宿主查询在 Blender 主线程中执行，无需安装扩展或启动新服务。
+**第二阶段首批检查已通过 Blender 5.1.2 实机验收。** 可查询场景、分页筛选对象、核对共享者，并检查原始网格、编辑中 BMesh 和修改器求值网格的数量、边界、拓扑与 UV。公开接口均为只读。普通 Python 可离线查帮助，宿主查询在 Blender 主线程中执行，无需安装扩展或启动新服务。
 
 在仓库根目录查签名和字段。
 
 ```sh
 python -B -X utf8 -m BlenderTools
 python -B -X utf8 -m BlenderTools help objects
+python -B -X utf8 -m BlenderTools help topology
+python -B -X utf8 -m BlenderTools help uv
 ```
 
 在能导入本库的 Blender 中，获取首批可见网格及其数据身份。
@@ -18,11 +20,11 @@ import BlenderTools as bt
 result = bt.objects(type="MESH", visible=True, limit=10, fields=["name", "uid", "data_uid"])
 ```
 
-[加载与调用示例](BlenderTools/README.md) · [第一阶段实机数据和限制](docs/PHASE_ONE.md)
+[加载与调用示例](BlenderTools/README.md) · [第二阶段三种网格来源对照](docs/PHASE_TWO.md) · [第一阶段基础查询](docs/PHASE_ONE.md)
 
 ## 从这里开始
 
-1. 在 Codex 打开包含本文件的项目根目录。内层同名目录预留给 Python 包。
+1. 在 Codex 打开包含本文件的项目根目录。内层同名目录是 Python 包。
 2. 本机接手先按根目录 `AGENTS.md` 读取项目记忆与交接资料。私人配置和交接记录不随 Git 克隆。独立副本从[开发计划](DEVELOPMENT_PLAN.md)开始。
 3. 复测时重新核对宿主和可用工具。先做小范围只读查询。缺少合适对象时记录空状态，不在用户文件中创建样例。
 4. 对照[验收模板](docs/VALIDATION_TEMPLATE.md)记录证据。共用网格、编辑态和求值结果需要分开核对。

@@ -34,6 +34,16 @@ class RunnerTests(unittest.TestCase):
             runner.verify_files(self.folder, self.result)
         self.assertTrue(all((self.folder / name).is_file() for name in self.names))
 
+    def test_phase_two_accepts_only_its_own_file_set(self):
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase=2)
+        (self.folder / "twin.blend").unlink()
+        del self.result["files"]["twin.blend"]
+        self.assertEqual(runner.verify_files(self.folder, self.result, phase=2),
+                         [self.folder / "baseline.blend"])
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase=1)
+
     def test_unexpected_path_or_receipt_is_rejected(self):
         extra = self.folder / "extra"
         extra.touch()

@@ -69,6 +69,20 @@ class QueryTests(unittest.TestCase):
         self.assertFalse(reply["ok"], reply)
         self.assertEqual(reply["error"]["code"], code, reply)
 
+    def test_metadata_and_missing_uv_do_not_copy_geometry(self):
+        mesh = self.alpha.data
+        layers = mesh.uv_layers = LayerObjects([Record(name="One"), Record(name="Two")])
+        layers.active = layers[0]
+        with patch("BlenderTools._geometry.MeshView.snapshot", side_effect=AssertionError):
+            self.assertEqual(self.data(bt.uv(limit=1, fields=["layer_names"])),
+                             {"layer_names": ["One"], "uv_layers": 2, "layers_truncated": True})
+            self.assertEqual(self.data(bt.topology(fields=["uid"])), {"uid": 1})
+            mesh.edges = [Record(use_seam=True)]
+            self.assertEqual(self.data(bt.uv(fields=["marked_seams"]))["marked_seams"]["indices"], [0])
+            layers.clear()
+            layers.active = None
+            self.assertIsNone(self.data(bt.uv(fields=["islands"]))["islands"])
+
     def test_scene_scopes_units_and_selection(self):
         scene = self.data(bt.scene())
         self.assertEqual((scene["file_objects"], scene["scene_objects"], scene["layer_objects"]),

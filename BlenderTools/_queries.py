@@ -2,9 +2,14 @@
 
 from collections import Counter
 from hashlib import sha256
-from itertools import chain
+from itertools import chain, islice
+from math import sqrt
+from sys import float_info
 
-from ._core import QueryError, check_time
+from ._core import QueryError, check_time, checked as _checked
+from ._geometry import SOURCES, mesh_view
+from ._topology import TOPOLOGY_FIELDS, inspect_topology
+from ._uv import UV_FIELDS, inspect_uv, marked_seams
 
 
 # Blender 5.1 RNA 的 Object.type。版本升级时与 object_type_items 复核。
@@ -15,6 +20,13 @@ OBJECT_TYPES = (
 _IDENTITY = ("name", "uid", "data", "data_uid", "library_uid", "data_library_uid",
              "editable", "data_editable", "override", "data_override")
 OBJECT_DEFAULT_FIELDS = ("name", "uid", "type", "data", "data_uid", "library_uid", "selected", "visible")
+_MESH_DEFAULT = _IDENTITY + (
+    "mode", "source", "users", "shared", "objects", "vertices", "edges",
+    "polygons", "loops", "uv_layers", "slots", "modifiers", "constraints",
+)
+_CONTEXT = ("frame", "subframe", "scope", "index_basis")
+_DIAGNOSTIC = ("name", "uid", "data_uid", "source", "mode", "epsilon") + _CONTEXT
+DEFAULT_FIELDS = {"objects": OBJECT_DEFAULT_FIELDS, "mesh": _MESH_DEFAULT}
 FIELDS = {
     "scene": (
         "scene", "scene_uid", "layer", "workspace", "mode", "engine", "file_objects",
@@ -27,10 +39,9 @@ FIELDS = {
         "collection_total", "collections_truncated", "hide_viewport", "hide_get",
         "hide_render", "hide_select", "modifiers", "constraints",
     ),
-    "mesh": _IDENTITY + (
-        "mode", "source", "users", "shared", "objects", "vertices", "edges",
-        "polygons", "loops", "uv_layers", "slots", "modifiers", "constraints",
-    ),
+    "mesh": _MESH_DEFAULT + _CONTEXT + ("units", "scale", "bounds", "world_bounds", "triangles"),
+    "topology": _DIAGNOSTIC + ("units", "scale") + TOPOLOGY_FIELDS,
+    "uv": _DIAGNOSTIC + ("layer", "uv_layers", "loops", "layer_names", "layers_truncated") + UV_FIELDS,
 }
 _EXAMPLE_LIMIT = 10
 
@@ -45,7 +56,7 @@ def _options(tool, limit, fields, offset=0):
     if type(offset) is not int or offset < 0:
         _invalid("offset", "offset 须为非负整数")
     if fields is None:
-        return OBJECT_DEFAULT_FIELDS if tool == "objects" else FIELDS[tool]
+        return DEFAULT_FIELDS.get(tool, FIELDS[tool])
     if type(fields) not in (list, tuple) or not 1 <= len(fields) <= len(FIELDS[tool]):
         _invalid("fields", "fields 须为非空字段列表，长度不能超过可选字段数")
     if any(type(k) is not str or k not in FIELDS[tool] for k in fields):
@@ -57,6 +68,8 @@ def _options(tool, limit, fields, offset=0):
         names.extend(k for k in ("selected_total", "selected_truncated") if k not in names)
     if tool == "objects" and "collections" in names:
         names.extend(k for k in ("collection_total", "collections_truncated") if k not in names)
+    if tool == "uv" and "layer_names" in names:
+        names.extend(k for k in ("uv_layers", "layers_truncated") if k not in names)
     return tuple(names)
 
 
@@ -71,12 +84,6 @@ def _host():
     if bpy.context.scene is None or bpy.context.view_layer is None:
         raise QueryError("NO_CONTEXT", "当前缺少场景或视图层")
     return bpy, bpy.context.scene, bpy.context.view_layer
-
-
-def _checked(items):
-    for item in items:
-        check_time()
-        yield item
 
 
 def _uid(block):
@@ -252,32 +259,41 @@ def _target(s, layer, name, uid):
     return obj
 
 
-def mesh(*, name=None, uid=None, offset=0, limit=20, fields=None):
-    """读取当前场景的原始网格，要求对象模式。省略 name 和 uid 时读取活动对象。
-
-    name 是精确对象名，uid 是本会话对象 UID。同时指定时交叉核对。数量不含修改器。
-    users 是数据块用户数，objects 分页列出全文件直接引用对象，shared 表示引用对象多于一个。
-    """
-    keys = _options("mesh", limit, fields, offset)
+def _mesh_options(tool, name, uid, source, limit, fields, offset=0):
     _text("name", name)
     if uid is not None and (type(uid) is not int or uid <= 0):
         _invalid("uid", "uid 须为正整数")
+    if type(source) is not str or source not in SOURCES:
+        _invalid("source", "来源须为 ORIGINAL、EDIT 或 EVALUATED")
+    return _options(tool, limit, fields, offset)
+
+
+def _context(s, obj, source):
+    return {
+        "name": obj.name, "uid": obj.session_uid, "data_uid": obj.data.session_uid,
+        "mode": obj.mode, "source": source, "frame": s.frame_current, "subframe": s.frame_subframe,
+        "scope": "ALL", "index_basis": "ITERATION" if source == "EDIT" else "MESH",
+        "units": s.unit_settings.system, "scale": s.unit_settings.scale_length,
+    }
+
+
+def mesh(*, name=None, uid=None, source="ORIGINAL", offset=0, limit=20, fields=None):
+    """读取当前场景的网格。省略 name 和 uid 时读取活动对象，同时指定时交叉核对。
+
+    ORIGINAL 和 EVALUATED 要求对象模式。EDIT 仅读取正在编辑的 BMesh。默认保持原有
+    的轻量统计。通过 fields 可选 triangles、局部 bounds 和世界 world_bounds，单位为 BU。
+    users、objects、shared、data_uid 始终按原始数据统计，objects 在全文件范围分页。
+    """
+    keys = _mesh_options("mesh", name, uid, source, limit, fields, offset)
 
     def read():
         bpy, s, layer = _host()
         obj = _target(s, layer, name, uid)
         data = obj.data
-        if obj.is_evaluated or data.is_evaluated:
-            raise QueryError("EVALUATED", "仅支持原始对象与网格")
-        if bpy.context.mode != "OBJECT" or obj.mode != "OBJECT" or data.is_editmode:
-            raise QueryError("WRONG_MODE", "须在对象模式读取未编辑的原始网格",
-                             context_mode=bpy.context.mode, object_mode=obj.mode)
-        values = {
-            **_identity(obj), "source": "ORIGINAL", "mode": obj.mode, "users": data.users,
-            "vertices": len(data.vertices), "edges": len(data.edges), "polygons": len(data.polygons),
-            "loops": len(data.loops), "uv_layers": len(data.uv_layers), "slots": len(obj.material_slots),
-            "modifiers": len(obj.modifiers), "constraints": len(obj.constraints),
-        }
+        with mesh_view(bpy, layer, obj, source) as view:
+            counts = view.counts(keys)
+        values = {**_identity(obj), **_context(s, obj, source), **counts, "users": data.users,
+                  "modifiers": len(obj.modifiers), "constraints": len(obj.constraints)}
         if "shared" in keys or "objects" in keys:
             owners = _ordered(o for o in _checked(bpy.data.objects) if o.data == data)
             values["shared"] = len(owners) > 1
@@ -288,4 +304,64 @@ def mesh(*, name=None, uid=None, offset=0, limit=20, fields=None):
     return read
 
 
-QUERIES = {"scene": scene, "objects": objects, "mesh": mesh}
+def _diagnostic(tool, name, uid, source, epsilon, limit, fields, uv_name=None):
+    keys = _mesh_options(tool, name, uid, source, limit, fields)
+    if type(epsilon) not in (int, float) or not 0 <= epsilon <= sqrt(float_info.max):
+        _invalid("epsilon", "容差须为非负数且平方必须有限")
+    epsilon = float(epsilon)
+    _text("layer", uv_name)
+    is_topology = tool == "topology"
+    requested = set(keys).intersection(TOPOLOGY_FIELDS if is_topology else UV_FIELDS)
+
+    def read():
+        bpy, s, layer = _host()
+        obj = _target(s, layer, name, uid)
+        values = {**_context(s, obj, source), "epsilon": epsilon}
+        geo = None
+        with mesh_view(bpy, layer, obj, source) as view:
+            if is_topology:
+                if requested:
+                    geo = view.snapshot(topology=True)
+            else:
+                selected = view.uv_layer(uv_name)
+                layers = view.layers
+                values.update(layer=selected.name if selected is not None else None,
+                              uv_layers=len(layers), layers_truncated=len(layers) > limit)
+                if "layer_names" in keys:
+                    values["layer_names"] = [x.name for x in islice(layers, limit)]
+                if "loops" in keys:
+                    values["loops"] = view.counts(("loops",))["loops"]
+                if selected is not None and requested - {"marked_seams"}:
+                    geo = view.snapshot(topology=False, layer=selected)
+                else:
+                    values.update(dict.fromkeys(requested))
+                    if "marked_seams" in requested:
+                        values["marked_seams"] = marked_seams(view.seams(), limit)
+        # 释放宿主临时求值资源后再进行纯数值计算。
+        if geo is not None:
+            inspect = inspect_topology if is_topology else inspect_uv
+            values.update(inspect(geo, epsilon, limit))
+        return {k: values[k] for k in keys}
+
+    return read
+
+
+def topology(*, name=None, uid=None, source="ORIGINAL", epsilon=1e-6, limit=10, fields=None):
+    """检查全部几何。epsilon 为局部长度容差（BU），退化面面积阈值为其平方。
+
+    邻面数不为 2 的边归入 non_manifold_edges。相邻两面同向使用公共边另列。
+    每项最多返回 limit 个当前来源的零基序号，编辑态按遍历顺序。不会修复几何。
+    """
+    return _diagnostic("topology", name, uid, source, epsilon, limit, fields)
+
+
+def uv(*, name=None, uid=None, source="ORIGINAL", layer=None, epsilon=1e-6, limit=10, fields=None):
+    """按全部面角检查活动 UV 层或精确指定的 layer。没有活动层时 UV 诊断为空。
+
+    epsilon 是各轴 UV 容差。区分标记缝、实际断开、岛、越界、退化和负绕序。
+    每项最多返回 limit 个当前来源的零基序号。不创建 UV，不改变活动层。
+    """
+    return _diagnostic("uv", name, uid, source, epsilon, limit, fields, layer)
+
+
+QUERIES = {"scene": scene, "objects": objects, "mesh": mesh, "topology": topology, "uv": uv}

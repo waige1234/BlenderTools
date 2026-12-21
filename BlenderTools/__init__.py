@@ -6,15 +6,18 @@ import json
 import threading
 
 from ._core import QueryError, check_time, time_budget
-from ._queries import FIELDS, OBJECT_DEFAULT_FIELDS, OBJECT_TYPES, QUERIES
+from ._geometry import SOURCES
+from ._queries import DEFAULT_FIELDS, FIELDS, OBJECT_TYPES, QUERIES
 
-__all__ = ["catalog", "help", "call", "batch", "scene", "objects", "mesh"]
+__all__ = ["catalog", "help", "call", "batch", *QUERIES]
 _DEFAULT_TIMEOUT = 5.0
 _MAX_STEPS = 32
 _EXAMPLES = {
     "scene": {"fields": ["scene", "layer", "active", "selected"]},
     "objects": {"type": "MESH", "limit": 5, "fields": ["name", "uid", "data_uid"]},
     "mesh": {"fields": ["vertices", "polygons", "uv_layers", "shared", "objects"]},
+    "topology": {"limit": 5, "fields": ["source", "boundary_edges", "non_manifold_edges"]},
+    "uv": {"fields": ["source", "layer", "islands", "marked_seams", "split_edges"]},
 }
 
 
@@ -59,7 +62,8 @@ def help(tool):
         "requires": "Blender 主线程，当前场景与视图层",
         "description": inspect.getdoc(fn),
         "fields": list(FIELDS[tool]),
-        "default_fields": list(OBJECT_DEFAULT_FIELDS if tool == "objects" else FIELDS[tool]),
+        "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS[tool])),
+        **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv") else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
         "limit": [1, 100], "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
@@ -148,4 +152,4 @@ def _shortcut(name):
     return query
 
 
-scene, objects, mesh = (_shortcut(name) for name in ("scene", "objects", "mesh"))
+scene, objects, mesh, topology, uv = (_shortcut(name) for name in ("scene", "objects", "mesh", "topology", "uv"))

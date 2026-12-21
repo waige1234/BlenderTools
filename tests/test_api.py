@@ -22,7 +22,7 @@ class ApiTests(unittest.TestCase):
 
     def test_help_matches_shortcuts_without_host(self):
         rows = bt.catalog()
-        self.assertEqual({r["name"] for r in rows}, {"scene", "objects", "mesh"})
+        self.assertEqual({r["name"] for r in rows}, {"scene", "objects", "mesh", "topology", "uv"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)

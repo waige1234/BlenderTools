@@ -18,13 +18,15 @@ def check(condition, message):
         raise AssertionError(message)
 
 
-def destination():
+def destination(script=__file__):
+    import bpy
+
     split = sys.argv.index("--")
     flags = sys.argv[1:split]
     check(bpy.app.background and not bpy.data.filepath and not bpy.data.is_dirty, "fresh background only")
     check({"--factory-startup", "--background", "--disable-autoexec"} <= set(flags), "unsafe flags")
     check(flags[flags.index("--python-exit-code") + 1] == "1", "exit code")
-    check(Path(flags[flags.index("--python") + 1]).samefile(__file__), "script identity")
+    check(Path(flags[flags.index("--python") + 1]).samefile(script), "script identity")
     folder, = sys.argv[split + 1:]
     root = Path(folder).resolve(strict=True)
     check(root.is_dir() and not any(root.iterdir()), "expected a dedicated empty directory")
@@ -102,6 +104,8 @@ def build(root):
 
 def snapshot():
     """只留值，不跨求值持有临时 RNA 引用。"""
+    import bpy
+
     c, d = bpy.context, bpy.data
     layer = c.view_layer
     graph = c.evaluated_depsgraph_get()

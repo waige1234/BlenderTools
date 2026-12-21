@@ -22,6 +22,12 @@ def check_time():
         raise QueryError("TIMEOUT", "查询已超过时限，未继续执行。")
 
 
+def checked(items):
+    for item in items:
+        check_time()
+        yield item
+
+
 @contextmanager
 def time_budget(seconds):
     if (type(seconds) not in (int, float) or not 0 < seconds <= 3600

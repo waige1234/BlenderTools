@@ -1,4 +1,4 @@
-"""显式运行独立的第一阶段 Blender 验收。只接收程序路径和新目录，不接收作品。"""
+"""显式运行独立的 Blender 验收。只接收程序路径、阶段和新目录，不接收作品。"""
 
 import argparse
 from datetime import datetime, timezone
@@ -10,9 +10,15 @@ import subprocess
 from time import monotonic
 
 
-def verify_files(folder, result):
+_STAGES = {
+    1: ("one", {"baseline.blend", "twin.blend"}),
+    2: ("two", {"baseline.blend"}),
+}
+
+
+def verify_files(folder, result, phase=1):
     """先核对整组身份，出现意外内容时保留现场。"""
-    names = {"baseline.blend", "twin.blend"}
+    _, names = _STAGES[phase]
     if (set(result["files"]) != names or
             {p.name for p in folder.iterdir()} != names | {"result.json"}):
         raise RuntimeError("临时文件清单不符，未清理。")
@@ -24,9 +30,10 @@ def verify_files(folder, result):
     return files
 
 
-def run(blender, output):
+def run(blender, output, phase=1):
+    label, _ = _STAGES[phase]
     exe = blender.resolve(strict=True)
-    script = Path(__file__).resolve().parents[1] / "tests" / "blender_phase_one.py"
+    script = Path(__file__).resolve().parents[1] / "tests" / f"blender_phase_{label}.py"
     root = output.absolute()
     root.mkdir(parents=True, exist_ok=False)
     root = root.resolve()
@@ -50,7 +57,7 @@ def run(blender, output):
             raise
     elapsed = round((monotonic() - start) * 1000)
     lines = raw.decode("utf-8", errors="replace").splitlines()
-    marker = "BT_PHASE_ONE="
+    marker = f"BT_PHASE_{label.upper()}="
     receipts = [line[len(marker):] for line in lines if line.startswith(marker)]
     if process.returncode or len(receipts) != 1:
         raise RuntimeError(f"验收失败，退出码 {process.returncode}，保留现场。\n" + "\n".join(lines[-18:]))
@@ -60,14 +67,14 @@ def run(blender, output):
     result = json.loads(receipt.read_text(encoding="utf-8"))
     if result != json.loads(receipts[0]) or result["pid"] != process.pid or result["ok"] is not True:
         raise RuntimeError("进程与结果回执不匹配，保留现场。")
-    files = verify_files(sample, result)
+    files = verify_files(sample, result, phase)
     for path in files:
         path.unlink()
     for directory in (temp, profile):
         if not any(directory.iterdir()):
             directory.rmdir()
     report = {
-        "started_utc": started, "elapsed_ms": elapsed, "exit_code": process.returncode,
+        "phase": phase, "started_utc": started, "elapsed_ms": elapsed, "exit_code": process.returncode,
         "result": result, "removed": [p.name for p in files if not p.exists()],
         "remaining": sorted(p.relative_to(root).as_posix() for p in root.rglob("*")),
     }
@@ -81,5 +88,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blender", type=Path, required=True, help="可信 Blender 可执行文件")
     parser.add_argument("--output", type=Path, required=True, help="本次新建的私有验收目录")
+    parser.add_argument("--phase", type=int, choices=sorted(_STAGES), default=1, help="验收阶段，默认 1")
     args = parser.parse_args()
-    print(json.dumps(run(args.blender, args.output), ensure_ascii=False))
+    print(json.dumps(run(args.blender, args.output, args.phase), ensure_ascii=False))
