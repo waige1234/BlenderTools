@@ -31,7 +31,9 @@ class Profiles(unittest.TestCase):
                dict(start=True, end=2), dict(start=2, end=1), dict(start=1, end=1048575),
                dict(start=1, end=2.0), dict(sample_step=0), dict(sample_step=121), dict(sample_step=1.5),
                dict(sample_step=False), dict(animation=1), dict(offset=True), dict(limit=101),
-               dict(filepath="never.glb"), dict(keep=True))
+               dict(filepath="never.glb"), dict(keep=True), dict(check_files=1), dict(gltf_native_axes=1),
+               dict(gltf_split_objects=None), dict(gltf_split_objects=True, animation=False),
+               dict(format="USD", gltf_native_axes=True), dict(format="FBX", gltf_split_objects=True))
         for options in bad:
             with self.subTest(options=options), patch.object(bt, "_read") as read:
                 report = bt.batch([dict(tool="scene"), dict(tool="plan_export", args=dict({"format": "GLB"}, **options))])
@@ -153,6 +155,57 @@ class ExportReport(unittest.TestCase):
         for area in vars(self.ops).values():
             for op in vars(area).values():
                 op.assert_not_called()
+
+    def test_split_and_native_axes_are_independent_explicit_controls(self):
+        for fmt in ("GLB", "GLTF"):
+            default = self.plan(format=fmt)["profile"]["options"]
+            self.assertTrue(default["export_yup"] and default["export_morph_animation"])
+            self.assertFalse(default["export_anim_scene_split_object"])
+            self.scene.unit_settings.scale_length = .01
+            native = self.plan(format=fmt, gltf_native_axes=True)
+            self.assertTrue({"VERIFY_PHYSICAL_SCALE", "GLTF_NATIVE_AXES"} <= set(native["warnings"]))
+            self.assertFalse(native["profile"]["options"]["export_yup"])
+            self.assertNotIn("SPLIT_OBJECT_ANIMATION", native["warnings"])
+            split = self.plan(format=fmt, gltf_split_objects=True)
+            self.assertTrue(split["profile"]["options"]["export_anim_scene_split_object"])
+            self.assertIn("SPLIT_OBJECT_ANIMATION", split["warnings"])
+            self.assertTrue(split["profile"]["options"]["export_yup"])
+            wrong = self.plan(format=fmt, gltf_native_axes=True, axis_forward="-Z", axis_up="Y")
+            self.assertIn("GLTF_AXES_UNSUPPORTED", wrong["blockers"])
+
+    def test_shape_policy_rechecks_operator_for_entire_selection(self):
+        self.assertNotIn("use_mesh_modifiers", self.plan(format="FBX")["profile"]["options"])
+        self.body.data.shape_keys = NS(key_blocks=[1, 2])
+        self.assertIn("EXPORT_OPTIONS", self.plan(format="FBX")["blockers"])
+        self.ops.export_scene.fbx.get_rna_type.return_value.properties["use_mesh_modifiers"] = NS(type="BOOLEAN")
+        report = self.plan(format="FBX", offset=1, limit=1)
+        self.assertFalse(report["blockers"])
+        self.assertIn("FBX_MODIFIERS_DISABLED", report["warnings"])
+        self.assertFalse(report["profile"]["options"]["use_mesh_modifiers"])
+        self.assertEqual(report["profile"]["options"]["path_mode"], "COPY")
+        self.assertEqual(report["items"][0]["type"], "ARMATURE")
+
+    def test_material_missing_on_another_page_blocks_selection(self):
+        image = block("File", 45, source="FILE", packed_file=None, filepath="")
+        tex = NS(type="TEX_IMAGE", name="Albedo", image=image)
+        out = NS(type="OUTPUT_MATERIAL", is_active_output=True)
+        link = NS(is_valid=True, is_muted=False, from_node=tex, to_node=out)
+        mat = block("Mat", 46, node_tree=NS(nodes=[tex, out], links=[link]))
+        self.body.material_slots = [NS(material=mat)]
+        report = self.plan(offset=1, check_files=True)
+        self.assertEqual(report["dependency_counts"]["missing_images"], 1)
+        self.assertIn("MISSING_TEXTURE", report["blockers"])
+        self.assertEqual(report["items"][0]["type"], "ARMATURE")
+        self.assertEqual(self.plan()["items"][0]["textures"]["references"], 1)
+
+    def test_readonly_entries_have_examples_and_paging(self):
+        for name in ("material_dependencies", "plan_animation_export"):
+            info = bt.help(name)
+            self.assertTrue(info["read_only"] and info["batch"])
+            self.assertFalse(info["writes_files"])
+            self.assertEqual(info["limit"], [1, 100])
+            self.assertNotIn(name, bt.PLANNERS)
+            self.assertTrue(bt.batch([info["example"]])["ok"])
 
     def test_missing_operator_and_poll_failure(self):
         del self.ops.import_scene

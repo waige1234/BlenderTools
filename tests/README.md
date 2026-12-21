@@ -90,6 +90,19 @@ python -B -X utf8 tools/run_exchange_test.py --blender "/path/to/blender" --form
 
 复现[采样对照](../docs/PHASE_FIVE_EXCHANGE.md)时另选新目录。FBX 加 `--step 0.5`，GLB 稀疏组加 `--step 2`，glTF、GLB、USD 加密组分别加 `--rate 48`。运行器核对采样格点的实际求值和插值损耗，`validation.off_grid_loss` 标记是否存在超容差的根位移。即使脚本正常退出，也要检查 `differences` 各项误差和超限数。离线覆盖[入口和范围](test_exchange.py)、[文件保护](test_exchange_runner.py)、[容器](test_exchange_gltf.py)和[对照算法](test_exchange_compare.py)。
 
+## 带纹理和形态键的交换实测
+
+[依赖运行器](../tools/run_dependency_test.py)使用[独立角色](blender_dependencies.py)和[同一静止映射](exchange_scaled.py)。测试专用的两行 PNG、两个骨架动作及一个形态键动作均在新目录或新进程中创建。清单及引用通过检查后删除源图，独立进程只从交换文件与副文件还原。导出、导入、数值比较与清理分别核对，异常时检查保留现场。不要指定已有目录。
+
+```sh
+python -B -X utf8 tools/run_dependency_test.py --blender "/path/to/blender" --format FBX --variant AXES --output ".local/reports/fbx-axes"
+python -B -X utf8 tools/run_dependency_test.py --blender "/path/to/blender" --format GLTF --variant SCALE --output ".local/reports/gltf-scale"
+python -B -X utf8 tools/run_dependency_test.py --blender "/path/to/blender" --format GLB --variant SPLIT --output ".local/reports/glb-split"
+python -B -X utf8 tools/run_dependency_test.py --blender "/path/to/blender" --format USD --variant REFERENCE --output ".local/reports/usd-reference"
+```
+
+四种格式分别跑 `REFERENCE`、`SCALE` 与 `AXES`，另给 glTF 与 GLB 跑 `SPLIT`，每组使用独立目录。`SPLIT` 特意复现按对象拆分后的静音，脚本会验证预期偏差。查 `receipt.json` 中 `physical_scale_ok`、`orientation_ok` 与 `simultaneous_shape`。`differences.raw` 按原 BU 比较，`physical` 按米比较，`aligned` 只用于分离朝向和等比缩放后排查剩余误差。见[实测与限制](../docs/PHASE_FIVE_DEPENDENCIES.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

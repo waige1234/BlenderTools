@@ -65,7 +65,7 @@ def _invalid_number(token):
     raise ValueError(f"glTF 数值异常 {token}")
 
 
-def _load(path):
+def _load(path, *, textured=False):
     raw = _file(path)
     suffix = path.suffix.lower()
     _require(suffix in (".gltf", ".glb"), "仅支持 glTF 或 GLB 样本")
@@ -74,7 +74,8 @@ def _load(path):
     _require(isinstance(doc, dict) and isinstance(doc.get("asset"), dict)
              and doc["asset"].get("version") == "2.0"
              and doc["asset"].get("minVersion", "2.0") == "2.0", "需要 glTF 2.0")
-    _require(not doc.get("images") and not doc.get("textures"), "本样本不应引用纹理")
+    if not textured:
+        _require(not doc.get("images") and not doc.get("textures"), "本样本不应引用纹理")
     buffers = _records(doc, "buffers")
     _require(len(buffers) == 1, "本样本仅允许单个缓冲区")
     buf = buffers[0]

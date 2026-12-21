@@ -47,7 +47,7 @@ def assets(folder, fmt):
     return result
 
 
-def _stage(exe, root, mode, fmt, step, timeout, rate=24):
+def _stage(exe, root, mode, fmt, step, timeout, rate=24, *, variant=None):
     profile, temp = root / (mode+"-profile"), root / (mode+"-temp")
     profile.mkdir()
     temp.mkdir()
@@ -56,6 +56,8 @@ def _stage(exe, root, mode, fmt, step, timeout, rate=24):
     args = [str(exe), "--background", "--factory-startup", "--disable-autoexec", "--offline-mode", "--threads", "2",
             "--python-exit-code", "1", "--python", str(_TESTS / "blender_exchange.py"),
             "--", mode, fmt, str(root), str(step), str(rate)]
+    if variant is not None:
+        args.append(variant)
     start = monotonic()
     with subprocess.Popen(args, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         try:

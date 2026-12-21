@@ -152,7 +152,7 @@ def _rest(scene, rig, mesh, root, tip):
         start=scene.frame_start, end=scene.frame_end, samples=[])
 
 
-def read(rig, mesh, times):
+def read(rig, mesh, times, *, morph=False):
     """在帧 1 获取原始数据，再读各指定时刻的最终世界姿势和蒙皮，最后恢复起始时间。"""
     import bpy
 
@@ -165,6 +165,10 @@ def read(rig, mesh, times):
         scene.frame_set(1)
         root, tip = _chain(rig, mesh)
         snapshot = _rest(scene, rig, mesh, root, tip)
+        keys = mesh.data.shape_keys
+        if morph:
+            snapshot["morph"] = ([list(mesh.matrix_world @ p.co) for p in keys.key_blocks[1].data]
+                                 if keys and len(keys.key_blocks) == 2 else None)
         a, b = root.name, tip.name
         for f in times:
             scene.frame_set(math.floor(f), subframe=f-math.floor(f))
@@ -175,6 +179,9 @@ def read(rig, mesh, times):
             snapshot["samples"].append(dict(frame=f, root=list(world @ pose[a].head),
                                             head=list(world @ pose[b].head), tail=list(world @ pose[b].tail),
                                             vertices=_points(skin)))
+            if morph:
+                snapshot["samples"][-1]["shape"] = (
+                    keys.key_blocks[1].value if snapshot["morph"] is not None else None)
         return snapshot
     finally:
         scene.frame_set(frame, subframe=subframe)

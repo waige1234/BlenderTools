@@ -166,7 +166,11 @@ def run():
     c = bpy.context
     baseline = dict(scene=c.scene.name, layer=c.view_layer.name, mode=c.mode, active=c.active_object.name,
                     selected=[o.name for o in c.selected_objects], frame=c.scene.frame_current)
-    if mode == "export":
+    if len(rates) > 1:
+        from blender_dependencies import stage
+        check(len(rates) == 2 and mode in ("export", "import") and rate == 24 and step == "1", "variant")
+        data = stage(mode, fmt, path, rates[1])
+    elif mode == "export":
         data = export_sample(fmt, path, float(step) if fmt == "FBX" else int(step), rate)
     else:
         check(path.is_file() and not path.is_symlink(), "asset missing")

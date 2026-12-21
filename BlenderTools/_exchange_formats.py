@@ -22,7 +22,8 @@ def validate_format(fmt):
         _invalid("format", "请选择 FBX、GLTF、GLB 或 USD")
 
 
-def profile(fmt, animation=True, step=1, forward=None, up=None):
+def profile(fmt, animation=True, step=1, forward=None, up=None, *, gltf_native_axes=False,
+            gltf_split_objects=False):
     validate_format(fmt)
     if type(animation) is not bool:
         _invalid("animation", "须为布尔值")
@@ -33,8 +34,13 @@ def profile(fmt, animation=True, step=1, forward=None, up=None):
         _invalid("sample_step", "须为 1 至 120 的整数帧")
     if (forward is None) != (up is None):
         _invalid("axis_forward", "前向与上轴须同时指定")
+    if type(gltf_native_axes) is not bool or gltf_native_axes and fmt not in ("GLTF", "GLB"):
+        _invalid("gltf_native_axes", "保留源轴仅供 GLTF 和 GLB 对照，须为布尔值")
+    if type(gltf_split_objects) is not bool or gltf_split_objects and (
+            fmt not in ("GLTF", "GLB") or not animation):
+        _invalid("gltf_split_objects", "按对象拆分仅供 GLTF 和 GLB 动画，须为布尔值")
     if forward is None:
-        forward, up = ("Y", "Z") if fmt == "USD" else ("-Z", "Y")
+        forward, up = ("Y", "Z") if fmt == "USD" or gltf_native_axes else ("-Z", "Y")
     if any(type(a) is not str or a not in AXES for a in (forward, up)) or forward[-1] == up[-1]:
         _invalid("axis_forward", "前向与上轴须为两条不同的有向坐标轴")
     issues = []
@@ -43,6 +49,7 @@ def profile(fmt, animation=True, step=1, forward=None, up=None):
                        apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS",
                        primary_bone_axis="Y", secondary_bone_axis="X", add_leaf_bones=False,
                        use_armature_deform_only=False, bake_anim=animation, bake_anim_step=float(step),
+                       path_mode="COPY", embed_textures=False,
                        bake_anim_use_nla_strips=False, bake_anim_use_all_actions=False,
                        bake_anim_force_startend_keying=True, bake_anim_simplify_factor=0.)
         units = "APPLY_SCENE_UNITS"
@@ -52,7 +59,8 @@ def profile(fmt, animation=True, step=1, forward=None, up=None):
         options = dict(selected_objects_only=True, export_animation=animation, export_meshes=True,
                        export_armatures=True, only_deform_bones=False, export_shapekeys=True,
                        export_uvmaps=True, convert_scene_units="METERS", convert_world_material=False,
-                       overwrite_textures=False,
+                       export_materials=True, generate_preview_surface=True, relative_paths=True,
+                       export_textures_mode="NEW", overwrite_textures=False,
                        convert_orientation=(forward, up) != ("Y", "Z"))
         if options["convert_orientation"]:
             options.update(export_global_forward_selection=forward.replace("-", "NEGATIVE_"),
@@ -60,10 +68,12 @@ def profile(fmt, animation=True, step=1, forward=None, up=None):
         units = "STAGE_METERS"
     else:
         # +Y 前、+Z 上的源坐标分别映射到 -Z 和 +Y。不是任意轴枚举。
-        if (forward, up) != ("-Z", "Y"):
+        if (forward, up) != (("Y", "Z") if gltf_native_axes else ("-Z", "Y")):
             issues.append("GLTF_AXES_UNSUPPORTED")
         options = dict(use_selection=True, export_format="GLB" if fmt == "GLB" else "GLTF_SEPARATE",
-                       export_yup=True, export_animations=animation, export_animation_mode="SCENE",
+                       export_yup=not gltf_native_axes, export_animations=animation, export_animation_mode="SCENE",
+                       export_anim_scene_split_object=gltf_split_objects,
+                       export_materials="EXPORT", export_image_format="AUTO", export_morph_animation=animation,
                        export_frame_range=True, export_frame_step=step, export_force_sampling=True,
                        export_optimize_animation_size=False, export_anim_slide_to_zero=False,
                        export_skins=True, export_all_influences=True, export_leaf_bone=False,

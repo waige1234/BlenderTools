@@ -5,6 +5,8 @@ from collections import Counter
 from ._animation import owner_info
 from ._bindings import armature_modifiers, target_status
 from ._core import checked
+from ._exchange_clips import clip_report
+from ._exchange_materials import material_report
 from ._exchange_formats import SCOPES, inspect_format, on_grid, profile, sampling
 from ._fcurves import _curves
 from ._plans import _validate_uid, digest
@@ -60,31 +62,7 @@ def _animation(scene, obj, owner, kind, grid, root, warnings):
     return row
 
 
-def _materials(obj, warnings):
-    materials = {m.material for m in checked(obj.material_slots) if m.material}
-    todo = [m.node_tree for m in materials if m.node_tree]
-    seen, images = set(), set()
-    while todo:
-        tree = todo.pop()
-        if tree in seen:
-            continue
-        seen.add(tree)
-        for node in checked(tree.nodes):
-            if node.type == "GROUP" and node.node_tree:
-                todo.append(node.node_tree)
-            image = getattr(node, "image", None)
-            if image is not None:
-                images.add(image)
-    external = _ordered(im for im in images if im.source != "GENERATED" and not im.packed_file)
-    if external:
-        warnings.add("EXTERNAL_IMAGES")
-    if materials:
-        warnings.add("CHECK_MATERIALS")
-    return dict(total=len(materials), images=len(images), external=len(external),
-                examples=[_ref(im) for im in external[:5]])
-
-
-def _describe(obj, scene, layer, ids, grid, root_bone):
+def _describe(obj, scene, layer, ids, grid, root_bone, bpy, fmt, check_files):
     reasons, warnings = set(), set()
     out = dict(_identity(obj), type=obj.type, parent=_ref(obj.parent), selected=obj.select_get(view_layer=layer),
                visible=obj.visible_get(view_layer=layer), hide_render=obj.hide_render, animation=[])
@@ -139,10 +117,24 @@ def _describe(obj, scene, layer, ids, grid, root_bone):
         if keys:
             warnings.add("CHECK_SHAPE_KEYS")
         out.update(vertices=len(obj.data.vertices), polygons=len(obj.data.polygons), uv_layers=len(obj.data.uv_layers),
-                   shape_keys=len(keys.key_blocks) if keys else 0, materials=_materials(obj, warnings),
+                   shape_keys=len(keys.key_blocks) if keys else 0,
                    armature_total=len(rigs), armatures=rigs[:5])
     elif obj.type != "EMPTY":
         warnings.add("CHECK_OBJECT_TYPE")
+    if obj.type == "MESH" or getattr(obj, "material_slots", None):
+        materials = material_report(bpy, obj, limit=1, check_files=check_files)
+        warnings.update(materials["warnings"])
+        reasons.update(materials["blockers"])
+        out["materials"] = {k: materials[k] for k in ("total", "images", "external", "examples")}
+        out["textures"] = {k: materials[k] for k in ("slots", "empty_slots", "packed", "generated",
+                                                      "missing", "empty_nodes", "unused", "references")}
+    clips = clip_report(scene, obj, fmt, limit=1)
+    warnings.update(clips["warnings"])
+    reasons.update(clips["blockers"])
+    out["clips"] = {k: clips[k] for k in ("total", "action_total", "active_total", "nla_total",
+                                           "disabled_total", "slot_total", "driver_total")}
+    out["clips"]["shape"] = {k: clips["shape"][k] for k in (
+        "total", "curves", "keys", "drivers", "target_total", "targets")}
     for owner, kind in ((obj, "OBJECT"), (obj.data, "DATA"), (keys, "SHAPE_KEYS")):
         if owner is not None and getattr(owner, "animation_data", None):
             out["animation"].append(_animation(scene, obj, owner, kind, grid, root, warnings))
@@ -179,15 +171,22 @@ def _scope(scene, layer, scope, root_uid, blockers):
 
 
 def plan_export(*, format, scope="SELECTED", root_uid=None, root_bone=None, animation=True,
-                start=None, end=None, sample_step=1, axis_forward=None, axis_up=None, offset=0, limit=10):
+                start=None, end=None, sample_step=1, axis_forward=None, axis_up=None, offset=0, limit=10,
+                check_files=False, gltf_native_axes=False, gltf_split_objects=False):
     """只读导出预检，支持 FBX、GLTF、GLB、USD。不会选物体、切帧、创建动作、读写交换文件或返回写入凭据。
 
     scope 指定 SELECTED、VIEW_LAYER 或 HIERARCHY（必填根对象 root_uid，取父子树）。
     对照实际选区，不自动扩展绑定范围。root_bone 可指定根骨。axis_forward 与 axis_up 同时指定。
     start/end 默认场景范围，指定时核对是否一致。sample_step 以帧为单位，FBX 可为小数。读取实际绑定槽的原键，
     另报 NLA、驱动及采样风险。offset、limit 仅分页展示，检查始终覆盖完整范围。
+    check_files=True 时查询外部纹理的文件状态。gltf_native_axes=True 仅供保留源轴的对照，
+    不做常规 Y 向上转换。多动作按场景求值。gltf_split_objects=True 按对象拆开动画，
+    复读时形态键动作可能未启用。详查 material_dependencies 与 plan_animation_export。
     """
-    settings = profile(format, animation, sample_step, axis_forward, axis_up)
+    settings = profile(format, animation, sample_step, axis_forward, axis_up,
+                       gltf_native_axes=gltf_native_axes, gltf_split_objects=gltf_split_objects)
+    if type(check_files) is not bool:
+        _invalid("check_files", "check_files 须为布尔值")
     if type(scope) is not str or scope not in SCOPES:
         _invalid("scope", "须指定 SELECTED、VIEW_LAYER 或 HIERARCHY")
     if scope == "HIERARCHY":
@@ -204,13 +203,23 @@ def plan_export(*, format, scope="SELECTED", root_uid=None, root_bone=None, anim
 
     def read():
         bpy, scene, layer = _host()
-        details = inspect_format(bpy, settings)
-        blockers, warnings = set(details["blockers"]), set()
+        blockers, warnings = set(), set()
+        ids, selected = _scope(scene, layer, scope, root_uid, blockers)
+        objects = _ordered(o for o in layer.objects if _uid(o) in ids)
+        opts = settings
+        if format == "FBX" and any(getattr(o.data, "shape_keys", None) for o in checked(objects)):
+            opts = dict(settings, options=dict(settings["options"], use_mesh_modifiers=False))
+            warnings.add("FBX_MODIFIERS_DISABLED")
+        details = inspect_format(bpy, opts)
+        blockers.update(details["blockers"])
+        if gltf_native_axes:
+            warnings.add("GLTF_NATIVE_AXES")
+        if gltf_split_objects:
+            warnings.add("SPLIT_OBJECT_ANIMATION")
         if details["exporter"]["dynamic"]:
             warnings.add("DYNAMIC_ENUM")
         if bpy.context.mode != "OBJECT":
             blockers.add("OBJECT_MODE_REQUIRED")
-        ids, selected = _scope(scene, layer, scope, root_uid, blockers)
         render, units = scene.render, scene.unit_settings
         scene_range = [scene.frame_start, scene.frame_end]
         requested = scene_range if start is None else [start, end]
@@ -232,13 +241,18 @@ def plan_export(*, format, scope="SELECTED", root_uid=None, root_bone=None, anim
                 warnings.add("PREVIEW_RANGE")
         if units.system == "NONE" or units.scale_length != 1:
             warnings.add("CHECK_UNITS")
-        objects = _ordered(o for o in layer.objects if _uid(o) in ids)
+        if units.scale_length != 1 and format in ("GLTF", "GLB", "USD"):
+            warnings.add("VERIFY_PHYSICAL_SCALE")
         counts = Counter(o.type for o in objects)
         if root_bone and not counts["ARMATURE"]:
             blockers.add("ROOT_BONE")
-        rows, stats = [], Counter()
+        rows, stats, dependencies = [], Counter(), Counter()
         for i, obj in enumerate(checked(objects)):
-            row = _describe(obj, scene, layer, ids, grid, root_bone)
+            row = _describe(obj, scene, layer, ids, grid, root_bone, bpy, format, check_files)
+            dependencies.update(bindings=row["clips"]["total"], nla=row["clips"]["nla_total"],
+                                shape_curves=row["clips"]["shape"]["curves"],
+                                external_images=row.get("materials", {}).get("external", 0),
+                                missing_images=row.get("textures", {}).get("missing", 0))
             blockers.update(row["blockers"])
             warnings.update(row["warnings"])
             for item in row["animation"]:
@@ -255,7 +269,8 @@ def plan_export(*, format, scope="SELECTED", root_uid=None, root_bone=None, anim
                     scope_id=digest((scene.session_uid, layer.name, sorted(ids))), format=format, profile=details,
                     units=dict(system=units.system, scale_length=units.scale_length, length_unit=units.length_unit),
                     animation=animation, scene_range=scene_range, scene_step=scene.frame_step, sampling=grid,
-                    channel_counts=dict(stats), blockers=sorted(blockers), warnings=sorted(warnings),
+                    channel_counts=dict(stats), dependency_counts=dict(dependencies), check_files=check_files,
+                    blockers=sorted(blockers), warnings=sorted(warnings),
                     status="BLOCKED" if blockers else "REVIEW" if warnings else "CLEAR",
                     total=len(ids), items=rows, limit=limit, offset=offset, truncated=offset+limit < len(ids),
                     next_offset=offset+limit if offset+limit < len(ids) else None)

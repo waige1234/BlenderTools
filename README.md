@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第五阶段第二批已实现材质、纹理、形态键动画和多动作预检。** `material_dependencies` 查材质槽与图像引用，`plan_animation_export` 核对绑定槽和 NLA，`plan_export` 合并全范围风险。见[用法](BlenderTools/README.md#交换依赖与动作)和[单位、轴向与动画实测](docs/PHASE_FIVE_DEPENDENCIES.md)。
+
 **第五阶段首批已完成文件交换只读预检和独立进程复读。** `exchange_formats` 检查本机格式入口，`plan_export` 核对范围、坐标轴、单位、帧率、绑定和动画采样。FBX、glTF、GLB 与 USD 已用同一合成角色验证。见[用法](BlenderTools/README.md#文件交换只读预检)和[实测与损耗](docs/PHASE_FIVE_EXCHANGE.md)。
 
 **第四阶段第八批已实现保留根运动的两骨 IK 修正。** `plan_support_ik` 对无法共用根位移的多个骨尾分别预检局部骨链。只给独立目标动作副本的关节旋转曲线插键，保护原键和根运动。见[八批复核](docs/PHASE_FOUR_REVIEW.md)、[用法](BlenderTools/README.md#局部骨链修正)、[实测与恢复](docs/PHASE_FOUR_SUPPORT_IK.md)和[文件交换前置检查](docs/PHASE_FIVE_PREREQUISITES.md)。
@@ -74,6 +76,8 @@ python -B -X utf8 -m BlenderTools help plan_adaptive_support
 python -B -X utf8 -m BlenderTools help plan_support_ik
 python -B -X utf8 -m BlenderTools help exchange_formats
 python -B -X utf8 -m BlenderTools help plan_export
+python -B -X utf8 -m BlenderTools help material_dependencies
+python -B -X utf8 -m BlenderTools help plan_animation_export
 python -B -X utf8 -m BlenderTools help nla_tracks
 python -B -X utf8 -m BlenderTools help nla_strips
 python -B -X utf8 -m BlenderTools help topology

@@ -476,6 +476,27 @@ def compare_exports():
 - `animation` 默认为真。`start`、`end` 默认使用场景范围，显式给出后若不一致会提示冲突。`sample_step` 单位为帧，FBX 支持 0.01 至 100，glTF 和 GLB 接受 1 至 120 的整数并再检查本机构建限制，USD 动画仅支持步长 1。`sampling` 给出目标格点数、末端、实际帧率、采样频率和时长。`KEYS_OFF_GRID` 表示原键落在采样间隙，`END_OFF_GRID` 提醒末端不一定被采到。关闭动画时不生成时间格。
 - 活动槽原键、NLA 和驱动不等同于最终姿势。`IMPORT_FRAME_OFFSET` 提醒检查接收端默认偏移。检查单位比例、非均匀缩放、隐藏状态、未覆盖的修改器和外部图像后，仍需在独立进程对齐时间复读。参见[四种格式实测](../docs/PHASE_FIVE_EXCHANGE.md)。
 
+## 交换依赖与动作
+
+使用本次查询得到的骨架和网格对象 UID。以下三类预检都能在 `batch` 中调用，仅读取当前场景。仅在需要检查外部纹理是否存在时传 `check_files=True`。
+
+```python
+import BlenderTools as bt
+
+def dependencies(mesh_uid, rig_uid, fmt="GLB", check_files=False):
+    return bt.batch([
+        {"tool": "material_dependencies", "args": dict(object_uid=mesh_uid, check_files=check_files)},
+        {"tool": "plan_animation_export", "args": dict(object_uid=mesh_uid, format=fmt)},
+        {"tool": "plan_animation_export", "args": dict(object_uid=rig_uid, format=fmt)},
+        {"tool": "plan_export", "args": dict(format=fmt, check_files=check_files)},
+    ])
+```
+
+- `material_dependencies` 按材质槽和图像节点分页。`total` 计明细行，`materials` 和 `images` 在该对象内按身份去重。沿有效连接回溯活动输出，标记直接关联 `OUTPUT`、组内等不确定路径 `POSSIBLE` 与未接入节点 `UNUSED`。不会加载、渲染、打包或改写图像。已打包或生成图像无需匹配外部单文件。序列、部分打包的多图块、未保存工程的相对路径需单独确认。`EXISTS` 只说明找到普通文件，不能证明可解码或与缓存相同。接入输出的纹理明确缺失时 `MISSING_TEXTURE` 阻断预检。
+- `plan_animation_export` 按对象、数据和形态键所有者列出活动动作与 NLA 条带引用，含静音和未分配槽。`total` 计绑定，`action_total` 按动作 UID 去重，`slot_total` 按动作与槽去重。`key_range` 为槽的动作时间，`strip_range` 为场景时间。`disabled` 仅描述明确的关闭状态。`shape` 检查相对关系、遮罩、静音、驱动与绑定槽的原键，不求最终贡献。未绑定动作不计入。两项新入口均支持 `offset` 和 `limit`，每页 1 至 100 行，默认 20。
+- `plan_export` 的 `dependency_counts` 汇总各对象的绑定、NLA、形态通道、外部与缺失图像数。共享图像在每个引用对象内各计一次。`items` 给出 `textures` 和 `clips` 摘要。详细动作预检描述默认场景策略，当前格式实际选项以 `plan_export` 的 `profile.options` 为准。`MULTIPLE_ACTIONS` 表示同一对象范围存在多个动作，场景采样不保证保留独立片段。
+- FBX 遇到形态键时报告 `FBX_MODIFIERS_DISABLED`，预设在全范围关闭导出时应用网格修改器，需核实其他修改器。纹理使用复制模式，USD 生成相对贴图引用。glTF 和 GLB 默认合并场景动画，`gltf_split_objects=True` 会按对象拆分，接收端可能只激活其中一段。`gltf_native_axes=True` 关闭 Y 向上转换，仅用于核对源轴，不能指定任意轴。比例非 1 时关注 `CHECK_UNITS` 和 `VERIFY_PHYSICAL_SCALE`。参见[四种格式复读差异](../docs/PHASE_FIVE_DEPENDENCIES.md)。
+
 ## 局部骨链修正
 
 当 `plan_adaptive_support` 报告 `MULTI_SUPPORT_CONFLICT` 或根运动必须保留时，可单独调用 `plan_support_ik`。它对指定目标骨尾和直接父骨做两节解析逆运动学，只给目标动作副本的局部 Z 旋转曲线加键。不会自动从根平移切换到 IK，调用者应先核准可调骨链。
