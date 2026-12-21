@@ -26,6 +26,7 @@ from ._nla_time import nla_time
 from ._nla_mix import nla_contributions
 from ._nla_edit import plan_nla_edit
 from ._retarget import plan_retarget, retarget_motion
+from ._transfer import plan_retarget_transfer
 from ._pose import POSE_DEFAULT_FIELDS, POSE_FIELDS, POSE_SPACES, pose_bones
 from ._pose_dependencies import DEPENDENCY_DEFAULT_FIELDS, DEPENDENCY_FIELDS, pose_dependencies
 from ._pose_edit import plan_pose_edit
@@ -68,8 +69,9 @@ PLANNERS["plan_pose_edit"] = plan_pose_edit
 PLANNERS["plan_constraint_edit"] = plan_constraint_edit
 PLANNERS["plan_keyframe_edit"] = plan_keyframe_edit
 PLANNERS["plan_nla_edit"] = plan_nla_edit
+PLANNERS["plan_retarget_transfer"] = plan_retarget_transfer
 QUERIES.update(PLANNERS)
-# 重定向仅做结构核对与运动对照，不注册为 model 可执行的写入计划。
+# 结构核对和运动对照仍是独立查询，只有单独的传递计划可交给 model。
 QUERIES.update(plan_retarget=plan_retarget, retarget_motion=retarget_motion)
 DEFAULT_FIELDS["curve"] = CURVE_DEFAULT_FIELDS
 FIELDS.update(CURVE_FIELDS)
@@ -128,6 +130,12 @@ _EXAMPLES = {
                       "supports": [{"bone": "Child", "point": "TAIL"}], "scale_bone": "Child"},
     "retarget_motion": {"source_uid": 1, "target_uid": 2, "root": "Root",
                         "supports": [{"bone": "Foot.L", "point": "TAIL"}]},
+    "plan_retarget_transfer": {"source_uid": 1, "target_uid": 2, "root": "Root",
+                               "source_action_uid": 3, "source_slot_handle": 1,
+                               "target_action_uid": 4, "target_slot_handle": 2,
+                               "mapping": [{"source": "Root", "target": "Base"},
+                                           {"source": "Child", "target": "Tip"}],
+                               "supports": [{"bone": "Child", "point": "TAIL"}]},
     "nla_strips": {"track_index": 0},
     "nla_time": {"track_index": 0, "strip_index": 0, "frames": [10, 11.5, 15], "action_frame": 2},
     "nla_contributions": {"data_path": "location", "array_index": 0, "frames": [10, 11.5]},
@@ -193,7 +201,7 @@ def help(tool):
         "batch": tool not in WRITES,
         "requires": ("Blender 主线程，当前视图层，模式及目标类型按对应预检" if tool in WRITES
                      else "Blender 主线程，当前视图层的两个不同骨架对象，对象或姿势模式"
-                     if tool in ("plan_retarget", "retarget_motion")
+                     if tool in ("plan_retarget", "retarget_motion", "plan_retarget_transfer")
                      else "Blender 主线程，当前视图层内的对象或姿势模式，已绑定对象动作槽"
                      if tool == "plan_keyframe_edit"
                      else "Blender 主线程，当前视图层的对象或姿势模式，绑定对象槽的普通 NLA 条带"
@@ -227,7 +235,9 @@ def help(tool):
         **({"operations": ["SET", "NORMALIZE"]} if tool == "plan_weight_edit" else {}),
         **({"support_points": ["HEAD", "TAIL"], "max_supports": 32, "time_basis": "SCENE",
             "rest_space": "ARMATURE", "motion_space": "WORLD"}
-           if tool in ("plan_retarget", "retarget_motion") else {}),
+           if tool in ("plan_retarget", "retarget_motion", "plan_retarget_transfer") else {}),
+        **({"operations": ["REPLACE_CURVES"], "interpolation": "LINEAR", "rotation_mode": "XYZ"}
+           if tool == "plan_retarget_transfer" else {}),
         **({"operations": ["COPY", "MOVE"], "time_basis": "ACTION", "channels": [1, 100]}
            if tool == "plan_keyframe_edit" else {}),
         **({"types": list(OBJECT_TYPES)} if tool == "objects" else {}),
@@ -236,7 +246,7 @@ def help(tool):
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
             "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
             "plan_pose_edit", "plan_constraint_edit", "plan_keyframe_edit", "plan_nla_edit",
-            "nla_time", "nla_contributions", "plan_retarget") else {}),
+            "nla_time", "nla_contributions", "plan_retarget", "plan_retarget_transfer") else {}),
         "timeout": "默认 5 秒，范围 (0, 3600]。整批共用，无法抢占宿主调用或已开始的恢复。",
         "example": {"tool": tool, "args": deepcopy(_EXAMPLES[tool])},
     }

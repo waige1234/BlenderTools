@@ -209,6 +209,11 @@ def _cancel(record, phase):
 
 def execute(request, supplied, keep, pending):
     plan, record, changes = assess(request.spec)
+    return execute_copy(plan, record, changes, supplied, keep, pending)
+
+
+def execute_copy(plan, record, changes, supplied, keep, pending):
+    """复用副本、绑定和逆操作。changes 必须由本次重新预检生成。"""
     if supplied != plan:
         raise QueryError("STALE_PLAN", "动作、绑定、现场或参数已变化，请重新预检")
     if not plan["ready"]:
@@ -226,8 +231,13 @@ def execute(request, supplied, keep, pending):
         result = {k: plan[k] for k in ("uid", "action", "operation", "slot_handle", "channels",
                                       "changed_count", "before")}
         result.update(after=after, pose_changed=after["pose_id"] != record["before"]["pose_id"],
-                      source_action_uid=request.spec["action_uid"], copy_action_uid=record["copy"][0][0],
+                      source_action_uid=record["spec"]["action_uid"], copy_action_uid=record["copy"][0][0],
                       protected_verified=True, recovery=None, restored=False)
+        if "transfer" in record:
+            result.update({k: plan[k] for k in ("source_uid", "target_uid", "source_action_uid",
+                           "target_action_uid", "source_slot_handle", "target_slot_handle", "frame_total",
+                           "root_scale", "compensate_rest", "channel_total", "channels_truncated",
+                           "offset", "next_offset", "replaced_keys", "written_keys")})
         digest(result)
         check_time()
         if keep:

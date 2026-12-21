@@ -230,6 +230,9 @@ def check(record, linked, *, partial=False):
     else:
         _require(ad.action_slot and ad.action_slot.handle == spec["slot_handle"]
                  and ad.last_slot_identifier == record["last_slot"])
+    if "transfer" in record:
+        from ._transfer import check_pair
+        check_pair(record["transfer"], state)
     return state, source, copy
 
 
@@ -247,8 +250,9 @@ def _measure(state, action, spec):
         path, index = item["data_path"], item["array_index"]
         curve = mapping[path, index]
         owner, name, prop = targets[path]
-        values = [curve.evaluate(t) for t in times]
-        actual = getattr(owner, prop)[index]
+        # 欧拉求值重挂后可能把 +0.0 表为 -0.0。只规范读数的零，原始键和动作指纹保持精确。
+        values = [curve.evaluate(t) or 0.0 for t in times]
+        actual = getattr(owner, prop)[index] or 0.0
         if not isclose(actual, values[0], abs_tol=2e-5, rel_tol=2e-6):
             raise QueryError("EVALUATION_MISMATCH", "求值通道与当前动作帧不符", **item,
                              expected=values[0], actual=actual)
@@ -268,5 +272,8 @@ def _measure(state, action, spec):
 def verify(record, linked):
     state, source, copy = check(record, linked)
     result = _measure(state, copy if linked else source, record["spec"])
+    if "transfer" in record:
+        from ._transfer import measure_pair
+        measure_pair(record["transfer"], state, result, linked)
     check(record, linked)
     return result

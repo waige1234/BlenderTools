@@ -29,6 +29,7 @@ _STAGES = {
     "keyframe_edit": ("keyframe_edit", {"baseline.blend", "edited.blend"}),
     "nla_edit": ("nla_edit", {"baseline.blend", "nla.blend"}),
     "retarget": ("retarget", {"baseline.blend", "retarget.blend"}),
+    "retarget_transfer": ("retarget_transfer", {"baseline.blend", "transfer.blend"}),
 }
 
 

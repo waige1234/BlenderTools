@@ -53,6 +53,13 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase="animation")
 
+    def test_retarget_transfer_rejects_read_only_sample(self):
+        (self.folder / "twin.blend").rename(self.folder / "transfer.blend")
+        self.result["files"]["transfer.blend"] = self.result["files"].pop("twin.blend")
+        self.assertEqual(len(runner.verify_files(self.folder, self.result, phase="retarget_transfer")), 2)
+        with self.assertRaises(RuntimeError):
+            runner.verify_files(self.folder, self.result, phase="retarget")
+
     def test_retarget_requires_its_own_sample(self):
         with self.assertRaises(RuntimeError):
             runner.verify_files(self.folder, self.result, phase="retarget")

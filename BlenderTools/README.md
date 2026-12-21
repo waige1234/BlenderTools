@@ -304,6 +304,48 @@ def compare_now(args, reference):
 - 可传入最多 32 个 `HEAD` 或 `TAIL` 支撑点。`source_drift` 和 `target_drift` 为三维漂移距离，`*_horizontal` 为世界 XY 距离，`*_dz` 为有符号高度变化。`tolerance` 默认为 0.0001。源点在容差内时，`TARGET_DRIFT` 表示目标超限，`PLANTED` 表示两端均在容差内。`SOURCE_MOVED` 说明源点也移动了。这些标记由指定点的位置得出，不能判断地面接触力。
 - `reference` 使用完整的 `data.sample`。换对象、骨架、静止结构、动作绑定、映射、帧率或场景后重新取样。样本只用于当前文件会话，不冻结所有关键帧、控制器和外部约束。编辑动画或依赖后应重新采集。检查 `REFERENCE_MISMATCH`、`BLOCKED` 和 `INVALID_ARGUMENT`，不要拼接不同样本的字段。
 
+## 跨角色动画传递
+
+在[结构预检](#跨角色重定向预检)通过后，用 `animation(owner="OBJECT", uid=...)` 复核双方当前动作 UID 和实际绑定槽句柄。分别用 `fcurves`、`keyframes` 查看原曲线和时间范围。槽句柄只在所属动作内有意义。
+
+**替换范围**　传递会复制目标原动作，保留它的槽和其他使用者。`REPLACE_CURVES` 会替换副本中列为 `changed` 的整条曲线，**包括源时间范围外的目标旧键**。同一向量按整组处理，未写键的源分量按零参与换算，补偿可能改变其他轴。缺少必要目标轴时会阻止执行，不建新曲线。请逐页核对 `channels` 的路径、分量、原范围、键数和新值范围。`offset`、`limit` 仅控制显示，`changed_count`、`replaced_keys` 和 `written_keys` 始终统计完整计划。
+
+```python
+import BlenderTools as bt
+
+
+def review_transfer(args, source_action_uid, source_slot_handle,
+                    target_action_uid, target_slot_handle):
+    # args 取自上面 start_check 的第一个返回值。
+    params = dict(args, source_action_uid=source_action_uid, source_slot_handle=source_slot_handle,
+                  target_action_uid=target_action_uid, target_slot_handle=target_slot_handle)
+    offset = 0
+    first = None
+    while offset is not None:
+        response = bt.plan_retarget_transfer(**params, offset=offset, limit=20)
+        if not response["ok"]:
+            raise ValueError(response["error"])
+        page = response["data"]
+        print(page["status"], page["warnings"], page["blockers"], page["channels"])
+        if not page["ready"]:
+            return None
+        if first is None:
+            first = page
+        elif page["change_id"] != first["change_id"] or page["before"]["curve_id"] != first["before"]["curve_id"]:
+            raise RuntimeError("现场已变，请重新核对")
+        offset = page["next_offset"]
+    print(first["frame_range"], first["root_scale"], first["replaced_keys"], first["written_keys"])
+    return first
+```
+
+- 默认 `compensate_rest=True`。根骨用骨架空间，子骨用相对直接父骨的静止基。在每个源键上将源旋转转换到目标局部空间，再取连续的 XYZ 欧拉解。根位置也按静止基换轴，按骨架空间长度比缩放一次。`root_scale` 指定正比例时覆盖默认值。对照组可关闭补偿，或另设 `root_scale=1`。注意 `retarget_motion` 仍按骨长基准测量。
+- 仅支持两个不同的本地活动动作、普通单层单片段、根位置与映射骨 XYZ 旋转。源曲线至少两个 LINEAR 键，时刻逐一相同。曲线须常量外推。拒绝目标锁定、缺失分量上的非零静态值、非标准继承、变换缩放、对象父级、约束、驱动和 NLA。原槽外的键、插值与手柄随目标动作复制，原件保持不变。
+- 只把已核准的完整 `READY` 计划交给 `bt.model(plan=plan)`。这是写入预演，默认恢复。`NO_CHANGE` 无需执行，`BLOCKED` 看阻止码，`STALE_PLAN` 需要重查。检查 `before`、`after` 内的 `source_world`、`target_world`、`curves` 和 `pose_id`。`pose_changed` 只说明当前帧的求值差异。
+- 在授权的临时副本里用 `bt.model(plan=plan, keep=True)` 保留切换，立即保管返回的 `data.recovery`。记录 `copy_action_uid`，以新绑定重新取 `retarget_motion` 的参考样本，另测支撑区间的键与键间。返回执行时的帧、子帧、模式和选区，调用 `bt.restore_model(token=token)`。恢复会核对双方原动作、绑定与副本，挂回原件并复核基线后才移除独占副本。冲突时保留凭据和现场，不重放写入。预演恢复中断时也要检查 `error.details` 中的 `recovery`。
+- 凭据只在当前进程、文件和模块会话内有效。重开、卸载、撤销前先恢复。目标原动作若失去最后一个用户，保存再重开可能丢失原动作。另存验收用独立文件，不依赖凭据跨文件恢复。
+
+见[三种传递方案与键间误差](../docs/PHASE_FOUR_RETARGET_TRANSFER.md)。
+
 ## 骨架、集合、姿势与约束
 
 四个入口均为只读，支持活动骨架、精确对象名或对象 UID。先用 `objects` 查身份，避免混用同名对象和数据块。以下示例适用于对象或姿势模式，传入本次核准的骨架 UID 与精确骨名。
