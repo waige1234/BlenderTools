@@ -1,0 +1,174 @@
+"""把源端补采的世界空间读数换算成接收动作的局部通道。只规划新增键。"""
+
+from math import hypot
+
+from ._core import QueryError, checked
+from ._keyframe_values import _EPS, _single
+from ._plans import digest
+from ._retarget_map import _basis, _dot, _vector
+from ._rig import matrix
+from ._rotation_sampling import _unit
+from ._support_keys import _MAX_SAMPLES
+from ._transfer_keys import _stored
+
+
+def _rest(rig, pose):
+    world = matrix(rig.matrix_world @ pose.bone.matrix_local)
+    scale = hypot(*(row[0] for row in world[:3]))
+    if not 0 < scale < float("inf"):
+        raise QueryError("ADAPTIVE_RIG", "接收骨架的世界缩放无效", bone=pose.name)
+    for row in world[:3]:
+        row[:3] = [x/scale for x in row[:3]]
+    axes = _basis(world)
+    if not axes:
+        raise QueryError("ADAPTIVE_RIG", "不支持镜像、剪切或非均匀缩放", bone=pose.name)
+    return axes, scale, [row[3] for row in world[:3]]
+
+
+def _slot(owner, groups):
+    ad = owner.animation_data
+    group = groups[ad.action.session_uid]
+    handle = ad.action_slot_handle
+    rows = {(path, i): points for (h, path, i), points in checked(group["changes"].items()) if h == handle}
+    return handle, rows, group["additions"]
+
+
+def _channels(rig, root, rows):
+    """仅允许根平移、一级叶骨旋转及导入器写出的静态变换。"""
+    bones = {p.name: p for p in checked(rig.pose.bones)}
+    if rig.data.pose_position != "POSE" or root not in bones or len(bones) < 2:
+        raise QueryError("ADAPTIVE_RIG", "需要启用姿势的单根与一级叶骨")
+    static, targets = {}, {}
+    for name, p in checked(bones.items()):
+        parent = p.parent.name if p.parent else None
+        if (parent != (None if name == root else root) or not p.bone.use_local_location
+                or p.rotation_mode != "QUATERNION" or p.constraints
+                or (any(p.lock_location) if name == root else p.lock_rotation_w or any(p.lock_rotation))):
+            raise QueryError("ADAPTIVE_RIG", "请检查接收骨架层级、约束、锁定与旋转模式", bone=name)
+        prop = "location" if name == root else "rotation_quaternion"
+        targets[name] = p.path_from_id(prop)
+        for attr, identity in (("scale", (1, 1, 1)), ("location", (0, 0, 0)),
+                               ("rotation_quaternion", (1, 0, 0, 0))):
+            if attr == prop:
+                continue
+            for i, value in enumerate(identity):
+                if not abs(getattr(p, attr)[i]-value) <= 2e-5:
+                    raise QueryError("ADAPTIVE_RIG", "接收骨架存在额外姿势变换", bone=name, channel=attr)
+                static[p.path_from_id(attr), i] = value
+    # FBX 会额外写入对象自身的静态变换，必须与当前换算基准一致。
+    for attr in ("scale", "location", "rotation_euler", "rotation_quaternion"):
+        for i, value in enumerate(getattr(rig, attr)):
+            static[attr, i] = value
+    expected = {(path, i) for name, path in targets.items() for i in range(3 if name == root else 4)}
+    if not expected <= rows.keys():
+        raise QueryError("ADAPTIVE_CHANNELS", "缺少完整根平移或叶骨四元数通道")
+    for key in checked(rows.keys()-expected):
+        if key not in static or any(row["interpolation"] not in ("LINEAR", "CONSTANT")
+                                    or not abs(row["value"]-static[key]) <= 2e-5 for row in checked(rows[key])):
+            raise QueryError("ADAPTIVE_CHANNELS", "活动槽包含额外通道或变换", path=key[0], index=key[1])
+    return bones, targets
+
+
+def _times(meta, grid, samples):
+    origin, step = grid["target_range"][0], grid["target_step"]
+    previous, times = origin, []
+    if len(samples) > _MAX_SAMPLES:
+        raise QueryError("ADAPTIVE_SAMPLES", "补采时刻数超过上限")
+    for point in checked(samples):
+        source = point["frame"]
+        if type(source) not in (int, float) or not meta["start"] < source < meta["end"]:
+            raise QueryError("ADAPTIVE_SAMPLES", "补采时刻必须在片段内部")
+        index = (source-meta["start"])*meta["subdivisions"]
+        left = int(index)
+        frame = source/(meta["fps"]/meta["fps_base"])*grid["target_rate"]
+        stored = _single(frame)
+        if (index == left or not (index*meta["adaptive"]["stride"]).is_integer()
+                or abs(frame-stored) > _EPS
+                or stored-max(previous, _single(origin+left*step)) <= _EPS
+                or _single(origin+(left+1)*step)-stored <= _EPS):
+            raise QueryError("FRAME_PRECISION", "补采时刻须递增、位于探测网格且远离已有键", frame=source)
+        times.append((stored, left))
+        previous = stored
+    return times
+
+
+def _columns(rows, path, size, count):
+    columns = [rows[path, i] for i in range(size)]
+    if any(len(c) != count or any(r["interpolation"] != "LINEAR" for r in checked(c)) for c in columns):
+        raise QueryError("ADAPTIVE_CHANNELS", "补采通道必须覆盖完整线性网格", path=path)
+    return columns
+
+
+def _rotations(samples, times, name, axes, columns):
+    # 以接收端静止旋转 B 将世界增量换基为 B⁻¹ q B，标量不变，向量投影到静止轴。
+    original = [_unit([r["value"] for r in row])[0] for row in checked(zip(*columns))]
+    if any(_dot(a, b) <= 1e-6 for a, b in checked(zip(original, original[1:]))):
+        raise QueryError("ADAPTIVE_ROTATION", "相邻保留键的四元数符号不连续或旋转接近半圈", bone=name)
+    result = []
+    for point, (frame, left) in checked(zip(samples, times)):
+        q, _ = _unit(point["rotations"][name])
+        local = (q[0], *(_dot(axis, q[1:]) for axis in axes))
+        if _dot(original[left], local) < 0:
+            local = tuple(-x for x in local)
+        previous = result[-1] if result and times[len(result)-1][1] == left else original[left]
+        if min(_dot(previous, local), _dot(local, original[left+1])) <= 1e-6:
+            raise QueryError("ADAPTIVE_ROTATION", "无法与两侧保留键保持四元数符号连续", bone=name, frame=frame)
+        result.append(local)
+    return result
+
+
+def source_plan(rig, mesh, meta, grid, groups):
+    """在已校时的活动槽内规划同一批时刻，原键与非目标槽保持不动。"""
+    adaptive = meta["adaptive"]
+    root, samples = adaptive["root"], adaptive["samples"]
+    times = _times(meta, grid, samples)
+    handle, rows, additions = _slot(rig, groups)
+    bones, targets = _channels(rig, root, rows)
+    leaves = bones.keys()-{root}
+    for point in checked(samples):
+        if not _vector(point["root"], 3) or point["rotations"].keys() != leaves:
+            raise QueryError("ADAPTIVE_SAMPLES", "根位置或补采叶骨集合无效")
+
+    schedule = []
+
+    def add(dest, slot, path, values, size):
+        for i in range(size):
+            extra = {t: _stored(v[i]) for (t, _), v in checked(zip(times, values, strict=True))}
+            if any(value is None for value in extra.values()):
+                raise QueryError("ADAPTIVE_SAMPLES", "补采值无法以单精度存储", path=path)
+            if extra:
+                schedule.append((slot, path, i, list(extra.items())))
+                dest[slot, path, i] = extra
+
+    unit = rig.users_scene[0].unit_settings.scale_length
+    for name in checked(sorted(bones)):
+        axes, scale, origin = _rest(rig, bones[name])
+        path = targets[name]
+        size = 3 if name == root else 4
+        columns = _columns(rows, path, size, grid["count"])
+        if name == root:
+            values = []
+            for point in checked(samples):
+                delta = [v/unit-o for v, o in zip(point["root"], origin)]
+                values.append([_dot(axis, delta)/scale for axis in axes])
+        else:
+            values = _rotations(samples, times, name, axes, columns)
+        add(additions, handle, path, values, size)
+
+    if adaptive["shape"] != meta["shape_animated"]:
+        raise QueryError("ADAPTIVE_CHANNELS", "片段与补采形态绑定不符")
+    if adaptive["shape"]:
+        keys = mesh.data.shape_keys
+        handle, rows, additions = _slot(keys, groups)
+        if not keys.use_relative or len(keys.key_blocks) != 2 or mesh.show_only_shape_key:
+            raise QueryError("ADAPTIVE_CHANNELS", "仅支持单一相对形态动画")
+        block = keys.key_blocks[1]
+        path = block.path_from_id("value")
+        if (keys.reference_key != keys.key_blocks[0] or block.relative_key != keys.reference_key
+                or block.vertex_group or block.lock_shape or block.mute or rows.keys() != {(path, 0)}
+                or any(type(p["shape"]) not in (float, int) or not block.slider_min <= p["shape"] <= block.slider_max
+                       for p in checked(samples))):
+            raise QueryError("ADAPTIVE_CHANNELS", "请检查形态通道、参考键、遮罩、锁定、静音及数值范围")
+        _columns(rows, path, 1, grid["count"])
+        add(additions, handle, path, [(p["shape"],) for p in samples], 1)
+    return dict(inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule))

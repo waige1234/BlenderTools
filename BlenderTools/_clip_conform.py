@@ -6,6 +6,7 @@ from pathlib import Path
 from secrets import token_hex
 
 from . import _exchange_bundle as bundle
+from . import _source_handoff
 from ._action_conform import ActionCopies, action_plan
 from ._changes import _exclusive
 from ._clip_exchange import _objects, _state
@@ -54,7 +55,8 @@ def _metadata(handoff):
                      all(type(x) in (int, float) and isfinite(x) for x in p)
                      for key in ("heads", "tails") for p in meta[key].values()) and
                  all(_positive(length) and isclose(dist(meta["heads"][name], meta["tails"][name]), length)
-                     for name, length in meta["lengths"].items()))
+                     for name, length in meta["lengths"].items())
+                 and ("adaptive" not in meta or _source_handoff.valid(meta)))
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         valid = False
     if not valid:
@@ -175,6 +177,7 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
     leaf.axes 按叶骨报告世界静止轴夹角（弧度）、当前骨尾误差与沿轴恢复源长度后的预计误差（米），
     以及各项最大值和骨名。夹角仅比较骨头到骨尾的方向，无法检测绕骨轴的旋转。
     rotation_tolerance 默认关闭。确认相邻姿势键应走匀速短弧后，传入 1e-6 至 π 弧度开启补偿。
+    使用 adaptive_handoffs 中的补采记录时须关闭 rotation_tolerance，检查 timing.adaptive。
     仅在活动槽同步的线性四元数通道间插键。rotation_max_keys 为所有骨骼合计的新增四元数上限
     （0 至 4096，每个含四个标量键），rotation_max_depth 为每段二分深度上限（0 至 16）。
     timing.rotation 估算校时后局部旋转相对 SLERP 的插值误差，不保证源动画、世界骨尾或蒙皮误差。

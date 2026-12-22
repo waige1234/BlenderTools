@@ -52,7 +52,7 @@ def _conform(data, request, rig, measure, *, inspect=None):
     flipped["handoff"]["digest"] = digest(ref)
     _error(bt.plan_clip_conform(**flipped), "CLIP_RIG")
     scene.frame_set(5)
-    _error(bt.conform_clip(plan=plan), "STALE_PLAN")
+    _error(bt.conform_clip(plan=plan, timeout=60), "STALE_PLAN")
     scene.frame_set(3, subframe=.25)
     preview = success(bt.conform_clip(plan=plan, timeout=120))
     check(preview["restored"] and ids() == original and measure() == data["initial"]
@@ -67,7 +67,7 @@ def _conform(data, request, rig, measure, *, inspect=None):
             data["keys"] = inspect(plan, token)
         scene.frame_set(6)
         try:
-            _error(bt.restore_clip(token=token), "RESTORE_CONFLICT")
+            _error(bt.restore_clip(token=token, timeout=60), "RESTORE_CONFLICT")
             check(ids() == changed and scene.frame_current == 6, "restore overrode conflict")
         finally:
             scene.frame_set(3, subframe=.25)
@@ -80,7 +80,7 @@ def _conform(data, request, rig, measure, *, inspect=None):
 
 
 def _read(fmt, root, profile, name, clock, *, task):
-    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION")
+    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION", "ADAPTIVE")
     clip, = [c for c in CLIPS if c["name"] == name]
     valid = profile in _GRIDS and clock == "60" if intervals else profile in ("raw", "dense") and clock in _CLOCKS
     check(valid and
@@ -111,7 +111,7 @@ def _read(fmt, root, profile, name, clock, *, task):
         ratio = (scene.render.fps/scene.render.fps_base)/fps
         times = _ticks(start, end, intervals, rotation)
         actual = sample.measure(fmt, rig, mesh, times=[f*ratio for f in times], all_bones=True,
-                                precision=task == "PRECISION")
+                                precision=task in ("PRECISION", "ADAPTIVE"))
         for t, row in zip(times, actual["snapshot"]["samples"], strict=True):
             row["frame"], row["received_frame"] = t, row["frame"]
         return actual
@@ -120,7 +120,10 @@ def _read(fmt, root, profile, name, clock, *, task):
     if profile == "dense" or intervals:
         request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
                        filepath=str(path), fps=rate[0], fps_base=rate[1])
-        if rotation:
+        if task == "ADAPTIVE":
+            from blender_adaptive import compare
+            compare(data, request, expected, rig, mesh, measure, _conform)
+        elif rotation:
             from blender_rotation import compare
             check(profile == "x8", "rotation grid")
             if task == "PRECISION":
@@ -147,8 +150,8 @@ def _read(fmt, root, profile, name, clock, *, task):
 
 
 def _exercise(fmt, root, source, case, task):
-    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION")
-    if task == "PRECISION":
+    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION", "ADAPTIVE")
+    if task in ("PRECISION", "ADAPTIVE"):
         import blender_precision as fixture
         profiles, clocks = (("x8", 8),), ("60",)
     elif intervals:
@@ -163,7 +166,7 @@ def _exercise(fmt, root, source, case, task):
 
     def measure():
         return sample.measure(fmt, rig, mesh, times=_ticks(1, 19, intervals, rotation), all_bones=True,
-                              precision=task == "PRECISION")
+                              precision=task in ("PRECISION", "ADAPTIVE"))
 
     before = measure()
     if task == "ROTATION":
@@ -173,6 +176,10 @@ def _exercise(fmt, root, source, case, task):
         fixture.validate_source(case, before["snapshot"])
     params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
     del params["root_bone"]
+    if task == "ADAPTIVE":
+        from blender_adaptive import PROFILES, verify_budget
+        params["adaptive"] = PROFILES
+        verify_budget(params, root, measure, before)
     image_id = files.identity(source)
     readers, outputs = [], {}
 
@@ -188,6 +195,9 @@ def _exercise(fmt, root, source, case, task):
             receipt = result["receipt"]
             output = outputs[profile] = dict(plan=plan, files=receipt["files"])
             stack.callback(cleanup, output, receipt)
+            if task == "ADAPTIVE":
+                output.update(adaptive=result["adaptive"], adaptive_handoffs=result["adaptive_handoffs"],
+                              blocked="SOURCE_BUDGET")
             if n:
                 output["handoffs"] = result["handoffs"]
             check(result["source_restored"] and measure() == before and
@@ -205,8 +215,11 @@ def _exercise(fmt, root, source, case, task):
                     reader.mkdir()
                     (reader/"assets").mkdir()
                     plan = output["plan"]
-                    files._write(reader/"expected.json", dict(files=manifest, fps=plan["review"]["fps_effective"],
-                                 handoff=output.get("handoffs", {}).get(name), options=plan["receiver"]["options"]))
+                    expected = dict(files=manifest, fps=plan["review"]["fps_effective"],
+                                    handoff=output.get("handoffs", {}).get(name), options=plan["receiver"]["options"])
+                    if task == "ADAPTIVE":
+                        expected["adaptive_handoffs"] = {k: v[name] for k, v in output["adaptive_handoffs"].items()}
+                    files._write(reader/"expected.json", expected)
                     data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, 480 if rotation else 240,
                                       variant=":".join((task, profile, name, clock)))
                     check(data["build"] == bpy.app.build_hash.decode() and data["name"] == name, "wrong reader")
@@ -221,7 +234,7 @@ def stage(mode, fmt, root, parts, *, task="FIDELITY"):
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
             return _read(fmt, root, *parts, task=task)
-        if task == "PRECISION":
+        if task in ("PRECISION", "ADAPTIVE"):
             from blender_precision import CASES as allowed
         else:
             allowed = ("COMBINED", "TILTED") if task != "FIDELITY" else ("ALL",)

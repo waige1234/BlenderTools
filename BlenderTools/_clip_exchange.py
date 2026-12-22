@@ -16,6 +16,7 @@ from ._mesh_data import snapshot as mesh_snapshot
 from ._plans import digest, stack
 from ._queries import _host, _invalid, _target, _uid
 from ._rig import matrix
+from . import _source_handoff
 
 
 def _images(bpy, mesh):
@@ -206,7 +207,7 @@ def _handoff(plan, clip, sealed):
 
 
 def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False,
-                       subdivisions=None):
+                       subdivisions=None, adaptive=None):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
@@ -216,6 +217,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     即使所有原键落在网格内也需检查键间。receiver 提供 Blender 复读选项。完整 data 传给 export_clips，
     subdivisions 默认为 None，保持原方案。显式指定 1、2、4 或 8 时按秒校正导出时间，
     每帧采样指定次数，另传递叶骨米制长度。写入限独立后台副本。
+    仅 8 倍可指定 adaptive，按名称提供 1 至 4 档 angle_rad、position_m、skin_m、shape 和
+    max_keys。导出时按 1/128 帧实测姿势与形变，额外时刻通过交接记录应用于接收动作副本。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
                    gltf_native_axes=gltf_native_axes)
@@ -223,12 +226,16 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
 
     if subdivisions is not None and (type(subdivisions) is not int or subdivisions not in (1, 2, 4, 8)):
         _invalid("subdivisions", "须为 1、2、4、8 或 None")
+    if adaptive is not None:
+        request["adaptive"] = _source_handoff.profiles(adaptive, subdivisions)
 
     def read():
         result = prepare()
         bpy, scene, layer = _host()
         reader = _receiver(bpy, format)
         result.update(request=request, guard=None, background=bpy.app.background, receiver=reader)
+        if adaptive is not None:
+            result["adaptive"] = deepcopy(request["adaptive"])
         if subdivisions is not None:
             request["subdivisions"] = result["subdivisions"] = subdivisions
             result["blockers"] = sorted(set(result["blockers"] + dense_blockers(scene, result)))
@@ -365,17 +372,30 @@ def export_clips(*, plan, output, keep=False):
     操作会临时改变范围、时间、根对象位置与比例及场景单位，随后还原并复查。默认核验后清理文件。
     keep=True 才保留，使用同一进程的 restore_exchange(receipt=...) 清理。启用 subdivisions 时，
     将 handoffs 中对应片段的记录与文件一起交给接收端 plan_clip_conform。仅用于可信样本。
+    开启源端补采时查看 adaptive 各档误差，保留时可改用 adaptive_handoffs[档名][片段名]。
+    补采不改变原文件的均匀采样。仅支持纯平移单根、一级旋转叶骨、线性蒙皮和至多一个相对形态。
     """
     if type(keep) is not bool or type(output) is not str or not output or not Path(output).is_absolute():
         _invalid("output", "output 须为新绝对路径，keep 须为布尔值")
     recheck = _validate(deepcopy(plan))
 
     def run():
-        bpy, _, layer = _host()
+        bpy, scene, layer = _host()
         if not bpy.app.background or bpy.data.filepath or bpy.data.is_saved:
             raise QueryError("ISOLATED_BACKGROUND_REQUIRED", "仅允许尚未保存的独立后台副本")
         layer.update()
         current = recheck()
+        extra = None
+        if "adaptive" in current:
+            rig, mesh = _objects(scene, layer, current)
+            try:
+                extra = _source_handoff.collect(bpy, scene, layer, rig, mesh, current)
+            finally:
+                with recovery_scope():
+                    try:
+                        recheck()
+                    except QueryError as exc:
+                        raise QueryError("RESTORE_CONFLICT", "源探测后场景复核失败", reason=exc.code) from exc
         check_time()
         try:
             bundle = Bundle(Path(output))
@@ -392,6 +412,13 @@ def export_clips(*, plan, output, keep=False):
             info = dict(format=current["format"], clips=current["clips"], correction=current["correction"],
                         receiver=current["receiver"],
                         source_restored=True, kept=keep)
+            if extra:
+                enriched = _source_handoff.attach(handoffs, extra)
+                info["adaptive"] = {label: {k: v["stats"] for k, v in rows.items()}
+                                    for label, rows in extra.items()}
+                if keep:
+                    info["adaptive_handoffs"] = enriched
+                check_time()
             if keep:
                 info["receipt"] = bundle.finish()
                 if handoffs:

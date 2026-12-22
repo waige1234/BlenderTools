@@ -1,0 +1,70 @@
+"""同一份八倍采样交换文件，对照四档按源端实测选择的补采记录。"""
+
+from copy import deepcopy
+
+
+def _limits(a, p, s, m):
+    return dict(angle_rad=a, position_m=p, skin_m=s, shape=m, max_keys=128)
+
+
+PROFILES = dict(loose=_limits(.02, .0002, .0002, .02),
+                medium=_limits(.002, .00002, .00002, .002),
+                fine=_limits(.0002, .000002, .000002, .0002),
+                skin=_limits(.3, .005, .00005, .5))
+
+
+def verify_budget(params, root, measure, before):
+    import BlenderTools as bt
+    from blender_clip_exchange import _error
+    from blender_phase_one import check, success
+
+    args = dict(params, subdivisions=8, adaptive=dict(test=dict(PROFILES["fine"], max_keys=0)))
+    plan = success(bt.plan_clip_exchange(**args))
+    path = root/"over-budget"
+    _error(bt.export_clips(plan=plan, output=str(path), keep=True, timeout=120), "SOURCE_BUDGET")
+    check(not path.exists() and measure() == before and success(bt.plan_clip_exchange(**args)) == plan,
+          "failed export affected source")
+
+
+def compare(data, request, expected, rig, mesh, measure, conform):
+    import BlenderTools as bt
+    from BlenderTools._plans import digest
+    from blender_clip_exchange import _error
+    from blender_phase_one import check, success
+    from blender_rotation import _keys, _conflict
+
+    original = _keys(rig, mesh)
+    handoffs = expected["adaptive_handoffs"]
+    check(handoffs.keys() == PROFILES.keys(), "profiles")
+    fine = dict(request, handoff=handoffs["fine"])
+    _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
+    invalid = deepcopy(fine)
+    meta = invalid["handoff"]["meta"]
+    meta["adaptive"]["samples"][0]["frame"] = meta["start"]
+    invalid["handoff"]["digest"] = digest(meta)
+    _error(bt.plan_clip_conform(**invalid), "INVALID_HANDOFF")
+    altered = success(bt.plan_clip_conform(**fine, timeout=60))
+    altered["timing"]["adaptive"]["inserted"] += 1
+    _error(bt.conform_clip(plan=altered, timeout=60), "STALE_PLAN")
+    check(original == _keys(rig, mesh), "negative preflight affected keys")
+    data.update(original_keys=original, variants={}, blocked=["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"])
+
+    def inspect(plan, token):
+        keys = _keys(rig, mesh)
+        if plan["timing"].get("adaptive", {}).get("inserted"):
+            path = rig.pose.bones["Tip"].path_from_id("rotation_quaternion")
+
+            def frames(rows):
+                row, = [r for r in rows if r["path"] == path and r["index"] == 0]
+                return {p[0] for p in row["keys"]}
+
+            _conflict(rig, token, min(frames(keys)-frames(data["variants"]["base"]["keys"])))
+            run["guards_copy"] = True
+        return keys
+
+    for label, handoff in (("base", request["handoff"]), *handoffs.items()):
+        run = dict(initial=data["initial"])
+        conform(run, dict(request, handoff=handoff), rig, measure, inspect=inspect)
+        del run["initial"]
+        check(original == _keys(rig, mesh) and not bt._clip_conform._pending, "key or receipt recovery")
+        data["variants"][label] = run

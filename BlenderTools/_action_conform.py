@@ -1,4 +1,4 @@
-"""接收端按源片段绝对秒数校时，可在活动骨架槽内加密线性四元数键。"""
+"""接收端按源片段绝对秒数校时，按需补偿旋转或插入源端实测值。"""
 
 from math import isfinite
 
@@ -10,6 +10,7 @@ from ._keyframe_state import action_id, isolated
 from ._keyframe_values import _single
 from ._plans import _identity, digest
 from ._rotation_sampling import refine
+from ._source_conform import source_plan
 from ._support_keys import insert
 
 
@@ -152,6 +153,8 @@ def _rotation_plan(rig, handle, group, rotation):
 
 
 def _analyze(rig, mesh, meta, rate, rotation=None):
+    if "adaptive" in meta and rotation is not None:
+        raise QueryError("INVALID_ARGUMENT", "源端补采与匀速短弧旋转补偿不能同时使用")
     grid = _grid(rig, meta, rate)
     groups, bindings, owners = {}, [], []
     for owner in _owners(rig, mesh, meta):
@@ -183,6 +186,8 @@ def _analyze(rig, mesh, meta, rate, rotation=None):
         bindings.append((_identity(owner), uid, handle, ad.last_slot_identifier))
         owners.append(dict(owner_uid=owner.session_uid, action_uid=uid, slot_handle=handle,
                            curves=curves, keys=keys, full_curves=full, received_range=[min(spans), max(spans)]))
+    if "adaptive" in meta:
+        grid["adaptive"] = source_plan(rig, mesh, meta, grid, groups)
     return dict(grid, owners=owners, curves=sum(o["curves"] for o in owners), actions=len(groups),
                 keys=sum(o["keys"] for o in owners)), bindings, groups
 
@@ -222,7 +227,7 @@ def _prepare(bpy, src, group):
                 # 校时会重算自动手柄。以实际校时结果为准，只追加键并排序，防止邻域再次重算。
                 planned, blockers = insert(rows, group["additions"][key])
                 if blockers:
-                    raise QueryError("CHANGE_MISMATCH", "校时结果无法安全插入旋转键", blockers=blockers)
+                    raise QueryError("CHANGE_MISMATCH", "校时结果无法安全插入补偿键", blockers=blockers)
                 rows = insert_points(curve, planned)
             written[key] = digest(rows)
     _require(written.keys() == changes.keys())

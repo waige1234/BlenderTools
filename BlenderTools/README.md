@@ -616,6 +616,34 @@ def compare_clip(rig_uid, mesh_uid, handoff, filepath, measure):
 
 [实机对照](../docs/PHASE_FIVE_PRECISION.md)中，不同的缓动曲线产生了相同的导入键。若目标是保留源运动，先核实匀速短弧是否适合该区间。只在接收端补偿四元数插值会改变键间路径，可能增大相对源动画的误差。
 
+### 按源姿势与蒙皮误差补采
+
+多轴旋转、缓动或局部变形峰值可能落在原键之间。已有源角色时，在独立后台给 `plan_clip_exchange` 传 `subdivisions=8` 和 `adaptive`。预检不切帧。`export_clips` 执行时先在原场景时钟实测姿势、形态和求值顶点，再导出均匀八倍文件。**文件和交接记录需要配套使用**。单独导入 FBX、glTF、GLB 或 USD 只能取得原八倍采样。
+
+```python
+import BlenderTools as bt
+
+profiles = dict(medium=dict(angle_rad=.002, position_m=.00002,
+                            skin_m=.00002, shape=.002, max_keys=128))
+reply = bt.plan_clip_exchange(
+    format="GLB", clips=[dict(name="First", start=1, end=9)],
+    subdivisions=8, adaptive=profiles, timeout=60)
+```
+
+1. 核实 `reply`、`blockers`、`warnings` 和场景选区，按[分片交换流程](#子帧采样与接收端校正)导出。先用默认 `keep=False` 预演。读 `data["adaptive"]["medium"]["First"]` 的 `baseline`、`probes`、`inserted` 和 `triggers`。`before`、`after` 是基于实测姿势和顶点的源端重建误差，`model` 是用每个探测时刻自身的通道值重建时的残差。
+2. 需要复读时，使用新路径并传 `keep=True`。将 `data["adaptive_handoffs"]["medium"]["First"]` 作为接收端 `plan_clip_conform` 的 `handoff`。对照组使用 `data["handoffs"]["First"]`。不要同时启用 `rotation_tolerance`。只传可信来源的记录，摘要不能证明来源。
+3. 读 `timing.adaptive.inserted` 和 `scalar_keys`。接收端按绝对秒换算时间和静止坐标系，在校时后的独立动作副本上为根平移、各叶骨四元数及动态形态同步插入新键。对照原键、世界姿势和蒙皮，特别抽查**未参加选点**的时刻。保留时分别在接收、导出进程用 `restore_clip` 和 `restore_exchange` 恢复。
+
+| 参数 | 范围或含义 |
+| --- | --- |
+| `adaptive` | 默认 `None`。1 至 4 档，档名与片段名采用相同规则。每档必须给出下列五项 |
+| `angle_rad` | 世界完整旋转误差，弧度，1e−6 至 π |
+| `position_m`、`skin_m` | 根位置与全部骨尾、蒙皮顶点的最大距离，各为 1e−6 至 1e6 米 |
+| `shape` | 形态系数绝对误差，1e−6 至 10 |
+| `max_keys` | 每档每片 0 至 256 个新增时刻。所有片段和档位合计不超过 32,768 个新增标量键 |
+
+只支持纯平移单根、一级旋转叶骨、归一化顶点组线性混合蒙皮和至多一个无点组遮罩的相对形态。非零形态须有动画。要求静止坐标可换算、接收通道完整、线性、未锁定，原四元数符号连续。单段按 1/128 帧探测，含端点最多 32,769 个时刻，时刻数乘以顶点数与三倍骨数之和不得超过 100 万。源探测超限、模型不符或补采预算不足会中止，先确认现场与输出，勿自动重发。容限只约束探测时刻的模型误差。见[四格式实测与独立复核](../docs/PHASE_FIVE_ADAPTIVE.md)。
+
 ### 四元数插值补偿
 
 先核实源动作在相邻采样时刻之间适合按匀角速度沿短弧运动。若原动作有缓入缓出、跨越半圈的转动或未采到的峰值，需先检查源曲线并提高导出采样。接收端只知道导入键，无法推断丢失的路径。

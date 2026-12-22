@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第五阶段第九批已实现按源姿势和蒙皮误差补采。** 四种格式沿用八倍采样文件，额外时刻通过配套交接记录写入接收动作副本。参见[使用与恢复](BlenderTools/README.md#按源姿势与蒙皮误差补采)和[四档容限实测](docs/PHASE_FIVE_ADAPTIVE.md)。
+
 **第五阶段第八批已核验帧号精度、多轴旋转与缓动。** `plan_clip_exchange` 新增 `clips[].sampling_risk`，即使所有原键都在网格上，也会提示多轴欧拉运动与非线性插值。参见[检查方法](BlenderTools/README.md#识别键间采样风险)及[四格式分项实测](docs/PHASE_FIVE_PRECISION.md)。
 
 **第五阶段第七批已实现可恢复的四元数插值补偿。** 在 `plan_clip_conform` 中指定 `rotation_tolerance`，可按弧度容限预估插键数量，在接收端动作副本上同步加密 WXYZ。默认关闭。见[操作与限制](BlenderTools/README.md#四元数插值补偿)和[五档容限实测](docs/PHASE_FIVE_ROTATION.md)。

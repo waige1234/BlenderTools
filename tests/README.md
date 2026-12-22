@@ -183,6 +183,17 @@ near = probe(Path("/path/to/blender"), root/"glb-both")
 
 见[实测结果](../docs/PHASE_FIVE_PRECISION.md)、[源路径对照](exchange_precision_source.py)、[帧号分解](exchange_precision_clock.py)和[曲线探测](blender_precision_probe.py)。
 
+## 第五阶段第九批源端补采
+
+[独立后台运行器](../tools/run_adaptive_test.py)继续使用四种格式的 `CONTROL`、`MULTI`、`EASE`、`BOTH` 样本。每次运行用新目录，启动一个源场景和两个独立接收进程。在源端先核对零预算拒绝与恢复，再为两个片段导出同一套八倍文件。按 60 fps 对照仅校时和叶骨恢复的 `base` 与 `loose`、`medium`、`fine`、`skin` 四档。
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --format GLB --case BOTH --output ".local/reports/glb-adaptive-both"
+```
+
+- 用普通 Python 的 `tools.run_adaptive_test.verify(folder, src)` 和该目录 `export.json` 反序列化后的内容复算。见 `validation[片段]["variants"][档名]`。`keys` 核验原活动槽键、附加时刻和标量键，`model` 记录选点，`corrected` 记录实际世界姿势与求值蒙皮。
+- `within` 分别对照源探测时刻 `probes`、未参与选点的 `held_out` 和全部时刻 `all`。`sampled_faithful` 与 `faithful` 沿用固定验收门槛。独立时刻超限时保留实测结果。见[验收说明](../docs/PHASE_FIVE_ADAPTIVE.md)和[键值核验](exchange_adaptive_keys.py)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
