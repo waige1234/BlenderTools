@@ -1,0 +1,152 @@
+"""工厂后台窄峰。保持原场景轨迹，第二段改用两倍缩放的逆向条带。"""
+
+from importlib.util import module_from_spec, spec_from_file_location
+from math import radians
+from pathlib import Path
+
+
+_spec = spec_from_file_location("hint_axes", Path(__file__).with_name("blender_interval_axes.py"))
+axes = module_from_spec(_spec)
+_spec.loader.exec_module(axes)
+check = axes._check
+
+# 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
+CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093)}
+WIDTH = 7/4096
+
+
+def windows(start):
+    # 姿势与形态分开，防止骨架映射错误被形态提示遮住。
+    return (start+3., start+3.5)
+
+
+def audit_times(start, end):
+    """不随被测策略改变。两个已知窄峰另按 1/32768 帧密集复读。"""
+    times = {start+i/256 for i in range((end-start)*256+1)}
+    for left in windows(start):
+        times.update(left+j/32768 for j in range(257))
+    return sorted(times)
+
+
+def _rewrite(curve, extra, reverse):
+    # 只在刚创建的合成曲线上批量填入时间，避免普通 insert 合并近邻。
+    points = curve.keyframe_points
+    values = {p.co.x: p.co.y for p in points}
+    check(len(values) == len(points) and all(p.interpolation == "LINEAR" for p in points), "fixture keys")
+    values.update(extra)
+    ordered = sorted(((5-(t-1)/2 if reverse else t), v) for t, v in values.items())
+    if len(ordered) > len(points):
+        points.add(len(ordered)-len(points))
+    for point, pair in zip(points, ordered, strict=True):
+        point.co = pair
+        point.interpolation = "LINEAR"
+    points.sort()
+    check(all(p.co.x == t and abs(p.co.y-v) < 1e-6 for p, (t, v) in zip(points, ordered)), "key storage")
+
+
+def setup(source, case):
+    import bpy
+    check(case in CASES and bpy.app.background and not bpy.data.filepath and not bpy.data.is_saved,
+          "hint fixture requires isolated source")
+    rig, mesh = axes.setup(source, "TILTED")
+    ad = rig.animation_data
+    strip = ad.nla_tracks[0].strips[0]
+    shape = mesh.data.shape_keys.animation_data.action
+    morph, = shape.layers[0].strips[0].channelbags[0].fcurves
+    paths = {rig.pose.bones["Root"].path_from_id("location"), rig.pose.bones["Tip"].path_from_id("rotation_euler")}
+    strip.use_sync_length = False
+    strip.action_frame_end = 5
+    strip.scale = 2
+    strip.use_reverse = True
+    check((strip.frame_start, strip.frame_end, strip.action_frame_start, strip.action_frame_end) == (11, 19, 1, 5),
+          "NLA range")
+    morph_keys = {}
+    for i, action in enumerate((ad.action, strip.action)):
+        sign = -.5 if i else 1.
+        for curve in action.layers[0].strips[0].channelbags[0].fcurves:
+            extra = {}
+            if curve.data_path in paths:
+                gain = curve.evaluate(5)/sign
+                extra = {4+WIDTH: curve.evaluate(4+WIDTH)+(.5 if not i else -.5)*gain,
+                         4+2*WIDTH: curve.evaluate(4+2*WIDTH)}
+            _rewrite(curve, extra, bool(i))
+        action.update_tag()
+        left = windows(1+10*i)[1]
+        for j in range(3):
+            t = left+j*WIDTH
+            morph_keys[t] = morph.evaluate(t)-(.4 if j == 1 else 0.)
+    _rewrite(morph, morph_keys, False)
+    shape.update_tag()
+    bpy.context.view_layer.update()
+    bpy.context.scene.frame_set(1)
+    return rig, mesh
+
+
+def _motion(t):
+    # 本机构建对接近原键的求值会返回该键值。先换到动作时间判定，
+    # NLA 的二倍缩放只影响骨架，形态键沿场景时间。Side 没有这些窄峰键。
+    def channel(left, scale, index, gain):
+        frame = next((v for v in (left, left+WIDTH, left+2*WIDTH)
+                      if abs(t-v)/scale <= .0001), t)
+        return axes._motion(frame)[index] + gain*max(0., 1-abs(frame-left-WIDTH)/WIDTH)
+    a, b = windows(1 if t < 10 else 11)
+    angles = axes._motion(t)[2]
+    factor = channel(a, 1 if t < 10 else 2, 0, .5 if t < 10 else -.5)
+    # 原形态曲线在 4 和 14 帧也有键，恰与新增姿势峰的左边界重合。
+    shape = axes._motion(a)[1] if abs(t-a) <= .0001 else channel(b, 1, 1, -.4)
+    angles["Tip"] = radians(60*factor)
+    return factor, shape, angles
+
+
+def validate_source(case, snapshot, *, sample_times=None):
+    check(case in CASES, "unknown hint case")
+    axes.validate_source("TILTED", snapshot, ticks=256, motion=_motion, sample_times=sample_times)
+
+
+def prepare(params, case, root):
+    import BlenderTools as bt
+    from blender_phase_one import success
+    from blender_adaptive import LOCAL
+    from blender_clip_exchange import _error
+
+    depth, limit = CASES[case]
+    params.update(adaptive={"fine": LOCAL["fine"]}, local_depth=3, require_independent=True,
+                  key_depth=depth, sample_limit=limit)
+    args = dict(params, subdivisions=8)
+    plan = success(bt.plan_clip_exchange(**args))
+    check(not plan["blockers"] and plan["guard"], plan["blockers"])
+    for clip in plan["clips"]:
+        info = clip["key_hints"]
+        check((info["pose"], info["shape"], info["minimum_samples"]) ==
+              ((2, 2, limit) if depth else (0, 0, limit)), info)
+    short = success(bt.plan_clip_exchange(**dict(args, sample_limit=limit-1)))
+    path = root/"over-limit"
+    check(short["blockers"] == ["SOURCE_SAMPLE_LIMIT"] and not short["guard"], "budget")
+    _error(bt.export_clips(plan=short, output=str(path), keep=True), "PLAN_BLOCKED")
+    check(not path.exists() and success(bt.plan_clip_exchange(**args)) == plan, "budget recovery")
+    return dict(limit=limit-1, blockers=short["blockers"], written=False)
+
+
+def controls(output, rig, mesh, root):
+    """复用同一个八倍文件。用相同的采集、封装函数生成两种对照，保留完整预检和实际源恢复检查。"""
+    import bpy
+    import BlenderTools as bt
+    from BlenderTools import _source_handoff
+    from BlenderTools._core import time_budget
+    from blender_phase_one import success
+
+    context = bpy.context
+    output["controls"] = {}
+    for case in ("BLIND", "KEYS"):
+        args = dict(output["plan"]["request"])
+        refusal = prepare(args, case, root)
+        plan = success(bt.plan_clip_exchange(**args))
+        check(plan["guard"] == output["plan"]["guard"], "source changed before control")
+        with time_budget(180):
+            extra = _source_handoff.collect(bpy, context.scene, context.view_layer, rig, mesh, plan)
+            records = _source_handoff.attach(output["handoffs"], extra)
+        label = case.lower()
+        output["adaptive_handoffs"][label] = records["fine"]
+        output["adaptive"][label] = {k: v["stats"] for k, v in extra["fine"].items()}
+        check(success(bt.plan_clip_exchange(**args)) == plan, "control capture changed source")
+        output["controls"][label] = dict(plan=plan, refusal=refusal)

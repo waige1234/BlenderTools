@@ -56,8 +56,9 @@ def _frames(meta, timing):
     stats, options = adaptive["stats"], adaptive["options"]
     local = stats.get("local", dict(depth=0, regions=[]))
     dense = set(local["regions"])
+    hints = set(stats.get("hints", {}).get("frames", ()))
     _check(type(stride) is int and stride == 16 << local["depth"] and stats["baseline"] == timing["count"]
-           and stats["probes"] == (timing["count"]-1)*16+1+len(dense)*(stride-16),
+           and stats["probes"] == (timing["count"]-1)*16+1+len(dense)*(stride-16)+len(hints),
            "源端探测间隔或数量无效")
     _check(stats["inserted"] == len(samples) == sum(stats["triggers"].values()) <= options["max_keys"]
            and all(0 <= stats["after"][key] <= options[key]
@@ -66,8 +67,8 @@ def _frames(meta, timing):
     for point in samples:
         source = point["frame"]
         _check(type(source) in (float, int) and meta["start"] < source < meta["end"]
-               and source*8 % 1 and source*8*stride % 1 == 0
-               and (source*128 % 1 == 0 or int((source-meta["start"])*8) in dense),
+               and source*8 % 1 and (source in hints or source*128 % 1 == 0 or
+                   (source*8*stride % 1 == 0 and int((source-meta["start"])*8) in dense)),
                "补采点未落在原键间的探测网格")
         frame = _single(source/(meta["fps"]/meta["fps_base"])*timing["target_rate"])
         _check(not frames or frame > frames[-1], "补采时刻重复或倒序")

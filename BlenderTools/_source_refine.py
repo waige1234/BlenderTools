@@ -111,14 +111,14 @@ def _peak(stats, error):
         stats[k] = max(stats[k], error[k])
 
 
-def _verify(rest, root, samples, options):
+def _verify(rest, root, samples, options, *, uniform=True):
     start = samples[0]["frame"]
-    step = (samples[-1]["frame"]-start)/(len(samples)-1)
+    step = (samples[-1]["frame"]-start)/(len(samples)-1) if uniform else None
     rotations, residuals = [], []
     for i, row in checked(enumerate(samples)):
-        if (not _finite(row["frame"]) or step <= 0
-                or i and row["frame"] <= samples[i-1]["frame"]
-                or not isclose(row["frame"], start+i*step, rel_tol=0., abs_tol=step*1e-6)):
+        if not _finite(row["frame"]) or i and row["frame"] <= samples[i-1]["frame"]:
+            raise QueryError("FRAME_PRECISION", "源端探测时刻须严格递增")
+        if uniform and (step <= 0 or not isclose(row["frame"], start+i*step, rel_tol=0., abs_tol=step*1e-6)):
             raise QueryError("FRAME_PRECISION", "源端探测时刻须等间隔递增")
         measured = _read(row, rest, root, options["angle_rad"])
         # 每个候选时刻即使变成键，也必须能重建实际形变。
@@ -131,14 +131,14 @@ def _verify(rest, root, samples, options):
     return rotations, residuals
 
 
-def _select(reference, samples, stride, options):
+def _select(reference, samples, stride, options, *, uniform=True):
     if (type(stride) is not int or stride < 1 or len(samples) < 2 or (len(samples)-1) % stride
             or type(options["max_keys"]) is not int or options["max_keys"] < 0
             or any(not _finite(options[k]) or options[k] <= 0 for k in _METRICS)):
         raise QueryError("INVALID_ARGUMENT", "请核对源端探测步长、容限及补采时刻预算")
     rest = _rest(reference)
     root = reference["root"]
-    rotations, residuals = _verify(rest, root, samples, options)
+    rotations, residuals = _verify(rest, root, samples, options, uniform=uniform)
     model, before = dict.fromkeys(_METRICS, 0.), dict.fromkeys(_METRICS, 0.)
     for i, error in checked(enumerate(residuals)):
         _peak(model, error)
@@ -157,7 +157,9 @@ def _select(reference, samples, stride, options):
             peak = dict.fromkeys(_METRICS, 0.)
             worst = 1.
             for i in checked(range(lo+1, hi)):
-                t = (i-lo)/(hi-lo)
+                # 精确提示会改变局部候选间距。此时用实测帧号求插值比例。
+                t = ((i-lo)/(hi-lo) if uniform else
+                     (samples[i]["frame"]-left["frame"])/(right["frame"]-left["frame"]))
                 q = {n: _nlerp(rotations[lo][n], b, t) for n, b in end.items()}
                 q[root] = _IDENTITY
                 position = _lerp(left["root"], right["root"], t)

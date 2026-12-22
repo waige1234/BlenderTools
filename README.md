@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第五阶段第十一批新增源动作与 NLA 键时刻提示。** 可在有限求值预算内定位窄峰，按真实时间选键并独立复核。参见[参数和预算](BlenderTools/README.md#源键提示与窄峰复核)及[四格式实测](docs/PHASE_FIVE_HINTS.md)。
+
 **第五阶段第十批已加入高曲率区间局部探测和独立残差复核。** `plan_clip_exchange` 的 `local_depth` 控制局部密度，`require_independent` 可在未参与选点的时刻超限时阻止文件写入。参见[调用和保护](BlenderTools/README.md#局部加密与独立残差复核)及[四格式验收](docs/PHASE_FIVE_LOCAL.md)。
 
 **第五阶段第九批已实现按源姿势和蒙皮误差补采。** 四种格式沿用八倍采样文件，额外时刻通过配套交接记录写入接收动作副本。参见[使用与恢复](BlenderTools/README.md#按源姿势与蒙皮误差补采)和[四档容限实测](docs/PHASE_FIVE_ADAPTIVE.md)。

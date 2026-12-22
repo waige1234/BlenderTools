@@ -206,6 +206,18 @@ python -B -X utf8 tools/run_adaptive_test.py --local --blender "/path/to/blender
 
 `validation[片段]["variants"][档名]["corrected"]` 分列 `on_grid`、`probes`、`held_out`、`legacy` 和 `dense_only`。后两者分别是原 1/256 帧对照与加密区内的新独立时刻。无加密区时 `dense_only` 为 `None`。源端模型复核与接收端实际误差分别查看 `model.independent` 和 `within`。另见[实测与限制](../docs/PHASE_FIVE_LOCAL.md)。
 
+## 第五阶段第十一批窄峰定位
+
+运行[补采对照](../tools/run_adaptive_test.py)时指定 `--case GUIDED`。每个格式都使用全新目录。每轮在离线工厂后台创建一段活动动作和一段反向两倍缩放的 NLA，并用两个新进程复读。
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --format GLB --case GUIDED --output ".local/reports/guide-glb"
+```
+
+- 每段导出一个八倍文件。`base` 仅校时和恢复叶骨，`fine` 使用公开导出结果中的三级邻域提示。`blind` 关闭提示，`keys` 只加源键。两项对照经相同的预检、源采集和交接封装函数生成，复用同一个文件及其摘要。四种处理逐次预演、保留和恢复。
+- 用 `verify(folder, src)` 从原始导出及导入读数复算。每段的 `corrected.all` 都包含相同的 2,557 对读数。`legacy` 复查 1/256 帧网格，`probes` 与 `held_out` 复查各策略候选与中点。`unseen` 只含两者均未使用的额外时刻。`hinted` 和 `near_hints` 另列新增候选与相邻中点。各策略的独立中点集合不同，横向对照用相同的实际帧号。
+- [样本](blender_hint_fixture.py)用已知源运动独立复核两段骨架、形态及蒙皮。[实测及限制](../docs/PHASE_FIVE_HINTS.md)记录了窄峰附近的误差。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

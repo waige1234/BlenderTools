@@ -23,18 +23,19 @@ GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
 SPANS = {"First": (1, 9), "Return": (11, 19)}
 
 
-def _check_clip(output, fmt, clip, original, n):
+def _check_clip(output, fmt, clip, original, n, *, reverse=False):
     name = original["name"]
     start, end = SPANS[name]
     plan = output["plan"]
     require(all(clip[k] == original[k] for k in ("name", "kind", "action", "slot", "action_range", "scene_range"))
-            and clip["scene_range"] == [start, end] and clip["action_range"] == [1, 9]
+            and clip["scene_range"] == [start, end]
+            and clip["action_range"] == ([5, 1] if reverse and name == "Return" else [1, 9])
             and clip["kind"] == ("ACTIVE" if name == "First" else "NLA")
             and clip["file_range"] == [start*n, end*n] and clip["sample_count"] == 8*n+1
             and clip["seconds"] == [t/plan["review"]["fps_effective"] for t in (start, end)],
             "片段来源、范围或秒数不符")
     # 四个动态骨架通道和一个形态通道，每条新增一个窄峰及右侧四分之一帧保护键。
-    count = {1: 3, 2: 3, 4: 1, 8: 0}[n]
+    count = 2 if reverse else {1: 3, 2: 3, 4: 1, 8: 0}[n]
     grid = clip["off_grid"]
     require(grid["pose"]["count"] == 4*count and grid["shape"]["count"] == count
             and ("CLIP_KEYS_OFF_GRID" in plan["warnings"]) == bool(count), "脱离网格的原键数量不符")
@@ -47,7 +48,7 @@ def _check_clip(output, fmt, clip, original, n):
             and all(meta[k] == plan["review"][k] for k in ("fps", "fps_base")), "交接记录错误")
 
 
-def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases=fixture.CASES):
+def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases=fixture.CASES, reverse=False):
     fmt, outputs = src["format"], src["outputs"]
     require(src["ok"] and src["mode"] == "export" and src["restored"] and src["build"]
             and fmt in _SUFFIX and src["case"] in cases and outputs.keys() == grids.keys()
@@ -82,7 +83,7 @@ def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases
                     for k, v in output["files"].items()), "文件清单或回收异常")
         removed.extend(profile+"/"+k for k in clean["removed"])
         for clip, original in zip(plan["clips"], first["clips"], strict=True):
-            _check_clip(output, fmt, clip, original, n)
+            _check_clip(output, fmt, clip, original, n, reverse=reverse)
     return fps, sorted(removed)
 
 

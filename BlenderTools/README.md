@@ -664,6 +664,31 @@ reply = bt.plan_clip_exchange(
 - `require_independent` 默认 `False`，复核超限时报告读数，仍允许导出。设为 `True` 要求 `local_depth` 非零，并在任一档任一段超限时以 `SOURCE_RESIDUAL` 拒绝整次导出。查看 `error.details` 中的 `clip`、`profile`、`options` 和 `stats`。预算不足会先返回 `SOURCE_BUDGET`，不保留部分结果。
 - 选择保留时仍需将 `adaptive_handoffs` 中相应的单段记录交给接收进程。源端残差是用实测姿势和顶点检查插值模型的结果。导入后的时间精度、骨骼坐标转换和实际形变须再次复读。单独的文件仍是八倍均匀采样。参见[局部加密实测](../docs/PHASE_FIVE_LOCAL.md)。
 
+### 源键提示与窄峰复核
+
+对挤在两个采样时刻之间的尖峰，可在 `local_depth` 基础上加 `key_depth`。先用预检查看每段的 `key_hints`，再决定是否加密。
+
+```python
+import BlenderTools as bt
+
+reply = bt.plan_clip_exchange(
+    format="GLB", clips=[dict(name="Return", start=11, end=19)],
+    subdivisions=8, local_depth=3, key_depth=3, sample_limit=4097,
+    require_independent=True,
+    adaptive=dict(fine=dict(angle_rad=.0002, position_m=.000002,
+                            skin_m=.000002, shape=.0002, max_keys=256)),
+    timeout=60)
+if reply["ok"]:
+    plan = reply["data"]
+    print(plan["blockers"], [c.get("key_hints") for c in plan["clips"]])
+```
+
+- `key_depth=0` 默认关闭。1 加入落在 1/128 格外的源关键帧时刻。2 和 3 将含提示的每个 1/128 帧小区间按提示切开，分别二等分或四等分各段。所有时刻与曲率候选合并去重，按真实时间在保留键之间插值。提示仅用于定位，通道值来自依赖图实测。提示可能不被选为新增键。
+- 骨架按片段实际绑定槽读取。普通单次 NLA 条带按偏移、缩放和反向设置做逆查，再正查核对。形态活动动作直接用场景时间。重复、动画时间、多条带混合等仍受交换预检限制。无法精确表示的新增时刻或中点返回 `FRAME_PRECISION`。
+- `key_hints.pose`、`shape` 和 `count` 分别统计骨架、形态和两者合并去重后的格外时刻。`examples` 最多八项，示例含动作帧和场景帧。`minimum_samples` 是每段至少需要的候选加独立中点数，曲率加密可能继续增加。自定义 `sample_limit` 需开启局部探测，上限和默认值均为 32,769。低于下限时预检列出 `SOURCE_SAMPLE_LIMIT`，实际求值预算超限也会在写文件前停止。`max_keys` 仍是每段每档新增时刻上限。
+- 导出后查看 `adaptive[档名][片段名]` 的 `hints.keys`、`hints.frames` 和 `hints.limit`。前两项分别是映射后的格外源键和扣除已有局部候选后额外实测的候选。按最终候选之间的中点复核，旧中点可能成为新候选或被替换。
+- `require_independent=True` 约束源端实测中点。接收端在另一时钟上取样，快速变化的通道在键附近仍可能超差。见[四格式窄峰对照](../docs/PHASE_FIVE_HINTS.md)。
+
 ### 四元数插值补偿
 
 先核实源动作在相邻采样时刻之间适合按匀角速度沿短弧运动。若原动作有缓入缓出、跨越半圈的转动或未采到的峰值，需先检查源曲线并提高导出采样。接收端只知道导入键，无法推断丢失的路径。

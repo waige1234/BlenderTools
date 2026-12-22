@@ -100,6 +100,19 @@ class SourceSamples(TestCase):
         return source.capture_extra(self.bpy, self.scene, self.layer, self.rig, self.mesh,
                                     dict(start=start, end=start+1), frames, ref, prior_count)
 
+    def test_irregular_frames_require_representable_midpoints_before_capture(self):
+        ref = source._reference(self.scene, self.rig, self.mesh)
+        def probe(frames):
+            return source.capture_extra(self.bpy, self.scene, self.layer, self.rig, self.mesh,
+                                        dict(start=11, end=12), frames, ref, 129, irregular=True)
+        with self.assertRaises(QueryError) as ex:
+            probe([11+7/32768, 11+7/4096+2**-21])
+        self.assertEqual(ex.exception.code, "FRAME_PRECISION")
+        self.assertFalse(self.times)
+        frames = [11+7/32768, 11+7/4096, 11+21/8192]
+        self.assertEqual([r["frame"] for r in probe(frames)], frames)
+        self.assertEqual(self.times, frames+[3.375])
+
     def test_local_times_mixed_density_and_recovery(self):
         ref, rows = self.capture()
         self.times.clear()

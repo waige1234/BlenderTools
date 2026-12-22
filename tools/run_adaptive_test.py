@@ -1,4 +1,4 @@
-"""比较八倍对照和源端补采。--local 启用局部加密、中严两档和独立半格复核。"""
+"""比较八倍对照和源端补采。--local 开启曲率探测。--case GUIDED 比较窄峰的三个候选预算。"""
 
 import argparse
 from datetime import datetime, timezone
@@ -23,6 +23,7 @@ profiles = settings.PROFILES
 local_metrics = _helper("exchange_local_metrics")
 verify_keys = _helper("exchange_adaptive_keys").verify
 source_metrics = precision.source_metrics
+hint_fixture = _helper("blender_hint_fixture")
 
 
 def _readings(src, dst, start, end):
@@ -72,16 +73,35 @@ def _samples(handoff, expected, stats, options, source, grid=None):
             b = source_metrics._quat(row["pose"][name])
             require(2*source_metrics._arc(a, b)[1] < 1e-6, "交接与实测世界旋转不同")
     if grid:
-        require(stats["local"] == grid and stats["independent"]["within"] is True,
+        require(stats["local"] == {k: grid[k] for k in ("regions", "depth")}
+                and stats.get("hints", {}).get("frames", []) == grid.get("hints", [])
+                and stats["independent"]["within"] is True,
                 "局部区间或源端独立复核不符")
         local_metrics.check_model(source, adaptive)
 
 
-def _measure(data, source, output, inputs, name, timing, start, end, grid=None):
+def _sections(start, audit):
+    """按已知样本几何划分，和实际保留了哪些键无关。两侧各有一段斜坡。"""
+    def at(divisor, indices):
+        return {left+j*7/(4096*divisor) for left in (start+3, start+3.5) for j in indices}
+
+    corners = at(1, range(3))
+    adjacent = {t for t in audit for k in corners
+                if 0 < abs(t-k) <= (.0002 if start == 11 and k < 14.25 else .0001)}
+    return dict(corners=corners, quarters=at(4, range(1, 8, 2)), eighths=at(8, range(1, 16, 2)),
+                adjacent=adjacent)
+
+
+def _measure(data, source, output, inputs, name, timing, start, end, grid=None, *, audit=None):
     runs, results = data["variants"], {}
     limits = settings.LOCAL if grid else profiles
-    compare = partial(local_metrics.readings, **grid) if grid else _readings
-    require(output["plan"]["adaptive"] == limits and (grid or output["blocked"] == "SOURCE_BUDGET")
+    declared = limits
+    sections = {}
+    if audit is not None:
+        sections = _sections(start, audit)
+        declared = {"fine": settings.LOCAL["fine"]}
+        limits = dict.fromkeys(("fine", "blind", "keys"), declared["fine"])
+    require(output["plan"]["adaptive"] == declared and (grid or output["blocked"] == "SOURCE_BUDGET")
             and runs.keys() == limits.keys() | {"base"}
             and data["blocked"] == ["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"]
             and inputs["adaptive_handoffs"] == {k: output["adaptive_handoffs"][k][name] for k in limits},
@@ -89,12 +109,21 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None):
     original, control = data["original_keys"], runs["base"]
     for label, run in runs.items():
         handoffs, stats = output["handoffs"], None
+        if audit is not None:
+            stats_grid = output["adaptive"]["blind" if label == "base" else label][name]
+            grid = dict(stats_grid["local"], hints=stats_grid.get("hints", {}).get("frames", []))
+        compare = partial(local_metrics.readings, **grid, audit=audit, sections=sections) if grid else _readings
         if label == "base":
             keys = rotation.verify_keys(original, run["keys"], run["keys"], run["plan"]["timing"])
         else:
             handoffs = output["adaptive_handoffs"][label]
             stats = output["adaptive"][label][name]
-            _samples(handoffs[name], output["handoffs"][name], stats, limits[label], source["snapshot"], grid)
+            snapshot = source["snapshot"]
+            if audit is not None:
+                # 更密的复读只供验收。模型核算只使用该策略真正访问过的候选和中点。
+                used = set(local_metrics.times(start, end, **grid))
+                snapshot = dict(snapshot, samples=[r for r in snapshot["samples"] if r["frame"] in used])
+            _samples(handoffs[name], output["handoffs"][name], stats, limits[label], snapshot, grid)
             keys = verify_keys(original, control, run, handoffs[name])
             require(not keys["inserted"] or run.get("guards_copy"), "未验证新增键冲突")
         actual = base._corrected(dict(data, **run), source, dict(output, handoffs=handoffs),
@@ -105,6 +134,9 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None):
         subsets = ["all", "probes", "held_out"]
         if grid:
             subsets.extend(("legacy", "dense_only"))
+        if audit is not None:
+            subsets.extend(k for k in ("hinted", "near_hints", "unseen") if k in actual)
+            subsets.extend(sections)
         within = {k: _within(actual[k], limits[label]) if stats and actual[k] else None for k in subsets}
         results[label] = dict(keys=keys, model=stats, corrected=actual, within=within, restored=True, **status)
     return results
@@ -134,12 +166,55 @@ def _local_source(case, output, name, source, start, end):
     return dict(source, snapshot=snapshot), grid
 
 
+def _hint_source(output, name, original, start, end):
+    """三种策略共用同一份文件和密集复读。分别核对动作时间与场景时间。"""
+    audit = hint_fixture.audit_times(start, end)
+    rows = output["measured"][name]
+    require([r for r in rows if r["frame"]*256 % 1 == 0] == original["snapshot"]["samples"],
+            "独立复读改变原网格")
+    source = dict(original, snapshot=dict(original["snapshot"], samples=rows))
+    hint_fixture.validate_source("GUIDED", source["snapshot"], sample_times=audit)
+    wanted = [a+j*7/4096 for a in (start+3, start+3.5) for j in (1, 2)]
+    require(output["blocked"] == "SOURCE_SAMPLE_LIMIT", "缺少预算拒绝")
+    for label, case in (("blind", "BLIND"), ("keys", "KEYS"), ("fine", "GUIDED")):
+        depth, limit = hint_fixture.CASES[case]
+        record = output if label == "fine" else output["controls"][label]
+        plan, failure = record["plan"], record["refusal"]
+        clip, = [c for c in plan["clips"] if c["name"] == name]
+        info = clip["key_hints"]
+        model = output["adaptive"][label][name]
+        require(all(plan[k] == output["plan"][k] for k in ("reference", "guard", "receiver", "adaptive"))
+                and not plan["blockers"] and plan["require_independent"] and plan["local_depth"] == 3
+                and (plan["key_depth"], plan["sample_limit"]) == (depth, limit)
+                and model["local"] == dict(regions=[], depth=3) and model["independent"]["within"]
+                and model["probes"]+model["independent"]["count"] == info["minimum_samples"] == limit
+                and failure == dict(limit=limit-1, blockers=["SOURCE_SAMPLE_LIMIT"], written=False),
+                "候选与独立复核预算不符")
+        if not depth:
+            require("hints" not in model and not info["count"], "对照意外使用提示")
+            continue
+        hints = model["hints"]
+        require(hints["keys"] == wanted and hints["depth"] == depth and hints["limit"] == limit
+                and (info["count"], info["pose"], info["shape"]) == (4, 2, 2)
+                and [r["scene_frame"] for r in info["examples"]] == wanted
+                and [r["owner"] for r in info["examples"]] == ["pose", "pose", "shape", "shape"]
+                and (name == "First" or clip["reverse"] and clip["scale"] == 2), "提示来源、时间或数量异常")
+        for r in info["examples"]:
+            t = r["scene_frame"]
+            expected = 5-(t-11)/2 if name == "Return" and r["owner"] == "pose" else t
+            require(r["action_frame"] == expected, "条带逆查或形态时钟错误")
+    return source, audit
+
+
 def verify(folder, src):
     """从源、原始导入和每组保持期间的读数重算。保真不通过的样本仍保留损耗。"""
-    fps, removed = intervals._source(folder, src, grids={"x8": 8},
-                                     validate=fixture.validate_source, cases=fixture.CASES)
+    guided = src["case"] == "GUIDED"
+    sample = hint_fixture if guided else fixture
+    fps, removed = intervals._source(folder, src, grids={"x8": 8}, reverse=guided,
+                                     validate=sample.validate_source, cases=sample.CASES)
     output = src["outputs"]["x8"]
-    precision._risks(output["plan"], src["case"])
+    if not guided:
+        precision._risks(output["plan"], src["case"])
     readers = src["readers"]
     require(len(readers) == 2 and {r["name"] for r in readers} == intervals.SPANS.keys()
             and all((r["profile"], r["clock"]) == ("x8", "60") for r in readers), "独立片段复读记录不完整")
@@ -153,22 +228,26 @@ def verify(folder, src):
         start, end = intervals.SPANS[name]
         original = base.cut(src["before"], start, end)
         timing = base._timing(data["timing"], src["format"], start, end, fps, 8)
-        grid = None
-        if "local_depth" in output["plan"]:
+        grid = audit = None
+        if guided:
+            original, audit = _hint_source(output, name, original, start, end)
+            grid = dict(depth=3, regions=[])
+            initial = local_metrics.readings(original, data["initial"], start, end, **grid, audit=audit)
+        elif "local_depth" in output["plan"]:
             original, grid = _local_source(src["case"], output, name, original, start, end)
             initial = local_metrics.readings(original, data["initial"], start, end, **grid)
         else:
             initial = rotation.metrics.rotation_metrics(original, data["initial"], start, end)
         require(initial["time_max"] < 1e-7, "导入时刻未按绝对秒对齐")
         inputs = json.loads((folder/("read-x8-"+name+"-60")/"expected.json").read_bytes())
-        results = _measure(data, original, output, inputs, name, timing, start, end, grid)
+        results = _measure(data, original, output, inputs, name, timing, start, end, grid, audit=audit)
         validation[name] = dict(initial=initial, timing=timing, variants=results)
     return dict(format=src["format"], case=src["case"], build=src["build"], processes=pids,
                 validation=validation, removed=removed)
 
 
 def run(blender, output, fmt, case, *, timeout=1200, local=False):
-    if (fmt not in _SUFFIX or case not in fixture.CASES or type(timeout) is not int or type(local) is not bool
+    if (fmt not in _SUFFIX or case not in (*fixture.CASES, "GUIDED") or type(timeout) is not int or type(local) is not bool
             or not 1 <= timeout <= 3600):
         raise ValueError("格式、样本或超时无效")
     exe = blender.resolve(strict=True)
@@ -177,7 +256,8 @@ def run(blender, output, fmt, case, *, timeout=1200, local=False):
     (root/"assets").mkdir()
     started = datetime.now(timezone.utc).isoformat()
     base._write(root/"start.json", dict(utc=started, fmt=fmt, case=case))
-    src, ms = _stage(exe, root, "export", fmt, 1, timeout, variant=("LOCAL:" if local else "ADAPTIVE:")+case)
+    task = "HINT" if case == "GUIDED" else "LOCAL" if local else "ADAPTIVE"
+    src, ms = _stage(exe, root, "export", fmt, 1, timeout, variant=task+":"+case)
     base._write(root/"elapsed.json", dict(ms=ms))
     result = dict(verify(root, src), started_utc=started, elapsed_ms=ms)
     base._write(root/"receipt.json", result)
@@ -190,7 +270,7 @@ if __name__ == "__main__":
     parser.add_argument("--blender", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--format", choices=_SUFFIX, required=True)
-    parser.add_argument("--case", choices=fixture.CASES, required=True)
+    parser.add_argument("--case", choices=(*fixture.CASES, "GUIDED"), required=True)
     parser.add_argument("--local", action="store_true", help="三级局部加密，独立复核通过后导出")
     args = parser.parse_args()
     result = run(args.blender, args.output, args.format, args.case, local=args.local)

@@ -4,11 +4,12 @@ from math import hypot, isfinite, pi
 
 from ._core import QueryError, checked
 from ._exchange_bundle import valid_name
+from ._keyframe_values import _single
 from ._plans import digest
 from ._queries import _invalid
 from ._source_refine import refine
 from ._source_samples import capture, capture_extra
-from . import _source_local
+from . import _source_hints, _source_local
 
 _STRIDE = 16
 _LIMITS = dict(angle_rad=pi, position_m=1e6, skin_m=1e6, shape=10.)
@@ -33,21 +34,67 @@ def profiles(value, subdivisions):
     return {name: row.copy() for name, row in value.items()}
 
 
+def _neighbours(keys, depth):
+    """仅细分含映射键的 1/128 小段。两键间的公共子段只处理一次。"""
+    cells = {}
+    for t in checked(keys):
+        cells.setdefault(int(t*128), []).append(t)
+    steps = 1 << (depth-1)
+    frames = []
+    for i, group in checked(cells.items()):
+        bounds = [i/128, *group, (i+1)/128]
+        for a, b in zip(bounds, bounds[1:]):
+            frames.extend(a+(b-a)*j/steps for j in range(1, steps))
+            if b != bounds[-1]:
+                frames.append(b)
+    return frames
+
+
+def _hint_times(rig, mesh, plan, clip):
+    depth = plan["key_depth"]
+    keys, info = _source_hints.mapping(rig, mesh, plan, clip) if depth else (
+        [], dict(count=0, pose=0, shape=0, examples=[]))
+    frames = _neighbours(keys, depth) if keys else []
+    minimum = (clip["end"]-clip["start"])*256+1+2*len(frames)
+    return keys, frames, dict(info, minimum_samples=minimum)
+
+
+def review_budget(rig, mesh, plan):
+    """预检只看键时刻，不切帧。三点曲率可能使最终开销高于下限。"""
+    for clip in plan["clips"]:
+        _, _, info = _hint_times(rig, mesh, plan, clip)
+        clip["key_hints"] = info
+        if info["minimum_samples"] > plan["sample_limit"] and "SOURCE_SAMPLE_LIMIT" not in plan["blockers"]:
+            plan["blockers"].append("SOURCE_SAMPLE_LIMIT")
+
+
 def _local_grid(bpy, scene, layer, rig, mesh, plan, clip, ref, coarse):
     depth = plan["local_depth"]
     regions = _source_local.regions(ref, coarse, plan["adaptive"].values())
     active = set(regions)
     strides = [_STRIDE << (depth if i in active else 0) for i in range((clip["end"]-clip["start"])*8)]
-    if 2*sum(strides)+1 > 32769:
-        raise QueryError("SOURCE_SAMPLE_LIMIT", "局部探测与独立复核超过单段时刻上限")
-    extra = []
-    for i, stride in checked(enumerate(strides)):
-        # 偶数位置是候选，奇数位置只作独立复核。原 1/128 格点不再切帧。
-        step = 2*stride//_STRIDE
-        extra.extend(clip["start"]+i/8+j/(16*stride) for j in range(1, 2*stride) if j % step)
-    added = capture_extra(bpy, scene, layer, rig, mesh, clip, extra, ref, len(coarse))
+    limit = plan.get("sample_limit", 32769)
+    detail, hints = None, []
+    if plan.get("key_depth"):
+        keys, frames, info = _hint_times(rig, mesh, plan, clip)
+        if info != clip["key_hints"]:
+            raise QueryError("STALE_PLAN", "源键提示与预检不一致")
+        hints = _additional(frames, clip["start"], strides)
+        detail = dict(depth=plan["key_depth"], keys=keys, frames=hints, limit=limit)
+    total = 2*(sum(strides)+len(hints))+1
+    if total > limit:
+        raise QueryError("SOURCE_SAMPLE_LIMIT", "局部探测与独立复核超过单段时刻上限",
+                         clip=clip["name"], samples=total, limit=limit)
+    candidates, independent = _source_local.timeline(clip["start"], strides, hints)
+    extra = sorted(t for t in candidates+independent if t*128 % 1)
+    kwargs = dict(irregular=True) if hints else {}
+    added = capture_extra(bpy, scene, layer, rig, mesh, clip, extra, ref, len(coarse), **kwargs)
     rows = sorted(coarse+added, key=lambda r: r["frame"])
-    return rows[::2], rows[1::2], strides, dict(depth=depth, regions=regions)
+    return rows[::2], rows[1::2], strides, dict(depth=depth, regions=regions), detail
+
+
+def _additional(frames, start, strides):
+    return [t for t in checked(frames) if t*8*strides[int((t-start)*8)] % 1]
 
 
 def collect(bpy, scene, layer, rig, mesh, plan):
@@ -59,15 +106,18 @@ def collect(bpy, scene, layer, rig, mesh, plan):
         depth = plan.get("local_depth", 0)
         held = []
         if depth:
-            samples, held, strides, grid = _local_grid(bpy, scene, layer, rig, mesh, plan, clip, ref, samples)
+            samples, held, strides, grid, detail = _local_grid(bpy, scene, layer, rig, mesh, plan, clip, ref, samples)
         root = ref["root"]
         shape = plan["reference"]["shape_animated"]
         if not shape and any(row["shape"] for rows in (samples, held) for row in checked(rows)):
             raise QueryError("UNSUPPORTED_SOURCE", "非零形态须具备已绑定的动画通道")
         for label, options in checked(plan["adaptive"].items()):
             if depth:
-                indices, stats = _source_local.select(ref, samples, held, strides, options)
+                indices, stats = _source_local.select(ref, samples, held, strides, options,
+                                                      hints=detail["frames"] if detail else ())
                 stats["local"] = grid
+                if detail:
+                    stats["hints"] = detail
                 if plan["require_independent"] and not stats["independent"]["within"]:
                     raise QueryError("SOURCE_RESIDUAL", "独立时刻复核超限，未写交换文件",
                                      clip=clip["name"], profile=label, options=options, stats=stats)
@@ -113,6 +163,30 @@ def _local_stats(data, start, base):
         return False
     active = set(regions)
     count = (base-1)*_STRIDE+len(active)*(stride-_STRIDE)
+    midpoints, hints = None, set()
+    if "hints" in stats:
+        info = stats["hints"]
+        if (type(info) is not dict or info.keys() != {"keys", "frames", "depth", "limit"}
+                or type(info["depth"]) is not int or not 1 <= info["depth"] <= 3
+                or type(info["limit"]) is not int or not 2*count+1 <= info["limit"] <= 32769
+                or type(info["keys"]) is not list or len(info["keys"]) > 16384
+                or type(info["frames"]) is not list or len(info["frames"]) > 16384):
+            return False
+        last = start
+        for t in checked(info["keys"]):
+            if (type(t) is not float or not last < t < start+(base-1)/8 or not t*128 % 1 or _single(t) != t):
+                return False
+            last = t
+        strides = [stride if i in active else _STRIDE for i in range(base-1)]
+        frames = _additional(_neighbours(info["keys"], info["depth"]), start, strides)
+        count += len(frames)
+        if (2*count+1 > info["limit"] or any(type(t) is not float for t in info["frames"])
+                or frames != info["frames"]):
+            return False
+        candidates, mids = _source_local.timeline(start, strides, frames)
+        if any(_single(t) != t for t in checked(candidates+mids)):
+            return False
+        midpoints, hints = set(mids), set(frames)
     if (2*count+1 > 32769 or type(review["count"]) is not int or review["count"] != count
             or any(type(review[k]) is not dict or review[k].keys() != _LIMITS.keys()
                    for k in ("peak", "frames"))):
@@ -122,17 +196,19 @@ def _local_stats(data, start, base):
         if not _number(peak) or peak < 0 or not _number(t) or not start < t < start+(base-1)/8:
             return False
         step = stride if int((t-start)*8) in active else _STRIDE
-        if (t-start)*16*step % 2 != 1:
+        if (t not in midpoints if midpoints is not None else (t-start)*16*step % 2 != 1):
             return False
     if review["within"] is not all(v <= data["options"][k] for k, v in review["peak"].items()):
         return False
-    return count+1, active
+    return count+1, active, hints
 
 
 def _stats(stats, base, count, options, probes):
     fields = {"inserted", "baseline", "probes", "triggers", "before", "after", "model"}
     if "local" in stats:
         fields.update(("local", "independent"))
+        if "hints" in stats:
+            fields.add("hints")
     if stats.keys() != fields:
         return False
     for key, target in (("inserted", count), ("baseline", base), ("probes", probes)):
@@ -163,12 +239,12 @@ def valid(meta):
     rows, root = data["samples"], data["root"]
     leaves = meta["tails"].keys()
     base = (meta["end"]-meta["start"])*8+1
-    probes, active = (base-1)*_STRIDE+1, set()
+    probes, active, hints = (base-1)*_STRIDE+1, set(), set()
     if data["stride"] != _STRIDE:
         detail = _local_stats(data, meta["start"], base)
         if not detail:
             return False
-        probes, active = detail
+        probes, active, hints = detail
     elif "local" in data["stats"]:
         return False
     if (type(root) is not str or not root or root in leaves
@@ -185,7 +261,7 @@ def valid(meta):
         if not _number(t) or not previous < t < meta["end"]:
             return False
         stride = data["stride"] if int((t-meta["start"])*8) in active else _STRIDE
-        if (t*8 % 1 == 0 or t*8*stride % 1
+        if (t*8 % 1 == 0 or (t*8*stride % 1 and t not in hints)
                 or not _vector(item["root"], 3) or not _number(item["shape"])
                 or (not data["shape"] and item["shape"] != 0)
                 or type(rotations) is not dict or rotations.keys() != leaves

@@ -34,7 +34,7 @@ def _grid(scene, clip, stride, bones, vertices):
     return range(start*ticks, end*ticks+1), ticks
 
 
-def _extra_grid(scene, clip, frames, prior_count, bones, vertices):
+def _extra_grid(scene, clip, frames, prior_count, bones, vertices, *, irregular=False):
     base, _ = _grid(scene, clip, 16, bones, vertices)
     if type(prior_count) is not int or prior_count < len(base) or type(frames) is not list or not frames:
         raise QueryError("INVALID_ARGUMENT", "须包含原 1/128 帧探测计数及非空的新增时刻列表")
@@ -42,15 +42,15 @@ def _extra_grid(scene, clip, frames, prior_count, bones, vertices):
     previous, end = clip["start"], clip["end"]
     indices = []
     for t in checked(frames):
-        if (type(t) is not float or not previous < t < end or not (t*2048).is_integer()
+        if (type(t) is not float or not previous < t < end or not irregular and not (t*2048).is_integer()
                 or (t*128).is_integer()):
-            raise QueryError("INVALID_ARGUMENT", "新增时刻须在片段内按 1/2048 帧严格递增，且不与原网格重叠")
+            raise QueryError("INVALID_ARGUMENT", "新增时刻须在片段内递增且不与粗格重叠，常规探测限 1/2048 帧网格")
         # 不同区间密度不同。只对本次实际请求的时刻检查单精度可表示性。
         if _single(t) != t:
             raise QueryError("FRAME_PRECISION", "场景单精度时钟不能精确表示新增时刻", frame=t)
-        indices.append(int(t*2048))
+        indices.append(t if irregular else int(t*2048))
         previous = t
-    return indices, 2048
+    return indices, None if irregular else 2048
 
 
 def _point(world, value, scale):
@@ -176,8 +176,9 @@ def _probe(bpy, scene, layer, rig, mesh, indices, ticks, ref):
     try:
         for tick in checked(indices):
             _verify(context, scene, layer, last or original)
-            whole, part = divmod(tick, ticks)
-            desired = whole, part/ticks
+            target = tick if ticks is None else tick/ticks
+            whole = int(target)
+            desired = whole, target-whole
             try:
                 scene.frame_set(whole, subframe=desired[1])
             finally:
@@ -185,8 +186,8 @@ def _probe(bpy, scene, layer, rig, mesh, indices, ticks, ref):
                 if (scene.frame_current, scene.frame_subframe) == desired:
                     last = desired
             _verify(context, scene, layer, desired)
-            _require(scene.frame_current_final == tick/ticks, "场景求值时刻与请求不符", frame=tick/ticks)
-            samples.append(_sample(bpy, rig, mesh, ref, scale, tick/ticks))
+            _require(scene.frame_current_final == target, "场景求值时刻与请求不符", frame=target)
+            samples.append(_sample(bpy, rig, mesh, ref, scale, target))
         check_time()
         return samples
     finally:
@@ -212,10 +213,10 @@ def capture(bpy, scene, layer, rig, mesh, clip, stride):
     return ref, _probe(bpy, scene, layer, rig, mesh, indices, ticks, ref)
 
 
-def capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, prior_count):
+def capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, prior_count, *, irregular=False):
     """按局部密度补读实际姿势与顶点。原探测、补读与独立复核共享同一片段预算。"""
     sizes = _scope(bpy, scene, layer, rig, mesh)
-    indices, ticks = _extra_grid(scene, clip, frames, prior_count, *sizes)
+    indices, ticks = _extra_grid(scene, clip, frames, prior_count, *sizes, irregular=irregular)
     if _reference(scene, rig, mesh) != ref:
         raise QueryError("STALE_PLAN", "源端静止姿势、形态或权重已改变")
     samples = _probe(bpy, scene, layer, rig, mesh, indices, ticks, ref)

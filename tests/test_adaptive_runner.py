@@ -11,6 +11,23 @@ from tools import run_adaptive_test as runner
 
 
 class AdaptiveRunnerTests(unittest.TestCase):
+    def test_common_audit_includes_all_hint_levels_and_fixed_slopes(self):
+        for start in (1, 11):
+            audit = runner.hint_fixture.audit_times(start, start+8)
+            groups = runner._sections(start, audit)
+            self.assertEqual(len(audit), 2557)
+            self.assertEqual([len(groups[name]) for name in ("corners", "quarters", "eighths", "adjacent")],
+                             [6, 8, 16, 30 if start == 1 else 45])
+            self.assertTrue(set.union(*groups.values()) <= set(audit))
+            self.assertEqual(len(set.union(*groups.values())), sum(map(len, groups.values())))
+            hints = sorted(groups["corners"] | groups["quarters"] |
+                           {t+7*i/8192 for t in runner.hint_fixture.windows(start) for i in (1, 3)} |
+                           {t+(14+4.5*i)/4096 for t in runner.hint_fixture.windows(start) for i in (1, 2, 3)})
+            grid = runner.local_metrics.times(start, start+8, [], 3, hints=[t for t in hints if t*128 % 1])
+            self.assertEqual(len(grid), 2093)
+            self.assertTrue(set(grid) < set(audit))
+            self.assertTrue(groups["eighths"] <= set(grid[1::2]))
+
     def test_excludes_source_probes_from_holdout(self):
         source = _control()
         target = deepcopy(source)

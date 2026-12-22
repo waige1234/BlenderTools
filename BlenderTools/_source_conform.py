@@ -72,6 +72,7 @@ def _channels(rig, root, rows):
 def _times(meta, grid, samples):
     origin, step = grid["target_range"][0], grid["target_step"]
     previous, times = origin, []
+    hints = set(meta["adaptive"].get("stats", {}).get("hints", {}).get("frames", ()))
     if len(samples) > _MAX_SAMPLES:
         raise QueryError("ADAPTIVE_SAMPLES", "补采时刻数超过上限")
     for point in checked(samples):
@@ -82,7 +83,7 @@ def _times(meta, grid, samples):
         left = int(index)
         frame = source/(meta["fps"]/meta["fps_base"])*grid["target_rate"]
         stored = _single(frame)
-        if (index == left or not (index*meta["adaptive"]["stride"]).is_integer()
+        if (index == left or (source not in hints and not (index*meta["adaptive"]["stride"]).is_integer())
                 or abs(frame-stored) > _EPS
                 or stored-max(previous, _single(origin+left*step)) <= _EPS
                 or _single(origin+(left+1)*step)-stored <= _EPS):

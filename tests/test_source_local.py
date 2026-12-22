@@ -1,24 +1,25 @@
 """纯数值验证局部探测、全片预算和独立残差的时间对应。"""
 
 from copy import deepcopy
-from math import atan2, cos, pi, sin
+from math import atan2, cos, nextafter, pi, sin
 import unittest
 
 from BlenderTools._core import QueryError, time_budget
-from BlenderTools._source_local import regions, select
+from BlenderTools._source_local import regions, select, timeline
 from BlenderTools._source_refine import refine
 from test_source_refine import options, reference, sample
 
 
-def track(strides, motion=sample):
+def track(strides, motion=sample, *, extra=()):
     times = [16*(n+i/s) for n, s in enumerate(strides) for i in range(s)] + [16*len(strides)]
+    times = sorted([*times, *extra])
     return [motion(t) for t in times], [motion((a+b)/2) for a, b in zip(times, times[1:])]
 
 
 class SourceLocalTests(unittest.TestCase):
-    def reject(self, code, action, *args):
+    def reject(self, code, action, *args, **kwargs):
         with self.assertRaises(QueryError) as error:
-            action(reference(), *args)
+            action(reference(), *args, **kwargs)
         self.assertEqual(error.exception.code, code)
 
     def test_rules_with_multiple_profiles_and_no_crossing_grid_key(self):
@@ -112,6 +113,86 @@ class SourceLocalTests(unittest.TestCase):
         self.assertGreater(stats["independent"]["peak"]["shape"], .875)
         self.assertTrue(stats["independent"]["within"])
         self.reject("SOURCE_BUDGET", select, rows, held, [16, 32], dict(limits, max_keys=0))
+
+    def test_hints_recover_a_peak_missed_by_both_original_grids(self):
+        def pulse(t):
+            return sample(t, shape=max(0., 1-abs(t-4.25)*8))
+
+        limits = options(shape=.001, max_keys=3)
+        rows, held = track([16], pulse)
+        keys, stats = select(reference(), rows, held, [16], limits)
+        self.assertEqual(keys, [])
+        self.assertTrue(stats["independent"]["within"])
+        self.assertEqual(regions(reference(), rows, [limits]), [])
+        extra = (4.125, 4.25, 4.375)
+        hints = [11+t/128 for t in extra]
+        rows, held = track([16], pulse, extra=extra)
+        keys, stats = select(reference(), rows, held, [16], limits, hints=hints)
+        self.assertEqual([rows[i]["frame"] for i in keys], hints)
+        self.assertEqual(stats["before"]["shape"], 1.)
+        self.assertEqual(stats["after"]["shape"], 0.)
+        self.assertEqual(stats["independent"]["peak"]["skin_m"], 0.)
+        self.assertTrue(stats["independent"]["within"])
+        # 只改变新增复核点，已选时刻必须完全相同。
+        held[5] = sample(4.1875, shape=1.)
+        again, stats = select(reference(), rows, held, [16], limits, hints=hints)
+        self.assertEqual(keys, again)
+        self.assertFalse(stats["independent"]["within"])
+        self.assertEqual(stats["independent"]["frames"]["shape"], 11+4.1875/128)
+        self.assertEqual(stats["independent"]["peak"]["shape"], .5)
+
+    def test_nonuniform_linear_channels_and_normalized_quaternion_need_no_keys(self):
+        # 关键帧提示只增加候选。按列表下标插值会在该样例上凭空引入误差。
+        def motion(t):
+            u = t/16
+            a = 2*atan2(u*sin(.8), 1-u+u*cos(.8))
+            return sample(t, x=3*u, shape=.5*u, angle=a)
+
+        extra = (.0625, .375, .5, 12.9375)
+        hints = [11+t/128 for t in extra]
+        rows, held = track([16], motion, extra=extra)
+        self.assertEqual(timeline(11, [16], hints),
+                         tuple([r["frame"] for r in readings] for readings in (rows, held)))
+        limits = options(angle_rad=1e-6, position_m=1e-6, skin_m=1e-6, shape=1e-6, max_keys=0)
+        keys, stats = select(reference(), rows, held, [16], limits, hints=hints)
+        self.assertEqual(keys, [])
+        self.assertLess(max(stats["before"].values()), 1e-14)
+        self.assertLess(max(stats["independent"]["peak"].values()), 1e-14)
+
+    def test_mixed_hint_intervals_preserve_original_keys_and_share_budget(self):
+        strides = [16, 16, 32, 16]
+        peaks = (4.125, 24.75, 39.25, 56)
+        extra = (4.125, 6.5, 23.25, 24.75, 39.25)
+        hints = [11+t/128 for t in extra]
+
+        def motion(t):
+            start = min(int(t//16), 3)*16
+            peak = peaks[start//16]
+            height = (t-start)/(peak-start) if t < peak else (start+16-t)/(start+16-peak)
+            return sample(t, x=.9375*height)
+
+        rows, held = track(strides, motion, extra=extra)
+        limits = options(position_m=1., max_keys=3)
+        keys, stats = select(reference(), rows, held, strides, limits, hints=hints)
+        # 末段没有加密或额外提示，不应用 7/8 余量。
+        self.assertEqual([rows[i]["frame"] for i in keys], [11+t/128 for t in peaks[:3]])
+        self.assertEqual((stats["baseline"], stats["probes"], stats["independent"]["count"]), (5, 86, 85))
+        self.assertEqual(stats["after"]["position_m"], .9375)
+        self.assertTrue(stats["independent"]["within"])
+        self.reject("SOURCE_BUDGET", select, rows, held, strides, dict(limits, max_keys=2), hints=hints)
+
+    def test_rejects_hint_collisions_and_stale_midpoints(self):
+        strides = [16, 32]
+        hints = [11+1/256, 11+16.25/128]
+        for invalid in ([11.], [11.25], [11+1/128], [11+16.5/128], hints[::-1], hints*2,
+                        [float("nan")], [nextafter(11., 12.)]):
+            with self.subTest(invalid=invalid), self.assertRaises(QueryError) as error:
+                timeline(11, strides, invalid)
+            self.assertEqual(error.exception.code, "FRAME_PRECISION")
+        rows, held = track(strides, extra=(.5, 16.25))
+        self.reject("FRAME_PRECISION", select, rows, held, strides, options(), hints=[11+.75/128, hints[1]])
+        held[0]["frame"] = hints[0]
+        self.reject("FRAME_PRECISION", select, rows, held, strides, options(), hints=hints)
 
     def test_rejects_invalid_grid_or_independent_rows(self):
         rows, held = track([16])

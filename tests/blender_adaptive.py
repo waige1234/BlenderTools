@@ -44,7 +44,7 @@ def verify_residual(params, root, measure, before):
     return details
 
 
-def compare(data, request, expected, rig, mesh, measure, conform, *, local=False):
+def compare(data, request, expected, rig, mesh, measure, conform, *, local=False, hints=False):
     import BlenderTools as bt
     from BlenderTools._plans import digest
     from blender_clip_exchange import _error
@@ -53,7 +53,7 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
 
     original = _keys(rig, mesh)
     handoffs = expected["adaptive_handoffs"]
-    check(handoffs.keys() == (LOCAL if local else PROFILES).keys(), "profiles")
+    check(handoffs.keys() == ({"fine", "blind", "keys"} if hints else (LOCAL if local else PROFILES).keys()), "profiles")
     fine = dict(request, handoff=handoffs["fine"])
     _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
     invalid = deepcopy(fine)
@@ -61,7 +61,13 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     meta["adaptive"]["samples"][0]["frame"] = meta["start"]
     invalid["handoff"]["digest"] = digest(meta)
     _error(bt.plan_clip_conform(**invalid), "INVALID_HANDOFF")
-    if local:
+    if hints and "hints" in fine["handoff"]["meta"]["adaptive"]["stats"]:
+        invalid = deepcopy(fine)
+        meta = invalid["handoff"]["meta"]
+        meta["adaptive"]["stats"]["hints"]["frames"][0] = meta["start"]
+        invalid["handoff"]["digest"] = digest(meta)
+        _error(bt.plan_clip_conform(**invalid), "INVALID_HANDOFF")
+    if local or hints:
         invalid = deepcopy(fine)
         meta = invalid["handoff"]["meta"]
         meta["adaptive"]["stats"]["independent"]["frames"]["skin_m"] = meta["start"]

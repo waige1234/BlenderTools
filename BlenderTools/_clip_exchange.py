@@ -207,7 +207,8 @@ def _handoff(plan, clip, sealed):
 
 
 def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False,
-                       subdivisions=None, adaptive=None, local_depth=0, require_independent=False):
+                       subdivisions=None, adaptive=None, local_depth=0, require_independent=False,
+                       key_depth=0, sample_limit=32769):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
@@ -221,6 +222,9 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     max_keys。导出时按 1/128 帧实测姿势与形变，额外时刻通过交接记录应用于接收动作副本。
     配合 adaptive 设置 local_depth=1 至 3，在高曲率区间增加 2、4 或 8 倍候选，并独立复核
     相邻候选的中点。require_independent=True 时任一档复核超限均拒绝导出。默认关闭。
+    开启局部探测后，key_depth=1 加入绑定槽在粗格外的源键时刻，2、3 再对这些键的邻段
+    二等分、四等分。普通单次 NLA 按实际条带映射，形态按场景时钟。sample_limit 限制每片
+    候选加独立中点的总时刻数。预检提供下限，局部曲率加密后的实际预算在写出前复核。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
                    gltf_native_axes=gltf_native_axes)
@@ -236,6 +240,13 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
         _invalid("require_independent", "须为布尔值，要求独立复核通过时须开启局部探测")
     if local_depth:
         request.update(local_depth=local_depth, require_independent=require_independent)
+    if type(key_depth) is not int or not 0 <= key_depth <= 3 or key_depth and not local_depth:
+        _invalid("key_depth", "须为 0 至 3 的整数，源键提示须配合局部探测")
+    if (type(sample_limit) is not int or not 1 <= sample_limit <= 32769
+            or sample_limit != 32769 and not local_depth):
+        _invalid("sample_limit", "自定义每段求值预算须在 1 至 32769 之间并开启局部探测")
+    if key_depth or sample_limit != 32769:
+        request.update(key_depth=key_depth, sample_limit=sample_limit)
 
     def read():
         result = prepare()
@@ -246,6 +257,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
             result["adaptive"] = deepcopy(request["adaptive"])
         if local_depth:
             result.update(local_depth=local_depth, require_independent=require_independent)
+        if "key_depth" in request:
+            result.update(key_depth=key_depth, sample_limit=sample_limit)
         if subdivisions is not None:
             request["subdivisions"] = result["subdivisions"] = subdivisions
             result["blockers"] = sorted(set(result["blockers"] + dense_blockers(scene, result)))
@@ -263,6 +276,11 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
                     clip["file_range"] = [v*subdivisions for v in clip["scene_range"]]
                     clip["sample_count"] = (clip["end"]-clip["start"])*subdivisions+1
                     clip["seconds"] = [v/result["review"]["fps_effective"] for v in clip["scene_range"]]
+            if "key_depth" in request:
+                _source_handoff.review_budget(rig, mesh, result)
+                if result["blockers"]:
+                    result["status"] = "BLOCKED"
+                    return result
             result["guard"] = _state(bpy, scene, layer, rig, mesh)
         return result
     return read

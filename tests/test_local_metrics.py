@@ -15,15 +15,38 @@ class LocalMetricsTests(unittest.TestCase):
     def setUpClass(cls):
         cls.control = _control()
 
-    def pair(self, regions, depth):
+    def pair(self, regions, depth, *, hints=()):
         src = deepcopy(self.control)
         old = src["snapshot"]["samples"]
         src["snapshot"]["samples"] = [dict(deepcopy(old[int((t-6)*256)]), frame=t)
-                                       for t in times(6, 7, regions, depth)]
+                                       for t in times(6, 7, regions, depth, hints=hints)]
         dst = deepcopy(src)
         for row in dst["snapshot"]["samples"]:
             row["received_frame"] = row["frame"]
         return src, dst
+
+    def test_audit_does_not_move_independent_points_into_candidates(self):
+        hints = [6+7/4096, 6+14/4096]
+        src, dst = self.pair([], 3, hints=hints)
+        grid = times(6, 7, [], 3, hints=hints)
+        audit = sorted(set(grid) | {6+1/32768, 6+1/256})
+        for data in (src, dst):
+            rows = data["snapshot"]["samples"]
+            for t in (6+1/32768, 6+1/256):
+                row = dict(deepcopy(rows[0]), frame=t)
+                if data is dst:
+                    row.update(received_frame=t, shape=rows[0]["shape"]+.35)
+                rows.append(row)
+            rows.sort(key=lambda r: r["frame"])
+        result = readings(src, dst, 6, 7, regions=[], depth=3, hints=hints, audit=audit)
+        for group, n in (("all", 263), ("unseen", 2), ("held_out", 130), ("probes", 131),
+                         ("hinted", 2), ("near_hints", 3), ("legacy", 257)):
+            self.assertEqual(result[group]["frames"], n, group)
+        for group in ("held_out", "near_hints", "probes", "hinted"):
+            self.assertEqual(result[group]["shape_max"], 0.)
+        self.assertAlmostEqual(result["unseen"]["shape_max"], .35)
+        with self.assertRaises(ValueError):
+            readings(src, dst, 6, 7, regions=[], depth=3, hints=hints, audit=audit[:-1])
 
     def test_mixed_spacing_at_shared_edges(self):
         for depth in (1, 2, 3):
@@ -43,6 +66,46 @@ class LocalMetricsTests(unittest.TestCase):
         self.assertIsNone(result.pop("dense_only"))
         self.assertEqual(result.pop("legacy"), expected["all"])
         self.assertEqual(result, expected)
+
+    def test_hints_replace_old_midpoints_in_coarse_and_dense_regions(self):
+        # 第一对提示相邻，第三个恰好占用旧半格，最后一个在局部加密区。
+        hints = [6+1/2048, 6+3/2048, 6+3/256, 6.125+1/2048]
+        src, dst = self.pair([1], 2, hints=hints)
+        rows = {row["frame"]: row for row in dst["snapshot"]["samples"]}
+        self.assertNotIn(6+1/256, rows)
+        self.assertNotIn(6.125+1/1024, rows)
+        self.assertEqual(list(rows)[:7], [6+t/4096 for t in (0, 1, 2, 4, 6, 19, 32)])
+        rows[hints[2]]["shape"] += .25
+        # 仅在新中点制造蒙皮差，另外保留一个非加密区的独立误差。
+        mid = (hints[0]+hints[1])/2
+        rows[mid]["shape"] += .5
+        dense_mid = (6.125+hints[-1])/2
+        rows[dense_mid]["vertices"][0][2] += .02
+        actual = readings(src, dst, 6, 7, regions=[1], depth=2, hints=hints)
+        for name, count in (("probes", 181), ("held_out", 180), ("all", 361), ("legacy", 256),
+                            ("on_grid", 9), ("hinted", 4), ("near_hints", 7), ("dense_only", 65)):
+            self.assertEqual(actual[name]["frames"], count, name)
+            self.assertEqual(actual[name]["rotation"]["count"], 3*count, name)
+        for name in ("hinted", "probes", "legacy"):
+            self.assertEqual(actual[name]["peaks"]["shape"]["frame"], hints[2])
+            self.assertAlmostEqual(actual[name]["shape_max"], .25)
+            self.assertEqual(actual[name]["skin_max"], 0)
+        for name in ("near_hints", "held_out", "all"):
+            self.assertEqual(actual[name]["peaks"]["shape"]["frame"], mid)
+            self.assertAlmostEqual(actual[name]["shape_max"], .5)
+            self.assertEqual(actual[name]["peaks"]["skin"]["frame"], dense_mid)
+        self.assertAlmostEqual(actual["dense_only"]["skin_max"], .0002)
+        self.assertEqual(actual["dense_only"]["shape_max"], 0)
+        self.assertEqual(actual["on_grid"]["shape_max"], 0)
+
+    def test_reject_invalid_hint_grid_and_rounded_midpoints(self):
+        t = 6+1/4096
+        for hints in (None, [True], [6.], [7.], [5.5], [6+1/128], [6+1/512], [t, t],
+                      [t, t/2+3], [6.1], [float("nan")], [6+2**-21]):
+            with self.subTest(hints=hints), self.assertRaises(ValueError):
+                times(6, 7, [0], 2, hints=hints)
+        with self.assertRaises(ValueError):
+            times(6, 134, [], 1, hints=[t])
 
     def test_holdout_in_dense_region_does_not_affect_probes_or_legacy(self):
         src, dst = self.pair([1], 2)
@@ -142,6 +205,79 @@ class LocalMetricsTests(unittest.TestCase):
         adaptive["options"].update(shape=.3, angle_rad=.3)
         review["within"] = True
         self.assertTrue(check_model(snap, adaptive)["within"])
+
+    def test_missed_root_pulse_and_recovery_on_irregular_key_times(self):
+        snap, adaptive = self.model()
+        stats = adaptive["stats"]
+        base = snap["samples"][0]
+        # 两个提示将单个候选间隔分为 1:2:5，原始独立中点也位于峰外。
+        hints = [6+1/4096, 6+3/4096]
+        rows = []
+        for t in times(6, 7, **stats["local"], hints=hints):
+            frame = (t-6)*4096
+            dx = max(0., min(frame, (3-frame)/2))*.5
+            row = deepcopy(base)
+            row["frame"] = t
+            row["vertices"] = [[x+dx, y, z] for x, y, z in row["vertices"]]
+            for bone in row["pose"].values():
+                for side in ("head", "tail"):
+                    x, y, z = bone[side]
+                    bone[side] = [x+dx, y, z]
+            row.update(root=row["pose"]["Root"]["head"], head=row["pose"]["Tip"]["head"],
+                       tail=row["pose"]["Tip"]["tail"])
+            rows.append(row)
+        snap["samples"] = rows
+        peak = dict(shape=0., angle_rad=0., position_m=.0025, skin_m=.0025)
+        review = dict(count=178, peak=peak, frames=dict.fromkeys(peak, 6+1/8192), within=False)
+        stats.update(probes=179, hints=dict(keys=hints.copy(), depth=1, frames=hints, limit=357),
+                     independent=review)
+        adaptive["options"].update(position_m=.000002, skin_m=.000002, max_keys=2)
+        self.assertAlmostEqual(check_model(snap, adaptive)["peak"]["skin_m"], .0025)
+        adaptive["samples"] = [dict(frame=t) for t in hints]
+        stats["inserted"] = 2
+        review.update(peak=dict.fromkeys(peak, 0.), within=True)
+        self.assertTrue(check_model(snap, adaptive)["within"])
+        # 不能用旧半格、重划出的独立中点或超预算提示冒充有效补采。
+        for fault in ("samples", "keys", "limit", "missing", "old_mid", "new_mid", "position"):
+            bad = deepcopy(adaptive)
+            hint = bad["stats"]["hints"]
+            if fault == "samples":
+                hint["limit"] -= 1
+            elif fault == "keys":
+                bad["options"]["max_keys"] -= 1
+            elif fault == "limit":
+                hint["limit"] = 32770
+            elif fault == "missing":
+                del bad["stats"]["hints"]
+            elif fault == "old_mid":
+                bad["samples"][1]["frame"] = 6+1/1024
+            elif fault == "new_mid":
+                bad["samples"][1]["frame"] = 6+2/4096
+            else:
+                hint["frames"][1] += 1/4096
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                check_model(snap, bad)
+
+    def test_source_key_neighbourhood_reconstruction_includes_dense_overlap(self):
+        snap, adaptive = self.model()
+        stats = adaptive["stats"]
+        # 前两个键已在局部加密网格上，后两个键都在同一个普通粗网格间隔内。
+        keys = [6+1/256, 6+3/256, 6.25+1/512, 6.25+3/512]
+        hints = [6+i/1024 for i in range(1, 16, 2)]
+        hints.extend(6.25+i/2048 for i in (1, 2, 3, 4, 6, 8, 10, 12, 13, 14, 15))
+        grid = times(6, 7, **stats["local"], hints=hints)
+        self.assertEqual(len(grid), 391)
+        snap["samples"] = [dict(snap["samples"][0], frame=t) for t in grid]
+        zero = dict.fromkeys(stats["independent"]["peak"], 0.)
+        stats.update(probes=196, hints=dict(keys=keys, depth=3, frames=hints, limit=len(grid)),
+                     independent=dict(peak=zero, frames=dict.fromkeys(zero, grid[1]), count=195, within=True))
+        self.assertTrue(check_model(snap, adaptive)["within"])
+        for invalid in (dict(depth=2), dict(keys=keys[1:]), dict(keys=[keys[0], *keys]),
+                        dict(keys=[6.0, *keys]), dict(keys=keys[::-1])):
+            bad = deepcopy(adaptive)
+            bad["stats"]["hints"].update(invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                check_model(snap, bad)
 
     def test_rejects_peak_substitution_and_holdout_leak(self):
         snap, adaptive = self.model()
