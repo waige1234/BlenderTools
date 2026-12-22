@@ -128,6 +128,16 @@ python -B -X utf8 tools/run_variant_exchange_test.py --blender "/path/to/blender
 - [文件检查器](exchange_clip_timing.py)按通道读取文件时刻，限测试台写出的短片段和已知结构。[比较器](exchange_variant_metrics.py)按四分之一帧取样，分开核对整数帧、子帧和逐骨偏差。完整的 `timing.channels` 和原始姿势在各 `read-*/import.json` 中。
 - 正常退出表示取得读数且已核对源现场与文件清理。`receipt.json` 的 `faithful` 只看两个片段在匹配帧率设置下的文件时间与同帧号指标是否全部符合容差。查看 `validation.First`、`validation.Return` 下的 `match` 和附加的 `default`。`timing.issues` 指文件，`frame.issues` 指同帧号复读，接收有效帧率不同时另列 `seconds` 按绝对秒比较。损耗样例也会正常产出回执。见[差异与阈值](../docs/PHASE_FIVE_VARIANTS.md)。
 
+## 加密采样与按秒复读
+
+[校正运行器](../tools/run_fidelity_test.py)每次在新目录执行一种格式，支持 `FBX`、`GLTF`、`GLB`、`USD`。使用与上批相同的组合角色。一个导出进程运行原方案和四倍采样，两段各以初始 24、30/1.001、60 fps 分别交给独立进程。导出进程总时限默认 1200 秒，单次读取限时 240 秒。超时先核对已留文件和进程。
+
+```sh
+python -B -X utf8 tools/run_fidelity_test.py --blender "/path/to/blender" --format GLB --output ".local/reports/glb-fidelity"
+```
+
+[实机脚本](blender_fidelity.py)同时校验试写、过期计划、恢复冲突、重复回执、原绑定和场景恢复。`receipt.json` 中 `validation.Return["60"]` 对应第二段的 60 fps 组。`raw.initial`、`dense.initial` 和 `dense.corrected` 都按源绝对秒复读。`timing` 保存文件级结果，`faithful` 要求校正后全部组通过，允许显式指定的接收帧率与源不同。正常退出仍须查看此标志。可用 `verify(folder, src)` 从目录和 `export.json` 内容离线重算。见[误差与范围](../docs/PHASE_FIVE_FIDELITY.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

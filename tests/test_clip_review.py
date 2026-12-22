@@ -35,6 +35,17 @@ def inputs():
 
 @patch.object(api, "_curves", channels)
 class ReviewTests(unittest.TestCase):
+    def test_explicit_grid_both_owners(self):
+        for n, expected in ((1, 2), (2, 2), (4, 1), (8, 0)):
+            rig, mesh, plan = inputs()
+            plan["subdivisions"] = n
+            rig.animation_data.nla_tracks[0].strips[0].action.times = [[1, 4.75, 4.875, 9]]
+            mesh.data.shape_keys.animation_data.action.times = [[1, 14.75, 14.875, 19]]
+            api._review(rig, mesh, plan)
+            grid = plan["clips"][1]["off_grid"]
+            self.assertEqual([grid[k]["count"] for k in ("pose", "shape")], [expected, expected])
+            self.assertEqual("CLIP_KEYS_OFF_GRID" in plan["warnings"], bool(expected))
+
     def test_no_changes_needed_and_no_shape(self):
         rig, mesh, plan = inputs()
         mesh.data.shape_keys = plan["shape"]["action"] = None

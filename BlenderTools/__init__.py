@@ -39,6 +39,7 @@ from ._shape_edit import plan_shape_edit
 from . import _animation, _fcurves, _nla
 from ._exchange import plan_export
 from ._clip_exchange import plan_clip_exchange, export_clips, restore_exchange
+from ._clip_conform import plan_clip_conform, conform_clip, restore_clip
 from ._exchange_clips import plan_animation_export
 from ._exchange_materials import material_dependencies
 from ._exchange_formats import AXES, FORMATS, SCOPES, exchange_formats
@@ -47,7 +48,9 @@ from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT
 
 QUERIES["modifiers"] = modifiers
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
-WRITES = dict(WRITES, export_clips=export_clips, restore_exchange=restore_exchange)
+QUERIES["plan_clip_conform"] = plan_clip_conform
+WRITES = dict(WRITES, export_clips=export_clips, restore_exchange=restore_exchange,
+              conform_clip=conform_clip, restore_clip=restore_clip)
 QUERIES.update(exchange_formats=exchange_formats, plan_export=plan_export,
                material_dependencies=material_dependencies, plan_animation_export=plan_animation_export)
 QUERIES.update(curve=curve, curve_points=curve_points)
@@ -110,6 +113,10 @@ _EXAMPLES = {
     "exchange_formats": {},
     "plan_clip_exchange": {"format": "GLB", "clips": [{"name": "First", "start": 1, "end": 9}]},
     "export_clips": {"plan": "<plan_clip_exchange 的 data>", "output": "<新的本地绝对路径>", "keep": False},
+    "plan_clip_conform": {"rig_uid": 1, "mesh_uid": 2, "handoff": {"meta": "<单段记录>", "digest": "<摘要>"},
+                          "filepath": "<对应主文件绝对路径>", "fps": 24},
+    "conform_clip": {"plan": "<plan_clip_conform 的 data>", "keep": False},
+    "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
     "plan_animation_export": {"object_uid": 1, "format": "FBX"},
@@ -235,7 +242,9 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("同一后台进程，完整文件回执" if tool == "restore_exchange"
+        "requires": ("未保存的独立后台接收场景，同一包实例" if tool in ("conform_clip", "restore_clip")
+                     else "对象模式，完整片段与预期接收对象" if tool == "plan_clip_conform"
+                     else "同一后台进程，完整文件回执" if tool == "restore_exchange"
                      else "独立未保存的 Blender 后台副本，选区与计划一致" if tool == "export_clips"
                      else "Blender 主线程，当前视图层，模式及目标类型按对应预检" if tool in WRITES
                      else "Blender 主线程，当前视图层的两个不同骨架对象，对象或姿势模式"
@@ -299,7 +308,8 @@ def help(tool):
             "plan_export", "exchange_formats", "plan_animation_export", "plan_clip_exchange") else {}),
         **({"writes_files": tool in WRITES} if tool in (
             "plan_clip_exchange", "export_clips", "restore_exchange") else {}),
-        **({"writes_files": False} if tool in ("plan_animation_export", "material_dependencies") else {}),
+        **({"writes_files": False} if tool in ("plan_animation_export", "material_dependencies",
+                                              "plan_clip_conform", "conform_clip", "restore_clip") else {}),
         **({"scopes": list(SCOPES), "axes": list(AXES), "sample_step": [1, 120],
             "fbx_step": [0.01, 100], "usd_step": 1, "time_basis": "SCENE",
             "writes_files": False} if tool == "plan_export" else {}),

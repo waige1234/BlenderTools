@@ -1,0 +1,297 @@
+"""后台接收端。校准已导入的单片段，按回执恢复接收时的绑定与场景时钟。"""
+
+from copy import deepcopy
+from math import dist, isclose, isfinite
+from pathlib import Path
+from secrets import token_hex
+
+from . import _exchange_bundle as bundle
+from ._action_conform import ActionCopies, action_plan
+from ._changes import _exclusive
+from ._clip_exchange import _objects, _state
+from ._core import QueryError, checked, check_time, recovery_scope
+from ._dense_export import MIN_BASE
+from ._exchange_formats import _SUFFIX
+from ._leaf_conform import LeafCopy, leaf_plan
+from ._plans import digest
+from ._queries import _host, _invalid, _uid
+from ._rig import matrix
+
+
+_pending = {}
+
+
+def _clock(scene):
+    r = scene.render
+    return (r.fps, r.fps_base, r.frame_map_old, r.frame_map_new)
+
+
+def _position(scene):
+    return scene.frame_current, scene.frame_subframe
+
+
+def _positive(value):
+    return type(value) in (int, float) and 0 < value <= 1e30 and isfinite(value)
+
+
+def _metadata(handoff):
+    try:
+        meta = handoff["meta"]
+        valid = (type(meta) is dict and handoff["digest"] == digest(meta) and
+                 bundle.valid_name(meta["name"]) and meta["format"] in _SUFFIX and
+                 type(meta["subdivisions"]) is int and meta["subdivisions"] in (1, 2, 4, 8) and
+                 type(meta["start"]) is type(meta["end"]) is int and
+                 0 <= meta["start"] < meta["end"] <= 1048574//meta["subdivisions"] and
+                 type(meta["fps"]) is int and 1 <= meta["fps"] <= 32767//meta["subdivisions"] and
+                 _positive(meta["fps_base"]) and MIN_BASE <= meta["fps_base"] <= 1e6 and
+                 type(meta["shape_animated"]) is bool and
+                 all(type(meta[k]) is dict and meta[k] for k in ("parents", "heads", "tails", "lengths", "files")) and
+                 meta["parents"].keys() == meta["heads"].keys() and
+                 meta["lengths"].keys() == meta["tails"].keys() <= meta["heads"].keys() and
+                 all(type(p) is list and len(p) == 3 and
+                     all(type(x) in (int, float) and isfinite(x) for x in p)
+                     for key in ("heads", "tails") for p in meta[key].values()) and
+                 all(_positive(length) and isclose(dist(meta["heads"][name], meta["tails"][name]), length)
+                     for name, length in meta["lengths"].items()))
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        valid = False
+    if not valid:
+        raise QueryError("INVALID_HANDOFF", "请传入加密导出时保留的完整单片段交接记录")
+    return meta
+
+
+def _files(filepath, meta):
+    path = Path(filepath)
+    if (not path.is_absolute() or path.drive.startswith("\\") or ".." in path.parts or
+            path.name != "sample"+_SUFFIX[meta["format"]] or path.parent.name != meta["name"]):
+        raise QueryError("CLIP_FILE", "路径应指向对应片段目录内的主文件")
+    try:
+        with bundle._errors(path.parent):
+            bundle._ancestors(path)
+            main, refs = bundle._file(path, meta["format"])
+            manifest = {path.name: main}
+            for key in checked(refs):
+                asset = path.parent/key
+                bundle._directory(asset.parent)
+                manifest[key] = bundle._file(asset)[0]
+            if {name: row["sha256"] for name, row in manifest.items()} != meta["files"]:
+                raise QueryError("CLIP_FILE", "主文件或其依赖与源片段指纹不符")
+            return digest(manifest)
+    except bundle.BundleError as exc:
+        raise QueryError("CLIP_FILE", "无法确认片段文件与引用", reason=exc.code) from None
+
+
+def _rig_check(rig, scale, meta, *, corrected=False):
+    parents = {b.name: b.parent.name if b.parent else None for b in checked(rig.data.bones)}
+    if parents != meta["parents"]:
+        raise QueryError("CLIP_RIG", "骨架层级或名称与源片段不符")
+    for bone in checked(rig.data.bones):
+        point = [v*scale for v in rig.matrix_world @ bone.head_local]
+        if not dist(point, meta["heads"][bone.name]) <= 2e-5:
+            raise QueryError("CLIP_RIG", "静止骨头世界位置与源片段不符", bone=bone.name)
+        if bone.name in meta["tails"]:
+            tail = [v*scale for v in rig.matrix_world @ bone.tail_local]
+            length = dist(point, tail)
+            if not _positive(length):
+                raise QueryError("CLIP_RIG", "接收叶骨长度异常", bone=bone.name)
+            if not corrected:
+                ratio = meta["lengths"][bone.name]/length
+                tail = [h+(t-h)*ratio for h, t in zip(point, tail, strict=True)]
+            if not dist(tail, meta["tails"][bone.name]) <= 2e-5:
+                raise QueryError("CLIP_RIG", "沿接收骨轴无法保留源静止叶骨端点", bone=bone.name)
+
+
+def _scope(bpy, scene, layer, rig, mesh):
+    if (bpy.context.mode != "OBJECT" or scene.render.frame_map_old != scene.render.frame_map_new or
+            scene.unit_settings.system == "NONE" or not _positive(scene.unit_settings.scale_length)):
+        raise QueryError("CLIP_CONTEXT", "需要对象模式、明确单位和无时间重映射的接收场景")
+    keys = mesh.data.shape_keys
+    for obj in (rig, mesh):
+        if (obj.library or obj.override_library or not obj.is_editable or obj.data.library or
+                obj.data.override_library or not obj.data.is_editable or obj.data.users != 1 or
+                len(obj.users_scene) != 1 or obj.constraints or not obj.visible_get(view_layer=layer)):
+            raise QueryError("CLIP_SCOPE", "仅支持可见、独占、本地且无对象约束的接收角色")
+    mods = [m for m in mesh.modifiers if m.type == "ARMATURE"]
+    if (len(mods) != 1 or mods[0].object != rig or not mods[0].show_viewport or
+            any(p.constraints for p in checked(rig.pose.bones)) or
+            any(m.type == "ARMATURE" and m.object == rig for other in checked(bpy.data.objects)
+                if other != mesh for m in other.modifiers)):
+        raise QueryError("CLIP_SCOPE", "需要仅绑定目标网格的无约束骨架")
+    # 改变场景速率会影响其他播放内容，限定为独立接收场景。
+    if (scene.sequence_editor and scene.sequence_editor.strips) or scene.animation_data or any(
+            getattr(obj, "animation_data", None) for obj in checked(scene.objects) if obj != rig):
+        raise QueryError("CLIP_SCOPE", "接收场景包含其他时间依赖")
+    for obj in checked(scene.objects):
+        data = obj.data
+        shape = getattr(data, "shape_keys", None)
+        if getattr(data, "animation_data", None) or (shape and shape != keys and shape.animation_data):
+            raise QueryError("CLIP_SCOPE", "数据块含额外动画")
+    for child in rig.children:
+        # glTF 可把网格节点拆成静态空对象和绑定网格。
+        if child != mesh and (child.type != "EMPTY" or child.parent_type != "OBJECT" or
+                              child.constraints or child.instance_type != "NONE" or
+                              any(obj != mesh for obj in child.children)):
+            raise QueryError("CLIP_SCOPE", "接收骨架包含额外子对象")
+
+
+def _guard(bpy, scene, layer, rig, mesh):
+    return digest((_state(bpy, scene, layer, rig, mesh), _clock(scene), _position(scene),
+                   scene.frame_start, scene.frame_end, scene.unit_settings.system, scene.unit_settings.scale_length,
+                   [(p.name, matrix(p.matrix_basis)) for p in checked(rig.pose.bones)],
+                   [(o.name, _uid(o.parent), _uid(o.data), o.data.users) for o in (rig, mesh)]))
+
+
+def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.):
+    """只读检查同一文件的已导入角色与校时目标。传入 export_clips 的单项 handoff 和主文件绝对路径。
+
+    核对文件、层级、沿接收骨轴可达的静止叶骨端点和活动槽采样网格。fps 与 fps_base 指定接收端最终帧率。
+    仅面向本库配套 Blender 导入选项，文件指纹不能代替对导入对象来源的确认。
+    """
+    if (type(rig_uid) is not int or type(mesh_uid) is not int or min(rig_uid, mesh_uid) <= 0 or rig_uid == mesh_uid):
+        _invalid("rig_uid", "请指定两个不同的对象 UID")
+    if (type(fps) is not int or not 1 <= fps <= 32767 or not _positive(fps_base) or not MIN_BASE <= fps_base <= 1e6):
+        _invalid("fps", "请指定有效的目标帧率和基数")
+    if type(handoff) is not dict or type(filepath) is not str or not filepath:
+        _invalid("handoff", "需要交接记录及对应的绝对路径")
+    request = dict(rig_uid=rig_uid, mesh_uid=mesh_uid, handoff=deepcopy(handoff),
+                   filepath=filepath, fps=fps, fps_base=fps_base)
+
+    def read():
+        bpy, scene, layer = _host()
+        meta = _metadata(request["handoff"])
+        rig, mesh = _objects(scene, layer, request)
+        _scope(bpy, scene, layer, rig, mesh)
+        scale = scene.unit_settings.scale_length
+        _rig_check(rig, scale, meta)
+        return dict(policy="CONFORM_CLIP", request=request, files=_files(filepath, meta),
+                    clock=list(_clock(scene)), scale=scale, background=bpy.app.background,
+                    leaf=leaf_plan(rig, scale, meta["lengths"]), timing=action_plan(rig, mesh, meta, fps/fps_base),
+                    guard=_guard(bpy, scene, layer, rig, mesh))
+    return read
+
+
+def _require(condition):
+    if not condition:
+        raise QueryError("RESTORE_CONFLICT", "接收场景、时钟、角色或校正副本已变化，未继续恢复")
+
+
+def _isolated(bpy):
+    if not bpy.app.background or bpy.data.filepath or bpy.data.is_saved:
+        raise QueryError("ISOLATED_BACKGROUND_REQUIRED", "校正仅限独立、未保存的 Blender 后台副本")
+
+
+class _Transaction:
+    def __init__(self, bpy, scene, layer, plan):
+        self.request = plan["request"]
+        self.original = plan["guard"]
+        self.clock = _clock(scene)
+        self.expected = self.clock
+        self.position = _position(scene)
+        self.context = (_uid(scene), layer.name)
+        self.after = None
+        rig, mesh = _objects(scene, layer, self.request)
+        meta = self.request["handoff"]["meta"]
+        self.leaf = LeafCopy(bpy, rig, plan["scale"], meta["lengths"])
+        self.actions = ActionCopies(bpy, rig, mesh, meta, plan["timing"]["target_rate"])
+
+    def _current(self):
+        bpy, scene, layer = _host()
+        _isolated(bpy)
+        _require((_uid(scene), layer.name) == self.context and bpy.context.mode == "OBJECT")
+        rig, mesh = _objects(scene, layer, self.request)
+        _scope(bpy, scene, layer, rig, mesh)
+        return bpy, scene, layer, rig, mesh
+
+    def apply(self):
+        bpy, scene, layer, rig, mesh = self._current()
+        self.leaf.apply()
+        self.actions.apply()
+        try:
+            scene.render.fps = self.request["fps"]
+            scene.render.fps_base = self.request["fps_base"]
+        finally:
+            self.expected = _clock(scene)
+        if self.expected[0] != self.request["fps"] or abs(self.expected[1]/self.request["fps_base"]-1) > 1e-7:
+            raise QueryError("CLIP_RATE", "接收帧率超出宿主精度")
+        scene.frame_set(self.position[0], subframe=self.position[1])
+        layer.update()
+        self.leaf.verify()
+        self.actions.verify()
+        current = self._current()
+        _, _, _, rig, _ = current
+        _rig_check(rig, scene.unit_settings.scale_length, self.request["handoff"]["meta"], corrected=True)
+        self.after = _guard(*current)
+
+    def restore(self):
+        with recovery_scope():
+            current = self._current()
+            bpy, scene, layer, rig, mesh = current
+            _require(_clock(scene) == self.expected and _position(scene) == self.position)
+            if self.after is not None:
+                _require(_guard(*current) == self.after)
+            self.leaf.verify()
+            if self.actions.applied:
+                self.actions.verify()
+            self.actions.restore()
+            self.leaf.restore()
+            scene.render.fps, scene.render.fps_base = self.clock[:2]
+            scene.frame_set(self.position[0], subframe=self.position[1])
+            layer.update()
+            _require(_guard(*self._current()) == self.original)
+
+
+def conform_clip(*, plan, keep=False):
+    """在未保存的独立后台副本内校时并恢复叶骨长度。重新核对完整计划。默认试写后恢复。
+
+    keep=True 保留独立动作、必要的骨架数据副本及场景帧率，返回同一进程使用的 token。
+    """
+    if type(keep) is not bool or type(plan) is not dict or plan.get("policy") != "CONFORM_CLIP":
+        _invalid("plan", "需要 plan_clip_conform 的完整 data 与布尔 keep")
+    try:
+        query = plan_clip_conform(**plan["request"])
+        expected = digest(plan)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        _invalid("plan", "校正计划字段不完整")
+
+    def run():
+        with _exclusive():
+            bpy, scene, layer = _host()
+            _isolated(bpy)
+            layer.update()
+            current = query()
+            if digest(current) != expected:
+                raise QueryError("STALE_PLAN", "接收端或交换文件已变化，请重新预检")
+            tx = _Transaction(bpy, scene, layer, current)
+            check_time()
+            try:
+                tx.apply()
+                check_time()
+                info = dict(kept=keep, restored=not keep, timing=current["timing"], leaf=current["leaf"],
+                            clock=list(tx.expected))
+                if keep:
+                    token = token_hex(24)
+                    _pending[token] = tx
+                    info["token"] = token
+                    return info
+            except BaseException:
+                tx.restore()
+                raise
+            tx.restore()
+            return info
+    return run
+
+
+def restore_clip(*, token):
+    """按同一后台进程中的一次性 token 恢复接收角色、动作和场景速率。外部变化会阻止恢复。"""
+    if type(token) is not str or not token:
+        _invalid("token", "需要保留校正时取得的 token")
+
+    def run():
+        with _exclusive():
+            tx = _pending.get(token)
+            if not tx:
+                raise QueryError("INVALID_TOKEN", "未找到待恢复的片段校正")
+            tx.restore()
+            del _pending[token]
+            return dict(restored=True)
+    return run

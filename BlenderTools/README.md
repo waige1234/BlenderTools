@@ -37,7 +37,7 @@ result = bt.scene()
 
 ## 查询
 
-各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。`model`、`restore_model`、`export_clips` 和 `restore_exchange` 会写入，其他入口只读。
+各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。`model`、`restore_model`、`export_clips`、`restore_exchange`、`conform_clip` 和 `restore_clip` 会写入，其他入口只读。
 
 ```python
 result = bt.scene(fields=["layer", "mode", "active", "selected", "frame", "fps_effective"])
@@ -539,7 +539,7 @@ def check_and_restore(plan, output, read_back):
 
 - `export_clips` 复核预检和源数据指纹，写入时临时改变范围、帧和变换，随即恢复。检查 `source_restored`。源场景恢复与输出清理分别进行。只把 `plan_clip_exchange` 返回的完整 `data` 交给此入口。编辑源动作或改变时间、选区后重新预检。
 - `restore_exchange` 仅接受同一进程、同一包实例保留的完整 `receipt`，可在该进程内 JSON 往返。成功后回执失效。`BUNDLE_CONFLICT` 表示目录、文件或引用出现变化。`UNSEALED_OUTPUT` 表示中断时存在未核验输出。出现这些错误时检查保留现场，不要重发写操作或清空整个目录。恢复前核对整包，实际删除逐项执行，外部并发写入或进程崩溃时不保证原子性。
-- 只支持单一骨架修改器、简单姿势通道和可选的活动相对形态键动画。保留场景整数帧求值和原帧号，不复制源曲线手柄、静音轨道或整个 NLA 结构。分片仍可能漏掉子帧峰值。请检查原键采样警告，并用[独立复读](../tests/README.md#片段交换与恢复实测)确认有效结果。详见[八个片段的物理误差](../docs/PHASE_FIVE_CLIPS.md)。
+- 只支持单一骨架修改器、简单姿势通道和可选的活动相对形态键动画。默认保留场景整数帧求值和原帧号，不复制源曲线手柄、静音轨道或整个 NLA 结构。分片仍可能漏掉子帧峰值。请检查原键采样警告，并用[独立复读](../tests/README.md#片段交换与恢复实测)确认有效结果。详见[八个片段的物理误差](../docs/PHASE_FIVE_CLIPS.md)。
 
 ### 片段骨架和时间风险
 
@@ -552,7 +552,42 @@ def check_and_restore(plan, output, read_back):
 | `CHECK_RECEIVER_FPS` | `review.fps`、`fps_base`、`fps_effective` | 源有效帧率为前两者相除。记录导入前后的接收帧率，核验文件秒数和接收端实际键范围。 |
 | `CLIP_KEYS_OFF_GRID` | `clips[i].off_grid.pose`、`shape` | 每项 `count` 按通道键计数，`examples` 至多四个。比较 `action_frame` 与 `scene_frame`，条带按预检通过的线性时间映射计算，形态通道按场景时间计算。 |
 
-分支及偏移根的名称各最多返回八项。预检只统计片段内落在整帧采样之间的原键。即使计数为零，曲线插值和骨骼旋转仍可能有键间偏差。不会自动加密采样、重建骨尾或修改接收端帧率。参见[实测与适用范围](../docs/PHASE_FIVE_VARIANTS.md)。
+分支及偏移根的名称各最多返回八项。预检统计片段内落在当前采样网格之外的原键。即使计数为零，曲线插值和骨骼旋转仍可能有键间偏差。默认按整帧采样，参见[原方案实测](../docs/PHASE_FIVE_VARIANTS.md)。
+
+### 子帧采样与接收端校正
+
+**导出端**沿用上面的流程。给 `plan_clip_exchange` 增加 `subdivisions=4`。可选 1、2、4、8，分别表示按秒校准后每帧采样的次数。省略或传 `None` 保持原方案。显式指定时查看下列数据。
+
+- `review.fps_effective` 为源有效帧率。`clips` 各项含 `scene_range`、`file_range`、`seconds` 与 `sample_count`，末端计入。场景 11 至 19 帧在四倍网格对应输出 44 至 76 帧，共 33 次求值。`off_grid` 仍会提示更细的峰值。已有时间重映射、帧率或范围超限会阻止加密。
+- `export_clips(..., keep=True)` 的 `data` 含 `handoffs`。给每个片段的接收进程传相应记录，如 `data["handoffs"]["Return"]`，以及主文件路径和 `data["receiver"]`。交接记录可以 JSON 往返，只有内容摘要，不能证明来源可信。`receipt` 留给导出进程，待复读完成后再清理。
+- `handoffs` 单独携带叶骨米制长度和端点、静止骨头、层级、源时钟和文件指纹。主文件单独导入时仍可能丢失端点。请保留主文件名、片段目录名及相对依赖。
+
+**接收端**在新的未保存后台进程，按 `receiver.name` 和 `receiver.options` 导入一个可信片段，确认新骨架和网格对象 UID。使用明确单位和对象模式。导入器可能重设时钟，先保持导入后的现场。预检只读。下面的 `measure` 由调用方提供，应在取样后恢复当前帧、子帧和选区。
+
+```python
+import BlenderTools as bt
+
+def checked(reply):
+    if not reply["ok"]:
+        raise RuntimeError(reply["error"])
+    return reply["data"]
+
+def compare_clip(rig_uid, mesh_uid, handoff, filepath, measure):
+    plan = checked(bt.plan_clip_conform(
+        rig_uid=rig_uid, mesh_uid=mesh_uid, handoff=handoff,
+        filepath=str(filepath), fps=60, fps_base=1.0, timeout=60))
+    before = measure()
+    kept = checked(bt.conform_clip(plan=plan, keep=True, timeout=120))
+    try:
+        corrected = measure()
+    finally:
+        checked(bt.restore_clip(token=kept["token"], timeout=120))
+    return before, corrected, measure()
+```
+
+- `filepath` 是主文件绝对路径。预检核对片段及依赖、角色层级、静止位置与实际键位。`leaf.changes` 给出要调整的叶骨。`timing` 给出源与接收时钟、网格和目标边界。目标帧号为源场景绝对秒数乘以 `fps / fps_base`，可保留小数。校正修改接收场景速率和活动绑定，保留播放范围、当前帧号与静音 NLA 原件。按秒测量时应自行换算实际采样帧。
+- `conform_clip` 默认真实试写再恢复。`keep=True` 保留每个目标动作的一份副本，必要时在独立骨架数据上沿现有方向调整叶骨长度。使用同一后台进程、同一模块返回的一次性 `token` 恢复。`STALE_PLAN` 时重新预检。`RESTORE_CONFLICT` 时先核实外部变化和副本引用，避免盲目重试。接收端恢复与导出文件回收相互独立。
+- 仅支持本库配套选项生成和导入的简单单角色、无约束、独占骨架和网格、完整活动采样槽。拒绝驱动、活动混合条带和无法识别的时间网格。接收场景应独立，无其他播放内容。请核实对象确实来自该片段，核对全部骨尾与实际形变。见[误差与适用范围](../docs/PHASE_FIVE_FIDELITY.md)。
 
 ## 局部骨链修正
 

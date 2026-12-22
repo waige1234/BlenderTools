@@ -1,10 +1,12 @@
 """独立后台片段交换。源现场立即恢复，文件回执与建模撤销分开管理。"""
 
 from copy import deepcopy
+from math import dist
 import os
 from pathlib import Path
 
 from ._core import QueryError, check_time, checked, recovery_scope
+from ._dense_export import dense_blockers, dense_clock
 from ._exchange_bundle import Bundle, BundleError, restore_bundle
 from ._exchange_formats import _operator
 from ._exchange_plan import plan_clip_exchange as _plan
@@ -88,7 +90,7 @@ def _receiver(bpy, fmt):
     return dict(_operator(bpy, name, options), options=options)
 
 
-def _between_samples(action, handle, scene_range, action_range):
+def _between_samples(action, handle, scene_range, action_range, divisions=1):
     """仅检查已通过预检的线性时间映射，含反向和缩放条带。按通道键计数。"""
     start, end = scene_range
     first, last = action_range
@@ -99,7 +101,7 @@ def _between_samples(action, handle, scene_range, action_range):
             frame = point.co[0]
             if low <= frame <= high:
                 scene_frame = start + (frame-first)*(end-start)/(last-first)
-                if abs(scene_frame-round(scene_frame)) > 1e-6:
+                if abs(scene_frame*divisions-round(scene_frame*divisions)) > 1e-6:
                     count += 1
                     if len(examples) < 4:
                         examples.append(dict(path=curve.data_path, index=curve.array_index,
@@ -130,17 +132,18 @@ def _review(rig, mesh, plan):
     if abs(grid["fps_effective"]-round(grid["fps_effective"])) > 1e-6:
         warnings.add("CHECK_RECEIVER_FPS")
     anim = rig.animation_data
+    divisions = plan.get("subdivisions", 1)
     for clip in plan["clips"]:
         if clip["kind"] == "ACTIVE":
             action = anim.action
         else:
             action = anim.nla_tracks[clip["track_index"]].strips[clip["path"][0]].action
         span = clip["scene_range"]
-        pose = _between_samples(action, clip["slot"]["handle"], span, clip["action_range"])
+        pose = _between_samples(action, clip["slot"]["handle"], span, clip["action_range"], divisions)
         shape = dict(count=0, examples=[])
         if plan["shape"]["action"]:
             keys = mesh.data.shape_keys
-            shape = _between_samples(keys.animation_data.action, plan["shape"]["slot"]["handle"], span, span)
+            shape = _between_samples(keys.animation_data.action, plan["shape"]["slot"]["handle"], span, span, divisions)
         clip["off_grid"] = dict(pose=pose, shape=shape)
         if pose["count"] or shape["count"]:
             warnings.add("CLIP_KEYS_OFF_GRID")
@@ -151,30 +154,71 @@ def _review(rig, mesh, plan):
     plan.update(warnings=sorted(warnings), status="REVIEW" if warnings else "CLEAR")
 
 
-def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False):
+def _reference(rig, plan):
+    world = rig.matrix_world
+    scale = plan["correction"]["source_scale"]
+    parents, heads, tails = {}, {}, {}
+    for bone in checked(rig.data.bones):
+        parents[bone.name] = bone.parent.name if bone.parent else None
+        head = world @ bone.head_local
+        heads[bone.name] = [v*scale for v in head]
+        tails[bone.name] = [v*scale for v in world @ bone.tail_local]
+    for name in parents.values():
+        tails.pop(name, None)
+    lengths = {name: dist(heads[name], tail) for name, tail in tails.items()}
+    return dict(parents=parents, heads=heads, tails=tails, lengths=lengths,
+                shape_animated=bool(plan["shape"]["action"]))
+
+
+def _handoff(plan, clip, sealed):
+    name = clip["name"]
+    files = {key.split("/", 1)[1]: record["sha256"] for key, record in sealed["files"].items()}
+    meta = dict(plan["reference"], name=name, format=plan["format"], files=files,
+                start=clip["start"], end=clip["end"], subdivisions=plan["subdivisions"],
+                fps=plan["review"]["fps"], fps_base=plan["review"]["fps_base"])
+    return dict(meta=meta, digest=digest(meta))
+
+
+def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False,
+                       subdivisions=None):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
     校正前轴由 axis_forward、axis_up 或 gltf_native_axes 指定。检查外部纹理文件状态，
     不切帧、不写文件。review 提示骨长、分支、根偏移和帧率，clips[].off_grid 按场景采样网格
     统计片段内的骨架与形态通道键。receiver 提供 Blender 复读选项。完整 data 传给 export_clips，
-    写入限独立后台副本。
+    subdivisions 默认为 None，保持原方案。显式指定 1、2、4 或 8 时按秒校正导出时间，
+    每帧采样指定次数，另传递叶骨米制长度。写入限独立后台副本。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
                    gltf_native_axes=gltf_native_axes)
     prepare = _plan(**request)
+
+    if subdivisions is not None and (type(subdivisions) is not int or subdivisions not in (1, 2, 4, 8)):
+        _invalid("subdivisions", "须为 1、2、4、8 或 None")
 
     def read():
         result = prepare()
         bpy, scene, layer = _host()
         reader = _receiver(bpy, format)
         result.update(request=request, guard=None, background=bpy.app.background, receiver=reader)
+        if subdivisions is not None:
+            request["subdivisions"] = result["subdivisions"] = subdivisions
+            result["blockers"] = sorted(set(result["blockers"] + dense_blockers(scene, result)))
+            if result["blockers"]:
+                result["status"] = "BLOCKED"
         if not reader["registered"] or reader["missing"] or reader["incompatible"]:
             result["blockers"].append("IMPORT_OPTIONS")
             result["status"] = "BLOCKED"
         if not result["blockers"]:
             rig, mesh = _objects(scene, layer, result)
             _review(rig, mesh, result)
+            if subdivisions is not None:
+                result["reference"] = _reference(rig, result)
+                for clip in result["clips"]:
+                    clip["file_range"] = [v*subdivisions for v in clip["scene_range"]]
+                    clip["sample_count"] = (clip["end"]-clip["start"])*subdivisions+1
+                    clip["seconds"] = [v/result["review"]["fps_effective"] for v in clip["scene_range"]]
             result["guard"] = _state(bpy, scene, layer, rig, mesh)
         return result
     return read
@@ -237,23 +281,28 @@ def _write_clips(bundle, plan):
             for i, (owner, key) in enumerate(transforms):
                 setattr(owner, key, [v*factor for v in original[i]] if i < 2 else intended)
                 changed.append(values()[i])
-        for clip in plan["clips"]:
-            check_time()
-            start, end = clip["scene_range"]
-            try:
-                _set_range(scene, start, end)
-            finally:
-                expected_range = (scene.frame_start, scene.frame_end)
-            if expected_range != (start, end):
-                raise QueryError("CLIP_RANGE", "临时场景范围与请求不符")
-            scene.frame_set(start)
-            layer.update()
-            folder = bundle.new_clip(clip["name"])
-            _dispatch(bpy, plan, folder/("sample"+plan["profile"]["extension"]))
-            bundle.seal_clip(clip["name"], plan["format"])
-            if ((scene.frame_start, scene.frame_end) != expected_range or
-                    values() != (tuple(changed) or original)):
-                raise QueryError("RESTORE_CONFLICT", "导出期间临时变换或范围已变化")
+        handoffs = {}
+        with dense_clock(bpy, scene, layer, rig, mesh, plan) as multiplier:
+            for clip in plan["clips"]:
+                check_time()
+                start, end = (f*multiplier for f in clip["scene_range"])
+                try:
+                    _set_range(scene, start, end)
+                finally:
+                    expected_range = (scene.frame_start, scene.frame_end)
+                if expected_range != (start, end):
+                    raise QueryError("CLIP_RANGE", "临时场景范围与请求不符")
+                scene.frame_set(start)
+                layer.update()
+                folder = bundle.new_clip(clip["name"])
+                _dispatch(bpy, plan, folder/("sample"+plan["profile"]["extension"]))
+                sealed = bundle.seal_clip(clip["name"], plan["format"])
+                if "subdivisions" in plan:
+                    handoffs[clip["name"]] = _handoff(plan, clip, sealed)
+                if ((scene.frame_start, scene.frame_end) != expected_range or
+                        values() != (tuple(changed) or original)):
+                    raise QueryError("RESTORE_CONFLICT", "导出期间临时变换或范围已变化")
+        return handoffs
     finally:
         with recovery_scope():
             # 恢复自己设置且未被外部改变的字段，绝不让超时截断补偿。
@@ -287,7 +336,8 @@ def export_clips(*, plan, output, keep=False):
     """在独立未保存的 Blender 后台副本中分片导出。强制新建绝对路径 output，父目录须已存在。
 
     操作会临时改变范围、时间、根对象位置与比例及场景单位，随后还原并复查。默认核验后清理文件。
-    keep=True 才保留，使用同一进程的 restore_exchange(receipt=...) 清理。仅用于可信样本。
+    keep=True 才保留，使用同一进程的 restore_exchange(receipt=...) 清理。启用 subdivisions 时，
+    将 handoffs 中对应片段的记录与文件一起交给接收端 plan_clip_conform。仅用于可信样本。
     """
     if type(keep) is not bool or type(output) is not str or not output or not Path(output).is_absolute():
         _invalid("output", "output 须为新绝对路径，keep 须为布尔值")
@@ -305,7 +355,7 @@ def export_clips(*, plan, output, keep=False):
         except BundleError as exc:
             raise _bundle_failure(exc) from None
         try:
-            _write_clips(bundle, current)
+            handoffs = _write_clips(bundle, current)
             with recovery_scope():
                 try:
                     recheck()
@@ -317,6 +367,8 @@ def export_clips(*, plan, output, keep=False):
                         source_restored=True, kept=keep)
             if keep:
                 info["receipt"] = bundle.finish()
+                if handoffs:
+                    info["handoffs"] = handoffs
             else:
                 info["cleanup"] = bundle.abort()
             return info

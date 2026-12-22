@@ -46,14 +46,15 @@ class ApiTests(unittest.TestCase):
                           "plan_retarget", "retarget_motion", "plan_retarget_transfer", "plan_support_edit",
                           "plan_adaptive_support", "plan_support_ik", "plan_export", "exchange_formats",
                           "material_dependencies", "plan_animation_export",
-                          "plan_clip_exchange", "export_clips", "restore_exchange"})
+                          "plan_clip_exchange", "export_clips", "restore_exchange",
+                          "plan_clip_conform", "conform_clip", "restore_clip"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)
             self.assertEqual(row["signature"], tool + str(inspect.signature(getattr(bt, tool))))
             self.assertEqual(row["signature"], doc["signature"])
             self.assertEqual(doc["read_only"], tool not in (
-                "model", "restore_model", "export_clips", "restore_exchange"))
+                "model", "restore_model", "export_clips", "restore_exchange", "conform_clip", "restore_clip"))
             self.assertEqual(doc["batch"], doc["read_only"])
             self.assertTrue(set(doc["default_fields"]) <= set(doc["fields"]))
             self.assertTrue(doc["description"])

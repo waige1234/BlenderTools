@@ -1,0 +1,186 @@
+"""两套导出 × 两段 × 三个独立接收时钟。写入仅限工厂后台测试进程。"""
+
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import traceback
+
+import bpy
+import BlenderTools as bt
+from blender_phase_one import check, success
+from blender_clip_exchange import CLIPS, _error
+from blender_variant_exchange import _times
+import blender_clip_variants as variants
+import blender_dependencies as sample
+from tools import run_dependency_test as files
+from tools.run_exchange_test import _stage, _SUFFIX
+from exchange_clip_timing import inspect_timing
+
+
+_CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
+
+
+def _conform(data, request, rig, measure):
+    scene = bpy.context.scene
+
+    def ids():
+        return (rig.data.session_uid, sorted(a.session_uid for a in bpy.data.actions),
+                sorted(a.session_uid for a in bpy.data.armatures))
+
+    def preflight():
+        return success(bt.plan_clip_conform(**request, timeout=60))
+
+    original = ids()
+    plan = preflight()
+    bad = dict(request, handoff=dict(request["handoff"], digest="0"*64))
+    _error(bt.plan_clip_conform(**bad), "INVALID_HANDOFF")
+    # 模拟长度一致而方向相反的参考端点，检查不可用长度调整掩盖的差异。
+    from BlenderTools._plans import digest
+    flipped = json.loads(json.dumps(request))
+    ref = flipped["handoff"]["meta"]
+    ref["tails"]["Tip"] = [2*h-t for h, t in zip(ref["heads"]["Tip"], ref["tails"]["Tip"], strict=True)]
+    flipped["handoff"]["digest"] = digest(ref)
+    _error(bt.plan_clip_conform(**flipped), "CLIP_RIG")
+    scene.frame_set(5)
+    _error(bt.conform_clip(plan=plan), "STALE_PLAN")
+    scene.frame_set(3, subframe=.25)
+    preview = success(bt.conform_clip(plan=plan, timeout=120))
+    check(preview["restored"] and ids() == original and measure() == data["initial"]
+          and preflight() == plan, "preview changed import")
+    token = success(bt.conform_clip(plan=json.loads(json.dumps(plan)), keep=True, timeout=120))["token"]
+    try:
+        changed = ids()
+        check((original[0] != changed[0]) == bool(plan["leaf"]["changes"]) and
+              set(original[1]) < set(changed[1]), "missing copies")
+        data["corrected"] = measure()
+        scene.frame_set(6)
+        try:
+            _error(bt.restore_clip(token=token), "RESTORE_CONFLICT")
+            check(ids() == changed and scene.frame_current == 6, "restore overrode conflict")
+        finally:
+            scene.frame_set(3, subframe=.25)
+    finally:
+        success(bt.restore_clip(token=token, timeout=120))
+    _error(bt.restore_clip(token=token), "INVALID_TOKEN")
+    check(ids() == original and measure() == data["initial"] and preflight() == plan, "restore mismatch")
+    data.update(plan=plan, restored=True, guards=dict(stale=True, preview=True, conflict=True, replay=True,
+                                                      direction=True))
+
+
+def _read(fmt, root, profile, name, clock):
+    clip, = [c for c in CLIPS if c["name"] == name]
+    check(profile in ("raw", "dense") and clock in _CLOCKS and
+          root.name == "read-"+profile+"-"+name+"-"+clock, "unexpected reader")
+    folder = root.parent/profile/name
+    source = root.parent/"BT_Color.png"
+    expected = json.loads((root/"expected.json").read_text(encoding="utf8"))
+    check(not source.exists() and not source.is_symlink() and
+          files.manifest(folder, fmt) == expected["files"], "reader inputs")
+    start, end = clip["start"], clip["end"]
+    fps, rate = expected["fps"], _CLOCKS[clock]
+    n = 4 if profile == "dense" else 1
+    timing = inspect_timing(folder, fmt, start*n, end*n, fps*n)
+    path = folder/("sample"+_SUFFIX[fmt])
+    imported = []
+
+    def readback(fmt, rig, mesh):
+        imported.extend((rig, mesh))
+        return {}
+
+    data = sample.stage("import", fmt, path, "REFERENCE", import_rate=rate, readback=readback,
+                        import_options=expected["options"])
+    rig, mesh = imported
+    scene = bpy.context.scene
+    scene.frame_set(3, subframe=.25)
+
+    def measure():
+        ratio = (scene.render.fps/scene.render.fps_base)/fps
+        times = _times(start, end)
+        actual = sample.measure(fmt, rig, mesh, times=[f*ratio for f in times], all_bones=True)
+        for t, row in zip(times, actual["snapshot"]["samples"], strict=True):
+            row["frame"], row["received_frame"] = t, row["frame"]
+        return actual
+
+    data.update(name=name, clock=clock, profile=profile, import_rate=rate, timing=timing, initial=measure())
+    if profile == "dense":
+        request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
+                       filepath=str(path), fps=rate[0], fps_base=rate[1])
+        _conform(data, request, rig, measure)
+    check(data["files"] == expected["files"] == files.manifest(folder, fmt), "changed assets")
+    return data
+
+
+def _exercise(fmt, root, source):
+    case = "COMBINED"
+    rig, mesh = variants.setup(source, case)
+    scene = bpy.context.scene
+    scene.frame_set(4, subframe=.25)
+
+    def measure():
+        return sample.measure(fmt, rig, mesh, times=_times(1, 19), all_bones=True)
+
+    before = measure()
+    variants.validate_source(case, before["snapshot"])
+    params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
+    del params["root_bone"]
+    image_id = files.identity(source)
+    readers, outputs = [], {}
+
+    def cleanup(output, receipt):
+        output["cleanup"] = success(bt.restore_exchange(receipt=receipt, timeout=120))
+        check(sorted(receipt["files"]) == sorted(output["cleanup"]["removed"]), "incomplete cleanup")
+
+    with ExitStack() as stack:
+        for profile, n in (("dense", 4), ("raw", None)):
+            plan = success(bt.plan_clip_exchange(**params, subdivisions=n))
+            check(not plan["blockers"] and plan["guard"], plan["blockers"])
+            result = success(bt.export_clips(plan=plan, output=str(root/profile), keep=True, timeout=120))
+            receipt = result["receipt"]
+            output = outputs[profile] = dict(plan=plan, files=receipt["files"])
+            stack.callback(cleanup, output, receipt)
+            if n:
+                output["handoffs"] = result["handoffs"]
+            check(result["source_restored"] and measure() == before and
+                  success(bt.plan_clip_exchange(**params, subdivisions=n)) == plan, "source changed")
+        check(files.identity(source) == image_id and source.read_bytes() == files.png(), "texture changed")
+        source.unlink()
+        for profile, output in outputs.items():
+            for c in CLIPS:
+                name = c["name"]
+                manifest = files.manifest(root/profile/name, fmt)
+                check(manifest == {k.split("/", 1)[1]: v for k, v in output["files"].items()
+                                   if k.startswith(name+"/")}, "manifest mismatch")
+                for clock in _CLOCKS:
+                    reader = root/("read-"+profile+"-"+name+"-"+clock)
+                    reader.mkdir()
+                    (reader/"assets").mkdir()
+                    plan = output["plan"]
+                    files._write(reader/"expected.json", dict(files=manifest, fps=plan["review"]["fps_effective"],
+                                 handoff=output.get("handoffs", {}).get(name), options=plan["receiver"]["options"]))
+                    data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, 240,
+                                      variant=":".join(("FIDELITY", profile, name, clock)))
+                    check(data["build"] == bpy.app.build_hash.decode() and data["name"] == name, "wrong reader")
+                    readers.append(dict(name=name, profile=profile, clock=clock, pid=data["pid"], elapsed_ms=ms))
+    check(all(not (root/p).exists() for p in outputs) and measure()["snapshot"] == before["snapshot"]
+          and scene.frame_current == 4 and scene.frame_subframe == .25, "exchange recovery")
+    return dict(case=case, before=before, source=image_id, restored=True, readers=readers, outputs=outputs)
+
+
+def stage(mode, fmt, root, parts):
+    try:
+        if mode == "import":
+            check(len(parts) == 3, "reader arguments")
+            return _read(fmt, root, *parts)
+        check(mode == "export" and parts == ["ALL"], "export arguments")
+        source = root/"BT_Color.png"
+        with source.open("xb") as f:
+            f.write(files.png())
+        initial = files.identity(source)
+        try:
+            return _exercise(fmt, root, source)
+        finally:
+            if source.exists() and files.identity(source) == initial:
+                source.unlink()
+    except Exception:
+        files._write(root/"trace.json", dict(trace=traceback.format_exc()))
+        raise
