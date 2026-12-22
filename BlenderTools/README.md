@@ -37,7 +37,7 @@ result = bt.scene()
 
 ## 查询
 
-各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。`model` 和 `restore_model` 会写入，其他入口只读。
+各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。`model`、`restore_model`、`export_clips` 和 `restore_exchange` 会写入，其他入口只读。
 
 ```python
 result = bt.scene(fields=["layer", "mode", "active", "selected", "frame", "fps_effective"])
@@ -496,6 +496,50 @@ def dependencies(mesh_uid, rig_uid, fmt="GLB", check_files=False):
 - `plan_animation_export` 按对象、数据和形态键所有者列出活动动作与 NLA 条带引用，含静音和未分配槽。`total` 计绑定，`action_total` 按动作 UID 去重，`slot_total` 按动作与槽去重。`key_range` 为槽的动作时间，`strip_range` 为场景时间。`disabled` 仅描述明确的关闭状态。`shape` 检查相对关系、遮罩、静音、驱动与绑定槽的原键，不求最终贡献。未绑定动作不计入。两项新入口均支持 `offset` 和 `limit`，每页 1 至 100 行，默认 20。
 - `plan_export` 的 `dependency_counts` 汇总各对象的绑定、NLA、形态通道、外部与缺失图像数。共享图像在每个引用对象内各计一次。`items` 给出 `textures` 和 `clips` 摘要。详细动作预检描述默认场景策略，当前格式实际选项以 `plan_export` 的 `profile.options` 为准。`MULTIPLE_ACTIONS` 表示同一对象范围存在多个动作，场景采样不保证保留独立片段。
 - FBX 遇到形态键时报告 `FBX_MODIFIERS_DISABLED`，预设在全范围关闭导出时应用网格修改器，需核实其他修改器。纹理使用复制模式，USD 生成相对贴图引用。glTF 和 GLB 默认合并场景动画，`gltf_split_objects=True` 会按对象拆分，接收端可能只激活其中一段。`gltf_native_axes=True` 关闭 Y 向上转换，仅用于核对源轴，不能指定任意轴。比例非 1 时关注 `CHECK_UNITS` 和 `VERIFY_PHYSICAL_SCALE`。参见[四种格式复读差异](../docs/PHASE_FIVE_DEPENDENCIES.md)。
+
+## 可恢复的独立片段交换
+
+`plan_clip_exchange` 只读检查当前选中的一个本地骨架和一个直接子蒙皮网格，包含外部纹理文件状态。每段用场景帧号指定，闭区间不能重叠或共用端点。可传 1 至 16 段，名称以英文字母开头，由英文字母、数字、下划线、短横线组成，最多 64 个字符，忽略大小写后唯一。预检核对片段是否由唯一的活动动作槽或普通 NLA 条带覆盖。读回 `clips` 中的 `action`、`slot`、`scene_range` 和 `action_range`，另查 `shape` 和 `correction`。
+
+```python
+import BlenderTools as bt
+
+def plan_two_clips():
+    response = bt.plan_clip_exchange(
+        format="GLB",
+        clips=[dict(name="First", start=1, end=9), dict(name="Return", start=11, end=19)],
+        timeout=30,
+    )
+    if not response["ok"]:
+        raise RuntimeError(response["error"])
+    plan = response["data"]
+    if plan["blockers"]:
+        raise ValueError(plan["blockers"])
+    return plan
+```
+
+`axis_forward`、`axis_up` 或 `gltf_native_axes` 描述校正前方案。导出方案统一为 −Z 前、Y 上。FBX 保留场景单位处理，其他格式临时将骨架根对象的位置和缩放乘以场景比例，场景比例置 1。`receiver` 是配套 Blender 复读入口与参数。尤其要注意 FBX 的 `anim_offset=0` 和 glTF、GLB 的 `bone_heuristic="TEMPERANCE"`。后者在本次两骨样本中避免默认导入造成骨长异常。其他骨架仍需复测。
+
+**写入仅供独立、未保存的后台副本。** 在对应进程内重新预检。核实风险、校正方案和输出根目录后，单独执行。`output` 是新的本地绝对路径字符串，父目录须已存在。每个片段使用单独的子目录。`keep=False` 为默认值，实际导出、核对清单并清理，不做独立进程复读。`keep=True` 保留文件以便交付或验证。下面的函数在接收检查结束后清理，需传入实际的 `read_back` 函数。
+
+```python
+def check_and_restore(plan, output, read_back):
+    reply = bt.export_clips(plan=plan, output=output, keep=True, timeout=120)
+    if not reply["ok"]:
+        raise RuntimeError(reply["error"])
+    data = reply["data"]
+    receipt = data["receipt"]
+    try:
+        return read_back(receipt["root"], data["clips"], data["receiver"])
+    finally:
+        restored = bt.restore_exchange(receipt=receipt, timeout=120)
+        if not restored["ok"]:
+            raise RuntimeError(restored["error"])
+```
+
+- `export_clips` 复核预检和源数据指纹，写入时临时改变范围、帧和变换，随即恢复。检查 `source_restored`。源场景恢复与输出清理分别进行。只把 `plan_clip_exchange` 返回的完整 `data` 交给此入口。编辑源动作或改变时间、选区后重新预检。
+- `restore_exchange` 仅接受同一进程、同一包实例保留的完整 `receipt`，可在该进程内 JSON 往返。成功后回执失效。`BUNDLE_CONFLICT` 表示目录、文件或引用出现变化。`UNSEALED_OUTPUT` 表示中断时存在未核验输出。出现这些错误时检查保留现场，不要重发写操作或清空整个目录。恢复前核对整包，实际删除逐项执行，外部并发写入或进程崩溃时不保证原子性。
+- 只支持单一骨架修改器、简单姿势通道和可选的活动相对形态键动画。保留场景整数帧求值和原帧号，不复制源曲线手柄、静音轨道或整个 NLA 结构。分片仍可能漏掉子帧峰值。请检查原键采样警告，并用[独立复读](../tests/README.md#片段交换与恢复实测)确认有效结果。详见[八个片段的物理误差](../docs/PHASE_FIVE_CLIPS.md)。
 
 ## 局部骨链修正
 

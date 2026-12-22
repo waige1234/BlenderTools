@@ -103,6 +103,19 @@ python -B -X utf8 tools/run_dependency_test.py --blender "/path/to/blender" --fo
 
 四种格式分别跑 `REFERENCE`、`SCALE` 与 `AXES`，另给 glTF 与 GLB 跑 `SPLIT`，每组使用独立目录。`SPLIT` 特意复现按对象拆分后的静音，脚本会验证预期偏差。查 `receipt.json` 中 `physical_scale_ok`、`orientation_ok` 与 `simultaneous_shape`。`differences.raw` 按原 BU 比较，`physical` 按米比较，`aligned` 只用于分离朝向和等比缩放后排查剩余误差。见[实测与限制](../docs/PHASE_FIVE_DEPENDENCIES.md)。
 
+## 片段交换与恢复实测
+
+[运行器](../tools/run_clip_exchange_test.py)每组创建全新目录。只用[后台测试角色](blender_clip_exchange.py)，导出进程在保留文件期间为两个片段各启动一个独立复读进程。每组默认总时限 480 秒，每次复读 180 秒。进程超时或文件身份冲突时保留现场，核对后再处理。全程使用隔离配置，不传入已有作品或第三方交换文件。
+
+```sh
+python -B -X utf8 tools/run_clip_exchange_test.py --blender "/path/to/blender" --format FBX --output ".local/reports/fbx-clips"
+python -B -X utf8 tools/run_clip_exchange_test.py --blender "/path/to/blender" --format GLTF --output ".local/reports/gltf-clips"
+python -B -X utf8 tools/run_clip_exchange_test.py --blender "/path/to/blender" --format GLB --output ".local/reports/glb-clips"
+python -B -X utf8 tools/run_clip_exchange_test.py --blender "/path/to/blender" --format USD --output ".local/reports/usd-clips"
+```
+
+未校正对照另用[依赖运行器](../tools/run_dependency_test.py)及 `--variant AXES`。对齐两端相同的 1 至 9 帧和 11 至 19 帧，用[比较器](exchange_clip_measure.py)直接核对米制读数。原文件整体动作范围为 1 至 19，裁剪读数后仍保留该范围。只对未校正读数传 `corrected=False`。正式片段会逐一检查独立绑定和键范围。保留的 `receipt.json` 为验收结果，文件已在创建它们的进程内清理。详见[实测表](../docs/PHASE_FIVE_CLIPS.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

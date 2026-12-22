@@ -20,6 +20,16 @@ class ApiTests(unittest.TestCase):
         modules.start()
         self.addCleanup(modules.stop)
 
+    def test_subtick_deadline_expires_even_at_low_uptime(self):
+        with patch.object(_core, "monotonic", return_value=1.0):
+            with _core.time_budget(_core._clock.resolution/100):
+                with self.assertRaises(_core.QueryError) as error:
+                    _core.check_time()
+                self.assertEqual(error.exception.code, "TIMEOUT")
+                with _core.recovery_scope():
+                    _core.check_time()
+            _core.check_time()
+
     def test_help_matches_shortcuts_without_host(self):
         rows = bt.catalog()
         self.assertEqual({r["name"] for r in rows},
@@ -35,13 +45,15 @@ class ApiTests(unittest.TestCase):
                           "plan_keyframe_edit", "nla_time", "nla_contributions", "plan_nla_edit",
                           "plan_retarget", "retarget_motion", "plan_retarget_transfer", "plan_support_edit",
                           "plan_adaptive_support", "plan_support_ik", "plan_export", "exchange_formats",
-                          "material_dependencies", "plan_animation_export"})
+                          "material_dependencies", "plan_animation_export",
+                          "plan_clip_exchange", "export_clips", "restore_exchange"})
         for row in rows:
             tool = row["name"]
             doc = bt.help(tool)
             self.assertEqual(row["signature"], tool + str(inspect.signature(getattr(bt, tool))))
             self.assertEqual(row["signature"], doc["signature"])
-            self.assertEqual(doc["read_only"], tool not in ("model", "restore_model"))
+            self.assertEqual(doc["read_only"], tool not in (
+                "model", "restore_model", "export_clips", "restore_exchange"))
             self.assertEqual(doc["batch"], doc["read_only"])
             self.assertTrue(set(doc["default_fields"]) <= set(doc["fields"]))
             self.assertTrue(doc["description"])

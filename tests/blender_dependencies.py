@@ -93,7 +93,7 @@ def motion_check(data):
     check(rows[6]["shape"] == 1 and rows[14]["shape"] == .5, "source shape")
 
 
-def stage(mode, fmt, path, variant):
+def stage(mode, fmt, path, variant, *, import_options=None):
     from tools.run_dependency_test import manifest, parameters, identity, png
     from BlenderTools._keyframe_data import snapshot as action_state
     import blender_exchange as base
@@ -144,6 +144,8 @@ def stage(mode, fmt, path, variant):
                "GLTF": ("import_scene.gltf", dict(disable_bone_shape=True, import_pack_images=True)),
                "GLB": ("import_scene.gltf", dict(disable_bone_shape=True, import_pack_images=True))}
     op, options = readers[fmt]
+    if import_options:
+        options.update(import_options)
     scene.render.fps, scene.render.fps_base = 24, 1
     check(base.operator(op)(filepath=str(path), **options) == {"FINISHED"}, "import failed")
     bpy.context.view_layer.update()

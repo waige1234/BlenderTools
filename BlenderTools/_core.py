@@ -3,7 +3,15 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from math import isfinite
-from time import monotonic
+from time import get_clock_info, monotonic
+
+
+# 部分 Windows Python 的 monotonic 只有毫秒级精度。优先使用更精细的单调计时器。
+_clock = get_clock_info("monotonic")
+_performance = get_clock_info("perf_counter")
+if _performance.monotonic and _performance.resolution < _clock.resolution:
+    from time import perf_counter as monotonic
+    _clock = _performance
 
 
 class QueryError(Exception):
@@ -43,7 +51,9 @@ def time_budget(seconds):
     if (type(seconds) not in (int, float) or not 0 < seconds <= 3600
             or not isfinite(seconds)):
         raise QueryError("INVALID_ARGUMENT", "timeout 必须是大于 0 且不超过 3600 的秒数。")
-    end = monotonic() + seconds
+    # 小于一次可分辨刻度的预算在首次检查时到期，不依赖系统启动时长造成的浮点舍入。
+    now = monotonic()
+    end = now if seconds < _clock.resolution else now + seconds
     outer = _deadline.get()
     token = _deadline.set(end if outer is None else min(end, outer))
     try:

@@ -123,7 +123,7 @@ def _usd(path):
                 animations=s.count("def SkelAnimation "), morph=s.count("def BlendShape "))
 
 
-def _gltf(path, fmt):
+def _gltf(path, fmt, *, start=1, end=19):
     gltf = _helper("exchange_gltf")
     doc, data, bins = gltf._load(path, textured=True)
     image, = doc["images"]
@@ -141,9 +141,9 @@ def _gltf(path, fmt):
                 "bufferView" not in image, "外部资源引用错误")
     else:
         view = gltf._entry(views, image["bufferView"])
-        start = view.get("byteOffset", 0)
+        byte_start = view.get("byteOffset", 0)
         require(not bins and "uri" not in image and
-                data[start:start+view["byteLength"]] == png(), "内嵌 PNG 不符")
+                data[byte_start:byte_start+view["byteLength"]] == png(), "内嵌 PNG 不符")
     clips = []
     for action in gltf._records(doc, "animations"):
         paths = set()
@@ -155,7 +155,7 @@ def _gltf(path, fmt):
         for sampler in samplers:
             gltf._entry(doc["accessors"], sampler["output"])
             times = gltf._times(gltf._entry(doc["accessors"], sampler["input"]), views, data)
-            require(len(times) == 19 and all(abs(t*24-i) < 1e-5 for i, t in enumerate(times, 1)),
+            require(len(times) == end-start+1 and all(abs(t*24-i) < 1e-5 for i, t in enumerate(times, start)),
                     "采样时间错误")
         clips.append(dict(name=action.get("name"), paths=sorted(paths)))
     mesh, = doc["meshes"]
@@ -165,9 +165,10 @@ def _gltf(path, fmt):
                 morph=len(primitive.get("targets", [])))
 
 
-def inspect(folder, fmt):
+def inspect(folder, fmt, *, start=1, end=19):
     path = folder / ("sample"+_SUFFIX[fmt])
-    file = _fbx(path) if fmt == "FBX" else _usd(path) if fmt == "USD" else _gltf(path, fmt)
+    file = (_fbx(path) if fmt == "FBX" else _usd(path) if fmt == "USD"
+            else _gltf(path, fmt, start=start, end=end))
     if file["sidecar"]:
         require((folder/file["sidecar"]).read_bytes() == png(), "外部 PNG 与源不同")
     return file
