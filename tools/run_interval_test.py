@@ -47,15 +47,15 @@ def _check_clip(output, fmt, clip, original, n):
             and all(meta[k] == plan["review"][k] for k in ("fps", "fps_base")), "交接记录错误")
 
 
-def _source(folder, src):
+def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source):
     fmt, outputs = src["format"], src["outputs"]
     require(src["ok"] and src["mode"] == "export" and src["restored"] and src["build"]
-            and fmt in _SUFFIX and src["case"] in fixture.CASES and outputs.keys() == GRIDS.keys()
+            and fmt in _SUFFIX and src["case"] in fixture.CASES and outputs.keys() == grids.keys()
             and src["source"]["sha256"] == sha256(base.png()).hexdigest(), "源样本或恢复不符")
     snap = src["before"]["snapshot"]
-    fixture.validate_source(src["case"], snap)
+    validate(src["case"], snap)
     fps = snap["fps"]/snap["fps_base"]
-    first = outputs["x1"]["plan"]
+    first = outputs[next(iter(grids))]["plan"]
     require([c["name"] for c in first["clips"]] == list(SPANS)
             and first["clips"][0]["action"] != first["clips"][1]["action"]
             and first["guard"] and first["review"]["fps_effective"] == fps, "源动作或时钟不符")
@@ -67,11 +67,11 @@ def _source(folder, src):
         for key in ("head", "tail") if bone["name"] in ref["tails"] else ("head",):
             point = [v*snap["scale"] for v in bone[key]]
             require(dist(ref[key+"s"][bone["name"]], point) < 1e-8, "记录的源静止端点不符")
-    for name in (*GRIDS, "BT_Color.png"):
+    for name in (*grids, "BT_Color.png"):
         path = folder/name
         require(not path.exists() and not path.is_symlink(), "源图或导出文件未清理")
     removed = []
-    for profile, n in GRIDS.items():
+    for profile, n in grids.items():
         output = outputs[profile]
         plan, clean = output["plan"], output["cleanup"]
         require(plan["format"] == fmt and not plan["blockers"] and plan["subdivisions"] == n

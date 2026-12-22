@@ -147,12 +147,14 @@ def _motion(t):
     return factor, shape, dict(Root=0., Tip=radians(60*factor), Side=radians((-45 if t <= 9 else 30)*ramp))
 
 
-def validate_source(case, snapshot):
+def validate_source(case, snapshot, *, ticks=32):
     """在普通 Python 中从已知线性曲线、骨轴和权重独立计算源端世界骨尾及六点蒙皮。"""
     _check(case in CASES and snapshot["fps"] == 30 and abs(snapshot["fps_base"]-1.001) < 1e-7
            and abs(snapshot["scale"]-.01) < 1e-8 and snapshot["bound"], "source units / rate / binding")
     rows = snapshot["samples"]
-    _check([row["frame"] for row in rows] == [1+i/32 for i in range(577)], "source time grid")
+    _check(type(ticks) is int and ticks in (32, 256)
+           and [row["frame"] for row in rows] == [1+i/ticks for i in range(18*ticks+1)],
+           "source time grid")
     rest = {b["name"]: b for b in snapshot["bones"]}
     _check(len(snapshot["bones"]) == 3 and set(rest) == {"Root", "Tip", "Side"} and
            rest["Root"]["parent"] is None and dist(rest["Root"]["head"], _OFFSET) < _EPS and

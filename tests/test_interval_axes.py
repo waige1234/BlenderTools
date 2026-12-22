@@ -18,7 +18,7 @@ def _rotate(point, normal, angle):
     return [p*cos(angle)+d*sin(angle)+u*dot*(1-cos(angle)) for p, d, u in zip(point, cross, normal)]
 
 
-def sample(case):
+def sample(case, *, ticks=32):
     normals = {"Root": (0., 0., 1.), "Tip": (0., 0., 1.), "Side": (0., 0., 1.)}
     rest = {"Tip": (0., 1.625, 0.), "Side": (.5, .375, 0.)}
     if case == "TILTED":
@@ -33,8 +33,8 @@ def sample(case):
     vertices = [(i/5, 1., .25) for i in range(6)]
     morph = [(i/5, 1., .25+i/8) for i in range(6)]
     rows = []
-    for i in range(577):
-        t = 1+i/32
+    for i in range(18*ticks+1):
+        t = 1+i/ticks
         factor, shape, angles = axes._motion(t)
         head = [.75+.875*factor, -.125-.4375*factor, .125+.21875*factor]
         posed = [head[0], head[1]+1, head[2]]

@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第五阶段第七批已实现可恢复的四元数插值补偿。** 在 `plan_clip_conform` 中指定 `rotation_tolerance`，可按弧度容限预估插键数量，在接收端动作副本上同步加密 WXYZ。默认关闭。见[操作与限制](BlenderTools/README.md#四元数插值补偿)和[五档容限实测](docs/PHASE_FIVE_ROTATION.md)。
+
 **第五阶段第六批完成四档采样的键间与叶骨轴向实测。** `plan_clip_conform` 的 `leaf.axes` 报告静止叶骨夹角、当前骨尾偏差和沿轴恢复长度后的预计偏差。FBX、glTF、GLB 与 USD 均按 1、2、4、8 倍独立复读，并在每个八分之一帧内另查三个时刻。见[键间对照与恢复](docs/PHASE_FIVE_INTERVALS.md)。
 
 **第五阶段第五批已实现按秒校时、子帧加密和叶骨端点保留。** `plan_clip_exchange` 可显式指定 `subdivisions`。导入后用 `plan_clip_conform` 核对片段交接记录与角色，`conform_clip` 在后台副本中校正，`restore_clip` 恢复绑定和时钟。见[操作示例](BlenderTools/README.md#子帧采样与接收端校正)与[三档帧率实测](docs/PHASE_FIVE_FIDELITY.md)。

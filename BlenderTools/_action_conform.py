@@ -1,14 +1,16 @@
-"""接收端按源片段绝对秒数校时。只替换活动绑定，静音轨道和其他槽保留原内容。"""
+"""接收端按源片段绝对秒数校时，可在活动骨架槽内加密线性四元数键。"""
 
 from math import isfinite
 
 from ._core import QueryError, checked, recovery_scope
 from ._fcurves import _curves
-from ._keyframe_data import patch_curve, points, snapshot
+from ._keyframe_data import insert_points, patch_curve, points, snapshot
 from ._keyframe_edit import _attach, _dispose
 from ._keyframe_state import action_id, isolated
 from ._keyframe_values import _single
 from ._plans import _identity, digest
+from ._rotation_sampling import refine
+from ._support_keys import insert
 
 
 def _require(test, message="动作、通道或槽绑定与记录不符"):
@@ -94,7 +96,62 @@ def _owners(rig, mesh, meta):
         raise QueryError("CLIP_BINDING", "未预期的形态动画")
 
 
-def _analyze(rig, mesh, meta, rate):
+def _rotation_channels(rig, handle, changes):
+    if rig.data.pose_position != "POSE":
+        raise QueryError("ROTATION_BINDING", "旋转补偿需要启用姿势的接收骨架")
+    bones = {p.path_from_id(): p for p in checked(rig.pose.bones)}
+    channels = {}
+    for (slot, path, index), rows in checked(changes.items()):
+        # FBX 还可带有对象级 rotation_euler。这里只补偿姿势骨骼的局部旋转。
+        if slot != handle or not path.startswith("pose.bones["):
+            continue
+        prefix, _, prop = path.rpartition(".")
+        if not prop.startswith("rotation_"):
+            continue
+        bone = bones.get(prefix)
+        if (not bone or prop != "rotation_quaternion" or bone.rotation_mode != "QUATERNION"
+                or bone.lock_rotation_w or any(bone.lock_rotation)):
+            raise QueryError("ROTATION_BINDING", "仅支持未锁定的姿势骨骼四元数通道", path=path)
+        channels.setdefault(path, {})[index] = rows
+    if not channels:
+        raise QueryError("ROTATION_BINDING", "活动槽没有姿势骨骼四元数通道")
+    for path, axes in checked(channels.items()):
+        name = bones[path.rpartition(".")[0]].name
+        if axes.keys() != {0, 1, 2, 3}:
+            raise QueryError("ROTATION_CHANNELS", "旋转补偿需要 WXYZ 四个分量", bone=name)
+        frames = [r["frame"] for r in checked(axes[0])]
+        for rows in axes.values():
+            if len(rows) != len(frames) or any(
+                    row["frame"] != frame or row["interpolation"] != "LINEAR"
+                    for row, frame in checked(zip(rows, frames))):
+                raise QueryError("ROTATION_CHANNELS", "四元数各分量必须是同一时间网格的线性键", bone=name)
+        values = [tuple(axes[i][j]["value"] for i in range(4)) for j in checked(range(len(frames)))]
+        yield name, path, frames, values
+
+
+def _rotation_plan(rig, handle, group, rotation):
+    added = 0
+    samples, schedule = [], []
+    for name, path, frames, values in _rotation_channels(rig, handle, group["changes"]):
+        try:
+            extra, stats = refine(frames, values, rotation["tolerance"], rotation["max_keys"]-added,
+                                  rotation["max_depth"])
+        except QueryError as exc:
+            raise QueryError(exc.code, str(exc), bone=name, **exc.details) from None
+        samples.append(dict(bone=name, inserted=len(extra), **stats))
+        if extra:
+            added += len(extra)
+            schedule.append((path, extra))
+            for i in range(4):
+                group["additions"][handle, path, i] = {t: q[i] for t, q in checked(extra)}
+    samples.sort(key=lambda row: row["before_rad"], reverse=True)
+    return dict(**rotation, bones=len(samples), changed_bones=len(schedule), inserted=added, scalar_keys=4*added,
+                before_rad=samples[0]["before_rad"], after_rad=max(row["after_rad"] for row in samples),
+                depth=max(row["depth"] for row in samples), examples=samples[:10], truncated=len(samples)>10,
+                digest=digest(schedule))
+
+
+def _analyze(rig, mesh, meta, rate, rotation=None):
     grid = _grid(rig, meta, rate)
     groups, bindings, owners = {}, [], []
     for owner in _owners(rig, mesh, meta):
@@ -105,7 +162,7 @@ def _analyze(rig, mesh, meta, rate):
             signature, blockers = snapshot(src)
             if blockers or src.use_extra_user or src.use_frame_range or src.use_cyclic:
                 raise QueryError("CLIP_ACTION", "动作包含不支持的设置", blockers=blockers)
-            groups[uid] = dict(original=action_id(src), signature=signature, changes={})
+            groups[uid] = dict(original=action_id(src), signature=signature, changes={}, additions={})
         curves = keys = full = 0
         spans = []
         for _, curve in _curves(src, handle, None, None):
@@ -121,6 +178,8 @@ def _analyze(rig, mesh, meta, rate):
             full += len(rows) == grid["count"]
         if not full:
             raise QueryError("CLIP_GRID", "活动槽未覆盖片段完整采样范围")
+        if rotation is not None and owner is rig:
+            grid["rotation"] = _rotation_plan(rig, handle, groups[uid], rotation)
         bindings.append((_identity(owner), uid, handle, ad.last_slot_identifier))
         owners.append(dict(owner_uid=owner.session_uid, action_uid=uid, slot_handle=handle,
                            curves=curves, keys=keys, full_curves=full, received_range=[min(spans), max(spans)]))
@@ -128,9 +187,9 @@ def _analyze(rig, mesh, meta, rate):
                 keys=sum(o["keys"] for o in owners)), bindings, groups
 
 
-def action_plan(rig, mesh, meta, rate):
+def action_plan(rig, mesh, meta, rate, rotation=None):
     """读取活动绑定并核验文件时间网格，不创建副本或改变时钟。"""
-    return _analyze(rig, mesh, meta, rate)[0]
+    return _analyze(rig, mesh, meta, rate, rotation)[0]
 
 
 def _users(bpy, action):
@@ -158,7 +217,14 @@ def _prepare(bpy, src, group):
     for identity, curve in _curves(copy, None, None, None):
         key = identity["slot_handle"], curve.data_path, curve.array_index
         if key in changes:
-            written[key] = digest(patch_curve(curve, changes[key]))
+            rows = patch_curve(curve, changes[key])
+            if key in group["additions"]:
+                # 校时会重算自动手柄。以实际校时结果为准，只追加键并排序，防止邻域再次重算。
+                planned, blockers = insert(rows, group["additions"][key])
+                if blockers:
+                    raise QueryError("CHANGE_MISMATCH", "校时结果无法安全插入旋转键", blockers=blockers)
+                rows = insert_points(curve, planned)
+            written[key] = digest(rows)
     _require(written.keys() == changes.keys())
     _require(snapshot(src, exclude=changes) == snapshot(copy, exclude=changes), "非目标槽发生变化")
     for identity, curve in _curves(copy, None, None, None):
@@ -173,10 +239,10 @@ def _prepare(bpy, src, group):
 class ActionCopies:
     """覆盖骨架与形态键两个活动槽，按动作 UID 只复制一次。"""
 
-    def __init__(self, bpy, rig, mesh, meta, rate):
+    def __init__(self, bpy, rig, mesh, meta, rate, rotation=None):
         self.bpy = bpy
         self.mesh = _identity(mesh)
-        self.plan, self.bindings, self.groups = _analyze(rig, mesh, meta, rate)
+        self.plan, self.bindings, self.groups = _analyze(rig, mesh, meta, rate, rotation)
         self.applied = False
         for group in self.groups.values():
             group["users"] = _users(bpy, _find(bpy.data.actions, group["original"][0]))

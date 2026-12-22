@@ -150,6 +150,17 @@ python -B -X utf8 tools/run_interval_test.py --blender "/path/to/blender" --form
 - 在 `receipt.json` 查 `validation.x8.First` 等条目。`initial` 和 `corrected` 是接收校正前后的同秒读数。`timing` 为文件内时间，`axes` 和 `axis_probe` 分别记录正常轴向与等长转动拒绝对照。`sampled_faithful` 要求文件时刻、绑定、静止数据与采样点通过，`faithful` 还要求全部键间读数通过。正常退出允许真实损耗。
 - [比较器](exchange_interval_metrics.py)检查每段 257 个时刻。`on_grid` 和 `between` 互补。`common` 为四档均未采样的 192 个时刻，`quarter_grid` 对照第五批，`midpoint` 只看每个区间中点。8 倍另列 `rotation_models` 残差。可用 `verify(folder, src)` 从目录和 `export.json` 重算。见[实测说明](../docs/PHASE_FIVE_INTERVALS.md)。
 
+## 旋转补偿与误差容限
+
+[旋转对照运行器](../tools/run_rotation_test.py)沿用上一节的格式、骨架和独立目录要求。每次启动一个导出和两个独立导入进程，先以 8 倍采样输出两段。在每个导入进程内反复从导入原状比较关闭补偿和五档容限。使用全新目录，遇中断先检查 `trace.json`、进程和文件，避免重发写入。
+
+```sh
+python -B -X utf8 tools/run_rotation_test.py --blender "/path/to/blender" --format GLB --case TILTED --output ".local/reports/rotation-glb-tilted"
+```
+
+- 源端三骨姿势和蒙皮逐点核对。接收端每段按 1/256 源帧取 2,049 个时刻。其中 `between` 排除导出键，`common` 另排除三层二分可能命中的所有位置。核对[独立角度与实测误差](exchange_rotation_metrics.py)及[实际写回的键](exchange_rotation_keys.py)。
+- `verify(folder, src)` 用目录和读入的 `export.json` 重算，`receipt.json` 保存结果。查看 `validation[片段]["variants"][档位]`。`keys.inserted` 按四元数时刻计，`keys.scalar_keys` 按标量计。`faithful` 沿用整体验收阈值，`direction_within_tolerance` 单独看实测方向能否达到指定弧度容限。关闭时后者为空。参见[实测和恢复记录](../docs/PHASE_FIVE_ROTATION.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

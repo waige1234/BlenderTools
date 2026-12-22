@@ -31,6 +31,23 @@ def host():
 
 
 class PreflightTests(unittest.TestCase):
+    def test_rotation_options(self):
+        self.assertIn("rotation_tolerance", bt.help("plan_clip_conform")["signature"])
+        self.assertIsNone(api._rotation(request()))
+        for tol in (1e-6, pi):
+            options = dict(rotation_tolerance=tol, rotation_max_depth=0, rotation_max_keys=0)
+            self.assertTrue(callable(api.plan_clip_conform(**request(), **options)))
+            self.assertEqual(api._rotation(options), dict(tolerance=tol, max_keys=0, max_depth=0))
+        with patch.object(api, "_host") as get:
+            for key, invalid in (("rotation_tolerance", [True, "0.1", 0., 1e-8, 4., float("nan"), float("inf")]),
+                                 ("rotation_max_depth", [True, .5, -1, 17]),
+                                 ("rotation_max_keys", [False, -1, 4097, 1.])):
+                for value in invalid:
+                    args = dict(request(), **{key: value})
+                    result = bt.batch([dict(tool="scene"), dict(tool="plan_clip_conform", args=args)])
+                    self.assertEqual((result["completed"], result["error"]["code"]), (0, "INVALID_ARGUMENT"))
+            get.assert_not_called()
+
     def test_dispatch(self):
         self.assertTrue(bt.help("plan_clip_conform")["batch"])
         for tool in ("restore_clip", "conform_clip"):

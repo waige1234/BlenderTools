@@ -10,7 +10,7 @@ from BlenderTools import _action_conform as conform
 from BlenderTools._core import QueryError
 from BlenderTools._keyframe_data import points, snapshot
 from test_fcurves import key
-from test_keyframe_data import bags, curve, motion
+from test_keyframe_data import Keys, bags, curve, motion
 
 
 def _meta(fmt="USD", **fields):
@@ -45,6 +45,108 @@ def _sample():
         for p in c.keyframe_points:
             p.interpolation = "LINEAR"
     return rig, mesh, act
+
+
+_ROTATION = dict(tolerance=.001, max_keys=8, max_depth=4)
+
+
+class _SortedKeys(Keys):
+    def sort(self):
+        super().sort(key=lambda k: k.co[0])
+
+
+class _RotationCurve(NS):
+    def evaluate(self, frame):
+        return next(k.co[1] for k in self.keyframe_points if k.co[0] == frame)
+
+
+def _quaternions(rig, action, name="Tip.L", *, static=False):
+    if not hasattr(rig, "pose"):
+        rig.pose = NS(bones=[])
+        rig.data = NS(pose_position="POSE")
+        curve(action).data_path = "rotation_euler"  # 对象自身的通道
+    prefix = f'pose.bones["{name}"]'
+    rig.pose.bones.append(NS(name=name, path_from_id=lambda: prefix, rotation_mode="QUATERNION",
+                             lock_rotation_w=False, lock_rotation=[False]*3))
+    rows = []
+    # 打乱顺序，并使两个相邻区间各含 60° 旋转。四个分量都要在同一时刻加键。
+    for i in (3, 1, 0, 2):
+        c = _RotationCurve(**vars(curve(action)))
+        c.data_path, c.array_index = prefix + ".rotation_quaternion", i
+        c.keyframe_points = _SortedKeys()
+        for t in range(44, 77):
+            values = (.75**.5, 0., 0., .5) if t == 50 and not static else (1., 0., 0., 0.)
+            p = key(t, conform._single(values[i]))
+            p.interpolation = "LINEAR"
+            c.keyframe_points.append(p)
+        bags(action)[0].fcurves.append(c)
+        rows.append(c)
+    return rows
+
+
+class RotationTests(unittest.TestCase):
+    def setUp(self):
+        self.rig, self.mesh, self.source = _sample()
+        self.curves = _quaternions(self.rig, self.source)
+
+    def plan(self, **settings):
+        return conform.action_plan(self.rig, self.mesh, _meta(), 24, dict(_ROTATION, **settings))["rotation"]
+
+    def test_synchronized_scalar_budget_and_signed_schedule(self):
+        _quaternions(self.rig, self.source, "Root", static=True)
+        before = snapshot(self.source)
+        self.assertNotIn("rotation", conform.action_plan(self.rig, self.mesh, _meta(), 24))
+        coarse, fine = self.plan(max_keys=2), self.plan(tolerance=.0001)
+        self.assertEqual(snapshot(self.source), before)
+        self.assertEqual((coarse["inserted"], coarse["scalar_keys"], coarse["depth"]), (2, 8, 1))
+        self.assertEqual((fine["inserted"], fine["scalar_keys"], fine["depth"]), (6, 24, 2))
+        self.assertEqual((fine["bones"], fine["changed_bones"]), (2, 1))
+        self.assertEqual([s["inserted"] for s in fine["examples"]], [6, 0])
+        self.assertGreater(coarse["before_rad"], .004)
+        self.assertLessEqual(fine["after_rad"], .0001)
+        self.assertLess(fine["after_rad"], coarse["after_rad"])
+        self.assertEqual(json.loads(json.dumps(coarse)), self.plan(max_keys=2))
+        self.assertNotEqual(coarse["digest"], fine["digest"])
+        self.assertEqual(self.plan(tolerance=.01, max_keys=0)["inserted"], 0)
+
+    def test_budget_is_shared_across_bones_and_examples_limited(self):
+        _quaternions(self.rig, self.source, "Side")
+        with self.assertRaises(QueryError) as caught:
+            self.plan(max_keys=3)
+        self.assertEqual(caught.exception.code, "ROTATION_BUDGET")
+        self.assertEqual(caught.exception.details["bone"], "Side")
+        for i in range(9):
+            _quaternions(self.rig, self.source, str(i), static=True)
+        report = self.plan(max_keys=4)
+        self.assertEqual((report["bones"], report["inserted"], len(report["examples"])), (11, 4, 10))
+        self.assertTrue(report["truncated"])
+
+    def test_unsupported_channels_locks_and_modes(self):
+        bone = self.rig.pose.bones[0]
+        for obj, attr, value, expected in (
+            (bone, "rotation_mode", "XYZ", "ROTATION_BINDING"),
+            (bone, "lock_rotation_w", True, "ROTATION_BINDING"),
+            (bone, "lock_rotation", [False, True, False], "ROTATION_BINDING"),
+            (self.rig.data, "pose_position", "REST", "ROTATION_BINDING"),
+            (curve(self.source), "data_path", bone.path_from_id()+".rotation_euler", "ROTATION_BINDING"),
+            (self.curves[1], "array_index", 4, "ROTATION_CHANNELS"),
+            (self.curves[1].keyframe_points[7], "interpolation", "CONSTANT", "ROTATION_CHANNELS"),
+            (self.curves[1], "keyframe_points", self.curves[1].keyframe_points[:1], "ROTATION_CHANNELS"),
+        ):
+            with self.subTest(field=attr), patch.object(obj, attr, value):
+                with self.assertRaises(QueryError) as caught:
+                    self.plan()
+                self.assertEqual(caught.exception.code, expected)
+        bags(self.source)[0].fcurves.pop()
+        with self.assertRaises(QueryError) as caught:
+            self.plan()
+        self.assertEqual(caught.exception.code, "ROTATION_CHANNELS")
+
+    def test_rotation_rejects_subdivision_too_close_after_retiming(self):
+        with self.assertRaises(QueryError) as caught:
+            conform.action_plan(self.rig, self.mesh, _meta(), .02, _ROTATION)
+        self.assertEqual(caught.exception.code, "FRAME_PRECISION")
+        self.assertEqual(caught.exception.details["bone"], "Tip.L")
 
 
 class GridTests(unittest.TestCase):
@@ -178,6 +280,49 @@ class CopiesTests(unittest.TestCase):
         self.assertEqual(snapshot(self.source), self.signature)
         self.operation.verify()
         self.operation.restore()
+        self.original()
+
+    def test_rotation_insertion_preserves_retimed_points_shape_and_other_channels(self):
+        _quaternions(self.rig, self.source)
+        self.signature = snapshot(self.source)
+        original = conform.ActionCopies(self.bpy, self.rig, self.mesh, _meta(), 24)
+        original.apply()
+        baseline = {c.array_index: points(c) for c in bags(self.created[0])[0].fcurves[1:]}
+        protected = [points(curve(self.created[0], i)) for i in (0, 1)]
+        original.restore()
+        self.original()
+        op = conform.ActionCopies(self.bpy, self.rig, self.mesh, _meta(), 24, _ROTATION)
+        op.apply()
+        copy, = self.created
+        self.assertEqual([points(curve(copy, i)) for i in (0, 1)], protected)
+        frames = []
+        for c in bags(copy)[0].fcurves[1:]:
+            expected = baseline[c.array_index]
+            old = {p["frame"] for p in expected}
+            rows = points(c)
+            self.assertEqual([p for p in rows if p["frame"] in old], expected)
+            new = [p for p in rows if p["frame"] not in old]
+            self.assertEqual(len(new), 2)
+            self.assertTrue(all(p["interpolation"] == "LINEAR" and not p["select_control_point"] for p in new))
+            for p, frame in zip(new, (49.5, 50.5)):
+                self.assertAlmostEqual(p["frame"], frame*.2002, places=5)
+                self.assertAlmostEqual(p["value"], (.96592583, 0., 0., .25881905)[c.array_index], places=5)
+            frames.append([p["frame"] for p in new])
+            self.assertEqual(frames[-1], frames[0])
+        op.verify()
+        point = bags(copy)[0].fcurves[1].keyframe_points[6]
+        with patch.object(point, "co", (point.co[0], -1.)), self.assertRaises(QueryError):
+            op.restore()
+        op.restore()
+        self.original()
+
+    def test_bad_insert_evaluation_removes_copy_before_binding(self):
+        _quaternions(self.rig, self.source)
+        self.signature = snapshot(self.source)
+        op = conform.ActionCopies(self.bpy, self.rig, self.mesh, _meta(), 24, _ROTATION)
+        with patch.object(_RotationCurve, "evaluate", return_value=99.), self.assertRaises(QueryError) as caught:
+            op.apply()
+        self.assertEqual(caught.exception.code, "CHANGE_MISMATCH")
         self.original()
 
     def test_reacquire_owners_and_actions_across_calls(self):

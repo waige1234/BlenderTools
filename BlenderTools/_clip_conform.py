@@ -1,7 +1,7 @@
 """后台接收端。校准已导入的单片段，按回执恢复接收时的绑定与场景时钟。"""
 
 from copy import deepcopy
-from math import atan2, dist, hypot, isclose, isfinite
+from math import atan2, dist, hypot, isclose, isfinite, pi
 from pathlib import Path
 from secrets import token_hex
 
@@ -156,16 +156,28 @@ def _scope(bpy, scene, layer, rig, mesh):
 def _guard(bpy, scene, layer, rig, mesh):
     return digest((_state(bpy, scene, layer, rig, mesh), _clock(scene), _position(scene),
                    scene.frame_start, scene.frame_end, scene.unit_settings.system, scene.unit_settings.scale_length,
-                   [(p.name, matrix(p.matrix_basis)) for p in checked(rig.pose.bones)],
+                   [(p.name, p.rotation_mode, matrix(p.matrix_basis)) for p in checked(rig.pose.bones)],
                    [(o.name, _uid(o.parent), _uid(o.data), o.data.users) for o in (rig, mesh)]))
 
 
-def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.):
+def _rotation(request):
+    tolerance = request.get("rotation_tolerance")
+    if tolerance is None:
+        return None
+    return dict(tolerance=tolerance, max_keys=request["rotation_max_keys"], max_depth=request["rotation_max_depth"])
+
+
+def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
+                      rotation_tolerance=None, rotation_max_keys=4096, rotation_max_depth=8):
     """只读检查同一文件的已导入角色与校时目标。传入 export_clips 的单项 handoff 和主文件绝对路径。
 
     核对文件、层级、沿接收骨轴可达的静止叶骨端点和活动槽采样网格。fps 与 fps_base 指定接收端最终帧率。
     leaf.axes 按叶骨报告世界静止轴夹角（弧度）、当前骨尾误差与沿轴恢复源长度后的预计误差（米），
     以及各项最大值和骨名。夹角仅比较骨头到骨尾的方向，无法检测绕骨轴的旋转。
+    rotation_tolerance 默认关闭。确认相邻姿势键应走匀速短弧后，传入 1e-6 至 π 弧度开启补偿。
+    仅在活动槽同步的线性四元数通道间插键。rotation_max_keys 为所有骨骼合计的新增四元数上限
+    （0 至 4096，每个含四个标量键），rotation_max_depth 为每段二分深度上限（0 至 16）。
+    timing.rotation 估算校时后局部旋转相对 SLERP 的插值误差，不保证源动画、世界骨尾或蒙皮误差。
     仅面向本库配套 Blender 导入选项，文件指纹不能代替对导入对象来源的确认。
     """
     if (type(rig_uid) is not int or type(mesh_uid) is not int or min(rig_uid, mesh_uid) <= 0 or rig_uid == mesh_uid):
@@ -174,8 +186,17 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.)
         _invalid("fps", "请指定有效的目标帧率和基数")
     if type(handoff) is not dict or type(filepath) is not str or not filepath:
         _invalid("handoff", "需要交接记录及对应的绝对路径")
+    if rotation_tolerance is not None and not (_positive(rotation_tolerance) and 1e-6 <= rotation_tolerance <= pi):
+        _invalid("rotation_tolerance", "旋转误差容限须为 1e-6 至 π 弧度，或使用 None 关闭")
+    if type(rotation_max_keys) is not int or not 0 <= rotation_max_keys <= 4096:
+        _invalid("rotation_max_keys", "新增四元数预算须为 0 至 4096 的整数")
+    if type(rotation_max_depth) is not int or not 0 <= rotation_max_depth <= 16:
+        _invalid("rotation_max_depth", "最大二分深度须为 0 至 16 的整数")
     request = dict(rig_uid=rig_uid, mesh_uid=mesh_uid, handoff=deepcopy(handoff),
                    filepath=filepath, fps=fps, fps_base=fps_base)
+    if rotation_tolerance is not None:
+        request.update(rotation_tolerance=rotation_tolerance, rotation_max_keys=rotation_max_keys,
+                       rotation_max_depth=rotation_max_depth)
 
     def read():
         bpy, scene, layer = _host()
@@ -187,7 +208,7 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.)
         return dict(policy="CONFORM_CLIP", request=request, files=_files(filepath, meta),
                     clock=list(_clock(scene)), scale=scale, background=bpy.app.background,
                     leaf=dict(leaf_plan(rig, scale, meta["lengths"]), axes=axes),
-                    timing=action_plan(rig, mesh, meta, fps/fps_base),
+                    timing=action_plan(rig, mesh, meta, fps/fps_base, rotation=_rotation(request)),
                     guard=_guard(bpy, scene, layer, rig, mesh))
     return read
 
@@ -214,7 +235,10 @@ class _Transaction:
         rig, mesh = _objects(scene, layer, self.request)
         meta = self.request["handoff"]["meta"]
         self.leaf = LeafCopy(bpy, rig, plan["scale"], meta["lengths"])
-        self.actions = ActionCopies(bpy, rig, mesh, meta, plan["timing"]["target_rate"])
+        self.actions = ActionCopies(bpy, rig, mesh, meta, plan["timing"]["target_rate"],
+                                    rotation=_rotation(self.request))
+        if self.actions.plan != plan["timing"]:
+            raise QueryError("STALE_PLAN", "动作校时或旋转插键方案已变化")
 
     def _current(self):
         bpy, scene, layer = _host()
@@ -265,6 +289,7 @@ class _Transaction:
 def conform_clip(*, plan, keep=False):
     """在未保存的独立后台副本内校时并恢复叶骨长度。重新核对完整计划。默认试写后恢复。
 
+    开启 rotation_tolerance 时一并在动作副本上补偿四元数插值。原始文件和导入动作保持不变。
     keep=True 保留独立动作、必要的骨架数据副本及场景帧率，返回同一进程使用的 token。
     """
     if type(keep) is not bool or type(plan) is not dict or plan.get("policy") != "CONFORM_CLIP":

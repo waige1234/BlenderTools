@@ -603,6 +603,38 @@ def compare_clip(rig_uid, mesh_uid, handoff, filepath, measure):
 
 显式 1 倍也执行秒数校准并提供交接记录。用 `off_grid` 检查原键遗漏后，还需独立测量相邻采样时刻之间的实际姿势。即使 8 倍已覆盖全部原键，旋转和蒙皮在中点两侧仍可能偏离。参见[四档实测](../docs/PHASE_FIVE_INTERVALS.md)。
 
+### 四元数插值补偿
+
+先核实源动作在相邻采样时刻之间适合按匀角速度沿短弧运动。若原动作有缓入缓出、跨越半圈的转动或未采到的峰值，需先检查源曲线并提高导出采样。接收端只知道导入键，无法推断丢失的路径。
+
+沿用[接收端校正](#子帧采样与接收端校正)的 `checked`、`measure` 和恢复流程。先读 `timing.rotation` 决定是否保留，省略 `rotation_tolerance` 或传 `None` 即关闭。
+
+```python
+def compare_rotation(rig_uid, mesh_uid, handoff, filepath, measure):
+    plan = checked(bt.plan_clip_conform(
+        rig_uid=rig_uid, mesh_uid=mesh_uid, handoff=handoff, filepath=str(filepath),
+        fps=60, rotation_tolerance=2e-5, rotation_max_keys=128,
+        rotation_max_depth=3, timeout=60))
+    stats = plan["timing"]["rotation"]
+    before = measure()
+    kept = checked(bt.conform_clip(plan=plan, keep=True, timeout=120))
+    try:
+        corrected = measure()
+    finally:
+        checked(bt.restore_clip(token=kept["token"], timeout=120))
+    return stats, before, corrected, measure()
+```
+
+| 参数 | 范围和含义 |
+| --- | --- |
+| `rotation_tolerance` | 1e−6 至 π 弧度。局部四元数分量线性混合后归一化（NLERP）相对球面线性插值（SLERP）的模型误差容限 |
+| `rotation_max_keys` | 0 至 4096，默认 4096。按所有骨骼累计新增四元数时刻，一个时刻同时写四个标量键 |
+| `rotation_max_depth` | 0 至 16，默认 8。相邻原键区间允许递归二分的层数 |
+
+- `timing.keys` 仍为校时前的标量键数。`timing.rotation` 给出 `inserted`、`scalar_keys`、最大深度 `depth`、调整前后局部误差上界 `before_rad` 和 `after_rad`。`examples` 按调整前误差列最多十根骨骼。预检与执行都重新计算插键方案，修改计划或现场会阻止执行。
+- 只处理活动骨架槽中的姿势骨骼四元数，要求 WXYZ 完整、同一时间网格、线性且未锁定。拒绝错误模式、非单位键、符号突变和近半圈歧义。超出预算 `ROTATION_BUDGET`、深度 `ROTATION_DEPTH` 或时间精度 `FRAME_PRECISION` 时不执行部分方案。原文件、原动作、静音轨道及其他槽不参与插键。
+- 原键按秒校时后，补偿仅在动作副本上追加新键，保留校时后的原键和手柄。`after_rad` 不包含源端损失、时间轴舍入、宿主求值或多骨叠加。实际世界方向可能超出输入容限。应按绝对秒独立检查原键和键间读数。见[五档实测](../docs/PHASE_FIVE_ROTATION.md)。
+
 ## 局部骨链修正
 
 当 `plan_adaptive_support` 报告 `MULTI_SUPPORT_CONFLICT` 或根运动必须保留时，可单独调用 `plan_support_ik`。它对指定目标骨尾和直接父骨做两节解析逆运动学，只给目标动作副本的局部 Z 旋转曲线加键。不会自动从根平移切换到 IK，调用者应先核准可调骨链。

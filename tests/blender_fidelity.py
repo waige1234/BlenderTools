@@ -21,13 +21,16 @@ _CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
 _GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
 
 
-def _ticks(start, end, intervals):
+def _ticks(start, end, intervals, rotation):
+    if rotation:
+        from exchange_rotation_metrics import TICKS
+        return [start+i/TICKS for i in range((end-start)*TICKS+1)]
     if intervals:
         return [start+i/32 for i in range((end-start)*32+1)]
     return _times(start, end)
 
 
-def _conform(data, request, rig, measure):
+def _conform(data, request, rig, measure, *, inspect=None):
     scene = bpy.context.scene
 
     def ids():
@@ -60,6 +63,8 @@ def _conform(data, request, rig, measure):
         check((original[0] != changed[0]) == bool(plan["leaf"]["changes"]) and
               set(original[1]) < set(changed[1]), "missing copies")
         data["corrected"] = measure()
+        if inspect:
+            data["keys"] = inspect(plan, token)
         scene.frame_set(6)
         try:
             _error(bt.restore_clip(token=token), "RESTORE_CONFLICT")
@@ -74,7 +79,7 @@ def _conform(data, request, rig, measure):
                                                       direction=True))
 
 
-def _read(fmt, root, profile, name, clock, *, intervals):
+def _read(fmt, root, profile, name, clock, *, intervals, rotation):
     clip, = [c for c in CLIPS if c["name"] == name]
     valid = profile in _GRIDS and clock == "60" if intervals else profile in ("raw", "dense") and clock in _CLOCKS
     check(valid and
@@ -103,7 +108,7 @@ def _read(fmt, root, profile, name, clock, *, intervals):
 
     def measure():
         ratio = (scene.render.fps/scene.render.fps_base)/fps
-        times = _ticks(start, end, intervals)
+        times = _ticks(start, end, intervals, rotation)
         actual = sample.measure(fmt, rig, mesh, times=[f*ratio for f in times], all_bones=True)
         for t, row in zip(times, actual["snapshot"]["samples"], strict=True):
             row["frame"], row["received_frame"] = t, row["frame"]
@@ -113,8 +118,13 @@ def _read(fmt, root, profile, name, clock, *, intervals):
     if profile == "dense" or intervals:
         request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
                        filepath=str(path), fps=rate[0], fps_base=rate[1])
-        _conform(data, request, rig, measure)
-        if intervals:
+        if rotation:
+            from blender_rotation import compare
+            check(profile == "x8", "rotation grid")
+            compare(data, request, rig, mesh, measure, _conform)
+        else:
+            _conform(data, request, rig, measure)
+        if intervals and not rotation:
             from blender_interval_axes import probe_axis
             data["axis_probe"] = probe_axis(rig, request, data["plan"])
             check(measure() == data["initial"] and success(bt.plan_clip_conform(**request, timeout=60)) == data["plan"],
@@ -123,10 +133,12 @@ def _read(fmt, root, profile, name, clock, *, intervals):
     return data
 
 
-def _exercise(fmt, root, source, case, intervals):
+def _exercise(fmt, root, source, case, intervals, rotation):
     if intervals:
         import blender_interval_axes as fixture
         profiles, clocks, task = _GRIDS.items(), ("60",), "INTERVAL"
+        if rotation:
+            profiles, task = (("x8", 8),), "ROTATION"
     else:
         fixture = variants
         profiles, clocks, task = (("dense", 4), ("raw", None)), _CLOCKS, "FIDELITY"
@@ -135,10 +147,14 @@ def _exercise(fmt, root, source, case, intervals):
     scene.frame_set(4, subframe=.25)
 
     def measure():
-        return sample.measure(fmt, rig, mesh, times=_ticks(1, 19, intervals), all_bones=True)
+        return sample.measure(fmt, rig, mesh, times=_ticks(1, 19, intervals, rotation), all_bones=True)
 
     before = measure()
-    fixture.validate_source(case, before["snapshot"])
+    if rotation:
+        from exchange_rotation_metrics import validate_source
+        validate_source(case, before["snapshot"])
+    else:
+        fixture.validate_source(case, before["snapshot"])
     params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
     del params["root_bone"]
     image_id = files.identity(source)
@@ -175,7 +191,7 @@ def _exercise(fmt, root, source, case, intervals):
                     plan = output["plan"]
                     files._write(reader/"expected.json", dict(files=manifest, fps=plan["review"]["fps_effective"],
                                  handoff=output.get("handoffs", {}).get(name), options=plan["receiver"]["options"]))
-                    data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, 240,
+                    data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, 480 if rotation else 240,
                                       variant=":".join((task, profile, name, clock)))
                     check(data["build"] == bpy.app.build_hash.decode() and data["name"] == name, "wrong reader")
                     readers.append(dict(name=name, profile=profile, clock=clock, pid=data["pid"], elapsed_ms=ms))
@@ -184,11 +200,11 @@ def _exercise(fmt, root, source, case, intervals):
     return dict(case=case, before=before, source=image_id, restored=True, readers=readers, outputs=outputs)
 
 
-def stage(mode, fmt, root, parts, *, intervals=False):
+def stage(mode, fmt, root, parts, *, intervals=False, rotation=False):
     try:
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
-            return _read(fmt, root, *parts, intervals=intervals)
+            return _read(fmt, root, *parts, intervals=intervals, rotation=rotation)
         allowed = ("COMBINED", "TILTED") if intervals else ("ALL",)
         check(mode == "export" and len(parts) == 1 and parts[0] in allowed, "export arguments")
         source = root/"BT_Color.png"
@@ -196,7 +212,7 @@ def stage(mode, fmt, root, parts, *, intervals=False):
             f.write(files.png())
         initial = files.identity(source)
         try:
-            return _exercise(fmt, root, source, parts[0] if intervals else "COMBINED", intervals)
+            return _exercise(fmt, root, source, parts[0] if intervals else "COMBINED", intervals, rotation)
         finally:
             if source.exists() and files.identity(source) == initial:
                 source.unlink()
