@@ -38,9 +38,9 @@ def _conflict(rig, token, frame):
     check(digest(points(curve)) == original, "failed to undo probe")
 
 
-def compare(data, request, rig, mesh, measure, conform):
+def compare(data, request, rig, mesh, measure, conform, *, tolerances=TOLERANCES):
     original = _keys(rig, mesh)
-    tight = dict(request, rotation_tolerance=min(v for v in TOLERANCES.values() if v))
+    tight = dict(request, rotation_tolerance=min(v for v in tolerances.values() if v))
     for options, error in ((dict(rotation_max_keys=0), "ROTATION_BUDGET"),
                            (dict(rotation_max_depth=0), "ROTATION_DEPTH")):
         _error(bt.plan_clip_conform(**tight, **options, timeout=60), error)
@@ -65,7 +65,7 @@ def compare(data, request, rig, mesh, measure, conform):
             run["guards_copy"] = True
         return keys
 
-    for label, tolerance in TOLERANCES.items():
+    for label, tolerance in tolerances.items():
         opts = dict(request, rotation_tolerance=tolerance, rotation_max_depth=3)
         run = dict(initial=data["initial"])
         conform(run, opts, rig, measure, inspect=inspect)

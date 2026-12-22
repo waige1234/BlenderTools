@@ -13,7 +13,7 @@ def channels(action, handle, path, index):
     if handle != action.handle or path is not None or index is not None:
         raise AssertionError("wrong owner/slot")
     for i, frames in enumerate(action.times):
-        points = [NS(co=(t, 0)) for t in frames]
+        points = [NS(co=(t, 0), interpolation="LINEAR") for t in frames]
         yield i, NS(data_path=action.name, array_index=i, keyframe_points=points)
 
 
@@ -35,6 +35,47 @@ def inputs():
 
 @patch.object(api, "_curves", channels)
 class ReviewTests(unittest.TestCase):
+    def test_on_grid_easing_and_multi_axis_rotation(self):
+        rig, mesh, plan = inputs()
+        plan["subdivisions"] = 8
+        rig.animation_data.action.name = 'pose.bones["Tip"].rotation_euler'
+        rig.animation_data.action.times = [[1, 6, 6.125, 9]]*3
+
+        def motion(*args):
+            for i, curve in channels(*args):
+                if args[0] == rig.animation_data.action:
+                    curve.keyframe_points[2].co = (6.125, i)
+                    curve.keyframe_points[1].interpolation = "SINE"
+                yield i, curve
+
+        with patch.object(api, "_curves", motion):
+            api._review(rig, mesh, plan)
+        self.assertEqual(plan["warnings"], ["MULTI_AXIS_EULER", "NONLINEAR_INTERPOLATION"])
+        risk, other = (c["sampling_risk"]["pose"] for c in plan["clips"])
+        self.assertEqual((risk["multi_axis_count"], risk["euler"][0]["axes"]), (1, [1, 2]))
+        self.assertEqual(risk["nonlinear_segments"], 3)
+        self.assertEqual(risk["examples"][0]["scene_range"], [6, 6.125])
+        self.assertEqual(other["multi_axis_count"], 0)
+        self.assertEqual(other["nonlinear_segments"], 0)
+
+    def test_clipped_reverse_span_and_examples(self):
+        action = NS(handle=4, name="shape", times=[[0., 2., 4., 8., 9., 10.]]*4)
+
+        def curves(*args):
+            for i, curve in channels(*args):
+                for p in curve.keyframe_points:
+                    p.interpolation = "BEZIER"
+                yield i, curve
+
+        with patch.object(api, "_curves", curves):
+            _, risk = api._sample_risks(action, 4, [11, 19], [8, 1], 8)
+            _, inner = api._sample_risks(action, 4, [1, 7], [5, 7], 8)
+        self.assertEqual(risk["nonlinear_segments"], 12)
+        self.assertEqual(len(risk["examples"]), 4)
+        self.assertEqual(risk["examples"][0]["scene_range"], [11+6*8/7, 19])
+        self.assertEqual(inner["nonlinear_segments"], 4)
+        self.assertEqual(inner["examples"][0]["scene_range"], [1, 7])
+
     def test_explicit_grid_both_owners(self):
         for n, expected in ((1, 2), (2, 2), (4, 1), (8, 0)):
             rig, mesh, plan = inputs()

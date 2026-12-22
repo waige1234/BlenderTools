@@ -90,23 +90,42 @@ def _receiver(bpy, fmt):
     return dict(_operator(bpy, name, options), options=options)
 
 
-def _between_samples(action, handle, scene_range, action_range, divisions=1):
-    """仅检查已通过预检的线性时间映射，含反向和缩放条带。按通道键计数。"""
+def _sample_risks(action, handle, scene_range, action_range, divisions):
+    """检查已核准的线性时间映射。键是否落在网格上，与区间内运动是否线性分别统计。"""
     start, end = scene_range
     first, last = action_range
     low, high = sorted(action_range)
+    def scene_time(frame):
+        return start + (frame-first)*(end-start)/(last-first)
+
     count, examples = 0, []
+    nonlinear, segments, euler = 0, [], {}
     for _, curve in _curves(action, handle, None, None):
+        path = curve.data_path
+        prev = None
         for point in checked(curve.keyframe_points):
             frame = point.co[0]
+            # 两个键都在片段外也可能夹住整段。反向 NLA 仍使用动作时间左键的插值。
+            if prev is not None and max(low, prev.co[0]) < min(high, frame):
+                if prev.interpolation != "LINEAR":
+                    nonlinear += 1
+                    if len(segments) < 4:
+                        span = (max(low, prev.co[0]), min(high, frame))
+                        segments.append(dict(path=path, index=curve.array_index, interpolation=prev.interpolation,
+                                             scene_range=sorted(map(scene_time, span))))
+                if (path == "rotation_euler" or path.endswith(".rotation_euler")) and prev.co[1] != point.co[1]:
+                    euler.setdefault(path, set()).add(curve.array_index)
+            prev = point
             if low <= frame <= high:
-                scene_frame = start + (frame-first)*(end-start)/(last-first)
+                scene_frame = scene_time(frame)
                 if abs(scene_frame*divisions-round(scene_frame*divisions)) > 1e-6:
                     count += 1
                     if len(examples) < 4:
                         examples.append(dict(path=curve.data_path, index=curve.array_index,
                                              action_frame=frame, scene_frame=scene_frame))
-    return dict(count=count, examples=examples)
+    multi = [dict(path=path, axes=sorted(axes)) for path, axes in checked(euler.items()) if len(axes) > 1]
+    return (dict(count=count, examples=examples),
+            dict(nonlinear_segments=nonlinear, examples=segments, multi_axis_count=len(multi), euler=multi[:4]))
 
 
 def _review(rig, mesh, plan):
@@ -139,12 +158,19 @@ def _review(rig, mesh, plan):
         else:
             action = anim.nla_tracks[clip["track_index"]].strips[clip["path"][0]].action
         span = clip["scene_range"]
-        pose = _between_samples(action, clip["slot"]["handle"], span, clip["action_range"], divisions)
+        pose, motion = _sample_risks(action, clip["slot"]["handle"], span, clip["action_range"], divisions)
         shape = dict(count=0, examples=[])
+        morph = dict(nonlinear_segments=0, examples=[], multi_axis_count=0, euler=[])
         if plan["shape"]["action"]:
             keys = mesh.data.shape_keys
-            shape = _between_samples(keys.animation_data.action, plan["shape"]["slot"]["handle"], span, span, divisions)
+            shape, morph = _sample_risks(keys.animation_data.action, plan["shape"]["slot"]["handle"],
+                                         span, span, divisions)
         clip["off_grid"] = dict(pose=pose, shape=shape)
+        clip["sampling_risk"] = dict(pose=motion, shape=morph)
+        if motion["multi_axis_count"]:
+            warnings.add("MULTI_AXIS_EULER")
+        if motion["nonlinear_segments"] or morph["nonlinear_segments"]:
+            warnings.add("NONLINEAR_INTERPOLATION")
         if pose["count"] or shape["count"]:
             warnings.add("CLIP_KEYS_OFF_GRID")
     plan["review"] = dict(fps=grid["fps"], fps_base=grid["fps_base"], fps_effective=grid["fps_effective"],
@@ -186,7 +212,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
     校正前轴由 axis_forward、axis_up 或 gltf_native_axes 指定。检查外部纹理文件状态，
     不切帧、不写文件。review 提示骨长、分支、根偏移和帧率，clips[].off_grid 按场景采样网格
-    统计片段内的骨架与形态通道键。receiver 提供 Blender 复读选项。完整 data 传给 export_clips，
+    统计片段内的骨架与形态通道键。clips[].sampling_risk 提示非线性插值段和多轴欧拉路径，
+    即使所有原键落在网格内也需检查键间。receiver 提供 Blender 复读选项。完整 data 传给 export_clips，
     subdivisions 默认为 None，保持原方案。显式指定 1、2、4 或 8 时按秒校正导出时间，
     每帧采样指定次数，另传递叶骨米制长度。写入限独立后台副本。
     """

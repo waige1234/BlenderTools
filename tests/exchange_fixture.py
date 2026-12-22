@@ -152,7 +152,7 @@ def _rest(scene, rig, mesh, root, tip):
         start=scene.frame_start, end=scene.frame_end, samples=[])
 
 
-def read(rig, mesh, times, *, morph=False, all_bones=False):
+def read(rig, mesh, times, *, morph=False, all_bones=False, precision=False):
     """在帧 1 获取原始数据，再读各指定时刻的最终世界姿势和蒙皮，最后恢复起始时间。"""
     import bpy
 
@@ -182,6 +182,15 @@ def read(rig, mesh, times, *, morph=False, all_bones=False):
             if all_bones:
                 snapshot["samples"][-1]["pose"] = {
                     p.name: dict(head=list(world @ p.head), tail=list(world @ p.tail)) for p in pose}
+                if precision:
+                    # 先消去世界静止旋转。直接比较局部四元数会把导入后的静止轴重建算进运动。
+                    row = snapshot["samples"][-1]
+                    row["evaluated_frame"] = scene.frame_current_final
+                    for p in pose:
+                        rest = (world @ p.bone.matrix_local).to_quaternion()
+                        current = (world @ p.matrix).to_quaternion()
+                        row["pose"][p.name]["rotation"] = list((current @ rest.inverted()).normalized())
+                    row["pose"]["Tip"]["local"] = list(pose["Tip"].matrix_basis.to_quaternion().normalized())
             if morph:
                 snapshot["samples"][-1]["shape"] = (
                     keys.key_blocks[1].value if snapshot["morph"] is not None else None)

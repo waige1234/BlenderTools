@@ -47,10 +47,10 @@ def _check_clip(output, fmt, clip, original, n):
             and all(meta[k] == plan["review"][k] for k in ("fps", "fps_base")), "交接记录错误")
 
 
-def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source):
+def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases=fixture.CASES):
     fmt, outputs = src["format"], src["outputs"]
     require(src["ok"] and src["mode"] == "export" and src["restored"] and src["build"]
-            and fmt in _SUFFIX and src["case"] in fixture.CASES and outputs.keys() == grids.keys()
+            and fmt in _SUFFIX and src["case"] in cases and outputs.keys() == grids.keys()
             and src["source"]["sha256"] == sha256(base.png()).hexdigest(), "源样本或恢复不符")
     snap = src["before"]["snapshot"]
     validate(src["case"], snap)

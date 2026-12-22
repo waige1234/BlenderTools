@@ -161,6 +161,28 @@ python -B -X utf8 tools/run_rotation_test.py --blender "/path/to/blender" --form
 - 源端三骨姿势和蒙皮逐点核对。接收端每段按 1/256 源帧取 2,049 个时刻。其中 `between` 排除导出键，`common` 另排除三层二分可能命中的所有位置。核对[独立角度与实测误差](exchange_rotation_metrics.py)及[实际写回的键](exchange_rotation_keys.py)。
 - `verify(folder, src)` 用目录和读入的 `export.json` 重算，`receipt.json` 保存结果。查看 `validation[片段]["variants"][档位]`。`keys.inserted` 按四元数时刻计，`keys.scalar_keys` 按标量计。`faithful` 沿用整体验收阈值，`direction_within_tolerance` 单独看实测方向能否达到指定弧度容限。关闭时后者为空。参见[实测和恢复记录](../docs/PHASE_FIVE_ROTATION.md)。
 
+## 帧时间与源采样损失
+
+[精度对照运行器](../tools/run_precision_test.py)按格式和样本分别运行到新目录。格式选 `FBX`、`GLTF`、`GLB`、`USD`，样本选 `CONTROL`（单轴）、`MULTI`（多轴）、`EASE`（单轴缓动）、`BOTH`（多轴缓动）。每次导出两个八倍片段，分别独立导入一次，在同一导入上比较源帧率和 60 fps、关闭和开启 2e−5 弧度补偿。每档先试写并恢复，正式保留后复测，再恢复至原始导入。
+
+```sh
+python -B -X utf8 tools/run_precision_test.py --blender "/path/to/blender" --format GLB --case BOTH --output ".local/reports/glb-both"
+```
+
+- 在普通 Python 中用 `verify(folder, src)` 从运行目录和读入的 `export.json` 复算。`validation[片段]["source"]` 单列八倍样本重建相对源动作的损失。`clocks[时钟][档位]` 的 `corrected`、`rotation` 对照真实源，`rebuilt`、`rebuilt_rotation` 对照仅依靠采样点重建的运动。`clock` 分析帧号、插值和键位附近读数，`faithful` 也核对完整旋转。超限样本保留结果。
+- `compare_pair` 只读比较同格式、同轴设置的两个运行目录。`probe` 限已完成的 GLB BOTH 样本，另启动一次工厂后台，在无绑定动作上复测新增键旁的曲线，再移除该动作。输出到新的 `curve-probe` 子目录。遇到中断先核实回执和进程，不重复发送写操作。
+
+```python
+from pathlib import Path
+from tools.run_precision_test import compare_pair, probe
+
+root = Path(".local/reports")
+same = compare_pair(root/"glb-multi", root/"glb-both")
+near = probe(Path("/path/to/blender"), root/"glb-both")
+```
+
+见[实测结果](../docs/PHASE_FIVE_PRECISION.md)、[源路径对照](exchange_precision_source.py)、[帧号分解](exchange_precision_clock.py)和[曲线探测](blender_precision_probe.py)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

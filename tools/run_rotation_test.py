@@ -38,18 +38,18 @@ def _settings(run, reference, tolerance):
     return rotation
 
 
-def _compare(data, source, output, name, timing, start, end):
+def _compare(data, source, output, name, timing, start, end, *, clock="60", tolerances=metrics.TOLERANCES):
     variants = data["variants"]
-    require(variants.keys() == metrics.TOLERANCES.keys() and
+    require(variants.keys() == tolerances.keys() and
             data["blocked"] == ["ROTATION_BUDGET", "ROTATION_DEPTH", "STALE_PLAN"], "缺少对照或拒绝记录")
     reference = variants["base"]
     samples = reference["corrected"]["snapshot"]["samples"]
     results = {}
-    for label, tolerance in metrics.TOLERANCES.items():
+    for label, tolerance in tolerances.items():
         run = variants[label]
         rotation = _settings(run, reference, tolerance)
         keys = verify_keys(data["original_keys"], reference["keys"], run["keys"], run["plan"]["timing"])
-        actual = base._corrected(dict(data, **run), source, output, name, "60", start, end,
+        actual = base._corrected(dict(data, **run), source, output, name, clock, start, end,
                                  subdivisions=8, compare=metrics.rotation_metrics)
         current = run["corrected"]["snapshot"]["samples"]
         require(all((x["root"], x["shape"]) == (y["root"], y["shape"])

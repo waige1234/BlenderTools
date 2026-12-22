@@ -79,7 +79,8 @@ def _conform(data, request, rig, measure, *, inspect=None):
                                                       direction=True))
 
 
-def _read(fmt, root, profile, name, clock, *, intervals, rotation):
+def _read(fmt, root, profile, name, clock, *, task):
+    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION")
     clip, = [c for c in CLIPS if c["name"] == name]
     valid = profile in _GRIDS and clock == "60" if intervals else profile in ("raw", "dense") and clock in _CLOCKS
     check(valid and
@@ -109,7 +110,8 @@ def _read(fmt, root, profile, name, clock, *, intervals, rotation):
     def measure():
         ratio = (scene.render.fps/scene.render.fps_base)/fps
         times = _ticks(start, end, intervals, rotation)
-        actual = sample.measure(fmt, rig, mesh, times=[f*ratio for f in times], all_bones=True)
+        actual = sample.measure(fmt, rig, mesh, times=[f*ratio for f in times], all_bones=True,
+                                precision=task == "PRECISION")
         for t, row in zip(times, actual["snapshot"]["samples"], strict=True):
             row["frame"], row["received_frame"] = t, row["frame"]
         return actual
@@ -121,7 +123,18 @@ def _read(fmt, root, profile, name, clock, *, intervals, rotation):
         if rotation:
             from blender_rotation import compare
             check(profile == "x8", "rotation grid")
-            compare(data, request, rig, mesh, measure, _conform)
+            if task == "PRECISION":
+                meta = request["handoff"]["meta"]
+                # 在同一份导入上切换最终时钟，避免引入导入器重采样的差异。
+                data["clocks"] = {}
+                for key, rate in (("match", (meta["fps"], meta["fps_base"])), ("60", (60, 1.))):
+                    group = dict(initial=data["initial"])
+                    compare(group, dict(request, fps=rate[0], fps_base=rate[1]), rig, mesh, measure, _conform,
+                            tolerances={"base": None, "2e-5": 2e-5})
+                    del group["initial"]
+                    data["clocks"][key] = group
+            else:
+                compare(data, request, rig, mesh, measure, _conform)
         else:
             _conform(data, request, rig, measure)
         if intervals and not rotation:
@@ -133,24 +146,27 @@ def _read(fmt, root, profile, name, clock, *, intervals, rotation):
     return data
 
 
-def _exercise(fmt, root, source, case, intervals, rotation):
-    if intervals:
+def _exercise(fmt, root, source, case, task):
+    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION")
+    if task == "PRECISION":
+        import blender_precision as fixture
+        profiles, clocks = (("x8", 8),), ("60",)
+    elif intervals:
         import blender_interval_axes as fixture
-        profiles, clocks, task = _GRIDS.items(), ("60",), "INTERVAL"
-        if rotation:
-            profiles, task = (("x8", 8),), "ROTATION"
+        profiles, clocks = ((("x8", 8),) if rotation else _GRIDS.items()), ("60",)
     else:
         fixture = variants
-        profiles, clocks, task = (("dense", 4), ("raw", None)), _CLOCKS, "FIDELITY"
+        profiles, clocks = (("dense", 4), ("raw", None)), _CLOCKS
     rig, mesh = fixture.setup(source, case)
     scene = bpy.context.scene
     scene.frame_set(4, subframe=.25)
 
     def measure():
-        return sample.measure(fmt, rig, mesh, times=_ticks(1, 19, intervals, rotation), all_bones=True)
+        return sample.measure(fmt, rig, mesh, times=_ticks(1, 19, intervals, rotation), all_bones=True,
+                              precision=task == "PRECISION")
 
     before = measure()
-    if rotation:
+    if task == "ROTATION":
         from exchange_rotation_metrics import validate_source
         validate_source(case, before["snapshot"])
     else:
@@ -200,19 +216,22 @@ def _exercise(fmt, root, source, case, intervals, rotation):
     return dict(case=case, before=before, source=image_id, restored=True, readers=readers, outputs=outputs)
 
 
-def stage(mode, fmt, root, parts, *, intervals=False, rotation=False):
+def stage(mode, fmt, root, parts, *, task="FIDELITY"):
     try:
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
-            return _read(fmt, root, *parts, intervals=intervals, rotation=rotation)
-        allowed = ("COMBINED", "TILTED") if intervals else ("ALL",)
+            return _read(fmt, root, *parts, task=task)
+        if task == "PRECISION":
+            from blender_precision import CASES as allowed
+        else:
+            allowed = ("COMBINED", "TILTED") if task != "FIDELITY" else ("ALL",)
         check(mode == "export" and len(parts) == 1 and parts[0] in allowed, "export arguments")
         source = root/"BT_Color.png"
         with source.open("xb") as f:
             f.write(files.png())
         initial = files.identity(source)
         try:
-            return _exercise(fmt, root, source, parts[0] if intervals else "COMBINED", intervals, rotation)
+            return _exercise(fmt, root, source, parts[0] if task != "FIDELITY" else "COMBINED", task)
         finally:
             if source.exists() and files.identity(source) == initial:
                 source.unlink()

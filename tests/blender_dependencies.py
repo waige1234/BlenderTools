@@ -76,10 +76,10 @@ def texture(mesh):
     return rows
 
 
-def measure(fmt, rig, mesh, *, times=None, all_bones=False):
+def measure(fmt, rig, mesh, *, times=None, all_bones=False, precision=False):
     if times is None:
         times = [1+i/2 for i in range(37)]
-    state = fixture.read(rig, mesh, times, morph=True, all_bones=all_bones)
+    state = fixture.read(rig, mesh, times, morph=True, all_bones=all_bones, precision=precision)
     return dict(snapshot=state, texture=texture(mesh), actions=[a.name for a in bpy.data.actions],
                 rig_clips=success(bt.plan_animation_export(object_uid=rig.session_uid, format=fmt)),
                 mesh_clips=success(bt.plan_animation_export(object_uid=mesh.session_uid, format=fmt)),

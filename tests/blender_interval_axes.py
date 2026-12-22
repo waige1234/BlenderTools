@@ -147,8 +147,8 @@ def _motion(t):
     return factor, shape, dict(Root=0., Tip=radians(60*factor), Side=radians((-45 if t <= 9 else 30)*ramp))
 
 
-def validate_source(case, snapshot, *, ticks=32):
-    """在普通 Python 中从已知线性曲线、骨轴和权重独立计算源端世界骨尾及六点蒙皮。"""
+def validate_source(case, snapshot, *, ticks=32, motion=_motion, rotate=_rotate):
+    """在普通 Python 中从已知曲线、骨轴和权重独立计算源端世界骨尾及六点蒙皮。"""
     _check(case in CASES and snapshot["fps"] == 30 and abs(snapshot["fps_base"]-1.001) < 1e-7
            and abs(snapshot["scale"]-.01) < 1e-8 and snapshot["bound"], "source units / rate / binding")
     rows = snapshot["samples"]
@@ -172,14 +172,14 @@ def validate_source(case, snapshot, *, ticks=32):
                and abs(w.get("Tip", 0.)+side-total) < _EPS, ("weights", i))
     for row in rows:
         t, pose = row["frame"], row["pose"]
-        factor, shape, angles = _motion(t)
+        factor, shape, angles = motion(t)
         root = [x+y*factor for x, y in zip(_OFFSET, _PEAK)]
         joint = [root[0], root[1]+1, root[2]]
         _check(abs(row["shape"]-shape) < _EPS and pose.keys() == rest.keys() and
                dist(pose["Root"]["head"], root) < _EPS and dist(pose["Root"]["tail"], joint) < _EPS,
                ("source motion", t))
         for name, axis in axes.items():
-            delta = _rotate(case, name, axis, angles[name])
+            delta = rotate(case, name, axis, angles[name])
             _check(dist(pose[name]["head"], joint) < _EPS and
                    dist(pose[name]["tail"], [a+b for a, b in zip(joint, delta)]) < _EPS, ("endpoint", name, t))
         for i, (p, q, w, actual) in enumerate(zip(snapshot["vertices"], snapshot["morph"], weights,
@@ -187,7 +187,7 @@ def validate_source(case, snapshot, *, ticks=32):
             local = [x+shape*(y-x)-z for x, y, z in zip(p, q, _JOINT, strict=True)]
             expected = joint
             for name, weight in w.items():
-                delta = _rotate(case, name, local, angles[name])
+                delta = rotate(case, name, local, angles[name])
                 expected = [a+weight*b for a, b in zip(expected, delta, strict=True)]
             _check(dist(actual, expected) < _EPS, ("source skin", i, t, actual, expected))
 
