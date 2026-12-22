@@ -541,6 +541,19 @@ def check_and_restore(plan, output, read_back):
 - `restore_exchange` 仅接受同一进程、同一包实例保留的完整 `receipt`，可在该进程内 JSON 往返。成功后回执失效。`BUNDLE_CONFLICT` 表示目录、文件或引用出现变化。`UNSEALED_OUTPUT` 表示中断时存在未核验输出。出现这些错误时检查保留现场，不要重发写操作或清空整个目录。恢复前核对整包，实际删除逐项执行，外部并发写入或进程崩溃时不保证原子性。
 - 只支持单一骨架修改器、简单姿势通道和可选的活动相对形态键动画。保留场景整数帧求值和原帧号，不复制源曲线手柄、静音轨道或整个 NLA 结构。分片仍可能漏掉子帧峰值。请检查原键采样警告，并用[独立复读](../tests/README.md#片段交换与恢复实测)确认有效结果。详见[八个片段的物理误差](../docs/PHASE_FIVE_CLIPS.md)。
 
+### 片段骨架和时间风险
+
+`plan_clip_exchange` 在可执行的方案内增加 `review` 与各段的 `off_grid`。这部分仅读取原始数据，不切换场景时间。`REVIEW` 要求核对提示，`BLOCKED` 的方案不能导出。表中信息用于确定复读重点。
+
+| 警告 | 读数字段 | 核对方法 |
+| --- | --- | --- |
+| `CHECK_BONE_TAILS` | `review.unequal_pairs`、`branch_count`、`branches` | 前者为父子静止骨长不等的对数。逐骨对照世界骨头、骨尾、长度及方向。蒙皮顶点一致时仍可能存在骨端偏差。 |
+| `CHECK_ROOT_OFFSET` | `review.object_origin`、`offset_root_count`、`offset_roots` | 对象原点为世界坐标，根骨偏移按骨架局部静止头部统计。分别查绝对根位置与相对于片段首帧的位移。 |
+| `CHECK_RECEIVER_FPS` | `review.fps`、`fps_base`、`fps_effective` | 源有效帧率为前两者相除。记录导入前后的接收帧率，核验文件秒数和接收端实际键范围。 |
+| `CLIP_KEYS_OFF_GRID` | `clips[i].off_grid.pose`、`shape` | 每项 `count` 按通道键计数，`examples` 至多四个。比较 `action_frame` 与 `scene_frame`，条带按预检通过的线性时间映射计算，形态通道按场景时间计算。 |
+
+分支及偏移根的名称各最多返回八项。预检只统计片段内落在整帧采样之间的原键。即使计数为零，曲线插值和骨骼旋转仍可能有键间偏差。不会自动加密采样、重建骨尾或修改接收端帧率。参见[实测与适用范围](../docs/PHASE_FIVE_VARIANTS.md)。
+
 ## 局部骨链修正
 
 当 `plan_adaptive_support` 报告 `MULTI_SUPPORT_CONFLICT` 或根运动必须保留时，可单独调用 `plan_support_ik`。它对指定目标骨尾和直接父骨做两节解析逆运动学，只给目标动作副本的局部 Z 旋转曲线加键。不会自动从根平移切换到 IK，调用者应先核准可调骨链。

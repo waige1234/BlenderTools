@@ -8,6 +8,7 @@ from ._core import QueryError, check_time, checked, recovery_scope
 from ._exchange_bundle import Bundle, BundleError, restore_bundle
 from ._exchange_formats import _operator
 from ._exchange_plan import plan_clip_exchange as _plan
+from ._fcurves import _curves
 from ._keyframe_data import snapshot as action_snapshot
 from ._mesh_data import snapshot as mesh_snapshot
 from ._plans import digest, stack
@@ -87,12 +88,76 @@ def _receiver(bpy, fmt):
     return dict(_operator(bpy, name, options), options=options)
 
 
+def _between_samples(action, handle, scene_range, action_range):
+    """仅检查已通过预检的线性时间映射，含反向和缩放条带。按通道键计数。"""
+    start, end = scene_range
+    first, last = action_range
+    low, high = sorted(action_range)
+    count, examples = 0, []
+    for _, curve in _curves(action, handle, None, None):
+        for point in checked(curve.keyframe_points):
+            frame = point.co[0]
+            if low <= frame <= high:
+                scene_frame = start + (frame-first)*(end-start)/(last-first)
+                if abs(scene_frame-round(scene_frame)) > 1e-6:
+                    count += 1
+                    if len(examples) < 4:
+                        examples.append(dict(path=curve.data_path, index=curve.array_index,
+                                             action_frame=frame, scene_frame=scene_frame))
+    return dict(count=count, examples=examples)
+
+
+def _review(rig, mesh, plan):
+    grid = plan["original"]["sampling"]
+    warnings = set(plan["warnings"])
+    bones = rig.data.bones
+    children = {}
+    offsets = []
+    different = 0
+    for bone in checked(bones):
+        if bone.parent:
+            name = bone.parent.name
+            children[name] = children.get(name, 0)+1
+            if abs(bone.length-bone.parent.length) > 1e-6*max(bone.length, bone.parent.length):
+                different += 1
+        elif any(bone.head_local):
+            offsets.append(bone.name)
+    branches = [name for name, count in children.items() if count > 1]
+    if different or branches:
+        warnings.add("CHECK_BONE_TAILS")
+    if offsets or any(rig.matrix_world.translation):
+        warnings.add("CHECK_ROOT_OFFSET")
+    if abs(grid["fps_effective"]-round(grid["fps_effective"])) > 1e-6:
+        warnings.add("CHECK_RECEIVER_FPS")
+    anim = rig.animation_data
+    for clip in plan["clips"]:
+        if clip["kind"] == "ACTIVE":
+            action = anim.action
+        else:
+            action = anim.nla_tracks[clip["track_index"]].strips[clip["path"][0]].action
+        span = clip["scene_range"]
+        pose = _between_samples(action, clip["slot"]["handle"], span, clip["action_range"])
+        shape = dict(count=0, examples=[])
+        if plan["shape"]["action"]:
+            keys = mesh.data.shape_keys
+            shape = _between_samples(keys.animation_data.action, plan["shape"]["slot"]["handle"], span, span)
+        clip["off_grid"] = dict(pose=pose, shape=shape)
+        if pose["count"] or shape["count"]:
+            warnings.add("CLIP_KEYS_OFF_GRID")
+    plan["review"] = dict(fps=grid["fps"], fps_base=grid["fps_base"], fps_effective=grid["fps_effective"],
+                          object_origin=list(rig.matrix_world.translation), offset_root_count=len(offsets),
+                          offset_roots=offsets[:8], branch_count=len(branches), branches=branches[:8],
+                          unequal_pairs=different)
+    plan.update(warnings=sorted(warnings), status="REVIEW" if warnings else "CLEAR")
+
+
 def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
     校正前轴由 axis_forward、axis_up 或 gltf_native_axes 指定。检查外部纹理文件状态，
-    不切帧、不写文件。receiver 提供配套 Blender 复读选项。可行时将完整 data 传给 export_clips，
+    不切帧、不写文件。review 提示骨长、分支、根偏移和帧率，clips[].off_grid 按场景采样网格
+    统计片段内的骨架与形态通道键。receiver 提供 Blender 复读选项。完整 data 传给 export_clips，
     写入限独立后台副本。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
@@ -108,7 +173,9 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
             result["blockers"].append("IMPORT_OPTIONS")
             result["status"] = "BLOCKED"
         if not result["blockers"]:
-            result["guard"] = _state(bpy, scene, layer, *_objects(scene, layer, result))
+            rig, mesh = _objects(scene, layer, result)
+            _review(rig, mesh, result)
+            result["guard"] = _state(bpy, scene, layer, rig, mesh)
         return result
     return read
 

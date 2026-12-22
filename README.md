@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第五阶段第四批完成独立片段的骨架与时间对照。** `plan_clip_exchange` 增加分支、骨长、根偏移、接收帧率和子帧键检查。实测分开比较文件内的秒数、接收端键位与每四分之一帧的骨尾和形变。见[四种格式对照](docs/PHASE_FIVE_VARIANTS.md)。
+
 **第五阶段第三批已实现可恢复的独立片段交换。** `plan_clip_exchange` 预检动作来源和单位、方向校正方案。`export_clips` 在独立后台副本中每段写一个文件并恢复场景，`restore_exchange` 按回执清理保留的文件。见[分片用法](BlenderTools/README.md#可恢复的独立片段交换)和[四种格式的校正前后实测](docs/PHASE_FIVE_CLIPS.md)。
 
 **第五阶段第二批已实现材质、纹理、形态键动画和多动作预检。** `material_dependencies` 查材质槽与图像引用，`plan_animation_export` 核对绑定槽和 NLA，`plan_export` 合并全范围风险。见[用法](BlenderTools/README.md#交换依赖与动作)和[单位、轴向与动画实测](docs/PHASE_FIVE_DEPENDENCIES.md)。

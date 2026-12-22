@@ -76,9 +76,10 @@ def texture(mesh):
     return rows
 
 
-def measure(fmt, rig, mesh):
-    times = [1+i/2 for i in range(37)]
-    state = fixture.read(rig, mesh, times, morph=True)
+def measure(fmt, rig, mesh, *, times=None, all_bones=False):
+    if times is None:
+        times = [1+i/2 for i in range(37)]
+    state = fixture.read(rig, mesh, times, morph=True, all_bones=all_bones)
     return dict(snapshot=state, texture=texture(mesh), actions=[a.name for a in bpy.data.actions],
                 rig_clips=success(bt.plan_animation_export(object_uid=rig.session_uid, format=fmt)),
                 mesh_clips=success(bt.plan_animation_export(object_uid=mesh.session_uid, format=fmt)),
@@ -93,7 +94,7 @@ def motion_check(data):
     check(rows[6]["shape"] == 1 and rows[14]["shape"] == .5, "source shape")
 
 
-def stage(mode, fmt, path, variant, *, import_options=None):
+def stage(mode, fmt, path, variant, *, import_options=None, import_rate=(24, 1), readback=measure):
     from tools.run_dependency_test import manifest, parameters, identity, png
     from BlenderTools._keyframe_data import snapshot as action_state
     import blender_exchange as base
@@ -146,12 +147,12 @@ def stage(mode, fmt, path, variant, *, import_options=None):
     op, options = readers[fmt]
     if import_options:
         options.update(import_options)
-    scene.render.fps, scene.render.fps_base = 24, 1
+    scene.render.fps, scene.render.fps_base = import_rate
     check(base.operator(op)(filepath=str(path), **options) == {"FINISHED"}, "import failed")
     bpy.context.view_layer.update()
     objects = [o for o in bpy.data.objects if o.session_uid not in initial]
     check(all(not o.name.startswith(("Cube", "Camera", "Light")) for o in objects), "unselected object")
     rig, = [o for o in objects if o.type == "ARMATURE"]
     mesh, = [o for o in objects if o.type == "MESH"]
-    return dict(**measure(fmt, rig, mesh), operator=op, options=options, variant=variant,
+    return dict(**readback(fmt, rig, mesh), operator=op, options=options, variant=variant,
                 objects=[[o.name, o.type] for o in objects], files=files)

@@ -166,7 +166,11 @@ def run():
     c = bpy.context
     baseline = dict(scene=c.scene.name, layer=c.view_layer.name, mode=c.mode, active=c.active_object.name,
                     selected=[o.name for o in c.selected_objects], frame=c.scene.frame_current)
-    if len(rates) == 2 and rates[1] in ("CLIPS", "CLIP_First", "CLIP_Return"):
+    if len(rates) == 2 and rates[1].startswith("VARIANT:"):
+        from blender_variant_exchange import stage
+        check(rate == 24 and step == "1", "variant transport")
+        data = stage(mode, fmt, root, rates[1].split(":")[1:])
+    elif len(rates) == 2 and rates[1] in ("CLIPS", "CLIP_First", "CLIP_Return"):
         from blender_clip_exchange import stage
         check(rate == 24 and step == "1", "clip schedule")
         data = stage(mode, fmt, path, rates[1])

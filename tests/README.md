@@ -116,6 +116,18 @@ python -B -X utf8 tools/run_clip_exchange_test.py --blender "/path/to/blender" -
 
 未校正对照另用[依赖运行器](../tools/run_dependency_test.py)及 `--variant AXES`。对齐两端相同的 1 至 9 帧和 11 至 19 帧，用[比较器](exchange_clip_measure.py)直接核对米制读数。原文件整体动作范围为 1 至 19，裁剪读数后仍保留该范围。只对未校正读数传 `corrected=False`。正式片段会逐一检查独立绑定和键范围。保留的 `receipt.json` 为验收结果，文件已在创建它们的进程内清理。详见[实测表](../docs/PHASE_FIVE_CLIPS.md)。
 
+## 分支骨架与时间对照
+
+[独立片段运行器](../tools/run_variant_exchange_test.py)每次生成一个格式的一组样例。使用新目录和独立 Blender 配置。`--format` 支持 `FBX`、`GLTF`、`GLB`、`USD`。`--case` 可选 `BASE`、`LENGTH`、`BRANCH`、`OFFSET`、`RATE`、`PEAK`、`COMBINED`。完整验收取四种格式与七个样例的全部组合。
+
+```sh
+python -B -X utf8 tools/run_variant_exchange_test.py --blender "/path/to/blender" --format GLB --case RATE --output ".local/reports/glb-rate"
+```
+
+- [源角色](blender_clip_variants.py)检查两个片段的动画范围和蒙皮计算。每个片段单独在工厂进程复读。`RATE` 还把同一组文件交给初始 24 fps 的独立接收进程。主进程默认限时 600 秒，单个复读限时 180 秒。目录冲突或超时先核查输出，避免重复派发。
+- [文件检查器](exchange_clip_timing.py)按通道读取文件时刻，限测试台写出的短片段和已知结构。[比较器](exchange_variant_metrics.py)按四分之一帧取样，分开核对整数帧、子帧和逐骨偏差。完整的 `timing.channels` 和原始姿势在各 `read-*/import.json` 中。
+- 正常退出表示取得读数且已核对源现场与文件清理。`receipt.json` 的 `faithful` 只看两个片段在匹配帧率设置下的文件时间与同帧号指标是否全部符合容差。查看 `validation.First`、`validation.Return` 下的 `match` 和附加的 `default`。`timing.issues` 指文件，`frame.issues` 指同帧号复读，接收有效帧率不同时另列 `seconds` 按绝对秒比较。损耗样例也会正常产出回执。见[差异与阈值](../docs/PHASE_FIVE_VARIANTS.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
