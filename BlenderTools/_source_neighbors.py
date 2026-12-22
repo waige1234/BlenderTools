@@ -9,11 +9,11 @@ from ._core import QueryError, checked
 from ._keyframe_values import _EPS, _single
 
 
-MODES = ("AUDIT", "PRUNE", "CORRECT")
+MODES = ("AUDIT", "PRUNE", "CORRECT", "PROTECT")
 _METRICS = model._METRICS
 _STEP = 1/32768
 # 固定八个距离。四分步靠近早帧的可插入下界，远点覆盖反向条带的平台外斜坡。
-# 奇数半步保留给实机复读。选点不读取独立中点或复读结果。
+# PROTECT 将旧中点改作保护集，另留距中心三步的独立读数。
 _OFFSETS = (1, 1.75, 3, 4, 5, 6, 8, 10)
 
 
@@ -26,6 +26,20 @@ def grid(start, end, seed, probes, midpoints):
     times.difference_update(probes)
     times.difference_update(midpoints)
     return sorted(times)
+
+
+def partition(start, end, seed, probes, midpoints, sides):
+    """紧邻旧中点时在其前方留出四分之一间隔。三步复核点优先于任何相交的候选。"""
+    centers = [start+i/8 for i in range((end-start)*8+1)] + seed
+    holdout, extra = set(), set()
+    for t in checked(centers):
+        holdout.update((t-3*_STEP, t+3*_STEP))
+        i = bisect_left(midpoints, t)
+        for m in midpoints[max(0, i-1):i+1]:
+            if abs(m-t) <= _OFFSETS[-1]*_STEP:
+                extra.add(t+.75*(m-t))
+    extra.difference_update(probes, midpoints, sides)
+    return extra, holdout.intersection(sides)
 
 
 def _blend(rest, root, rows, rotations, a, b, i, u):
@@ -61,12 +75,14 @@ class _Fit:
             key = origin+slot*step if slot == int(slot) else t/source*target
             self.stored.append(_single(key) if abs(_single(key)-key) <= _EPS else None)
         self.cache = {}
+        self.bounds = {}
+        self.holdout = set()
 
-    def _error(self, a, b, i):
+    def _error(self, a, b, i, *, continuous=False):
         if i == a or i == b:
             return self.residuals[i]
         t = self.frames[i]
-        if t in self.probes:
+        if continuous or t in self.probes:
             u = (t-self.frames[a])/(self.frames[b]-self.frames[a])
         else:
             left, right = self.stored[a], self.stored[b]
@@ -76,6 +92,35 @@ class _Fit:
             else:
                 u = (x-left)/(right-left)
         return _blend(self.rest, self.root, self.rows, self.rotations, a, b, i, u)
+
+    def _measure(self, keys, indices, *, continuous=False):
+        errors = {}
+        for i in checked(indices):
+            j = bisect_left(keys, i)
+            errors[i] = self._error(keys[j-1], keys[j], i, continuous=continuous)
+        return errors
+
+    def protect(self, keys, held, holdout):
+        """按原中点逐项设上限，允许初选已经存在的超差，禁止用邻域降幅抵消中点退化。"""
+        if not holdout:
+            raise QueryError("SOURCE_RESIDUAL", "没有可独立复核的邻点")
+        self.holdout = {self.index[t] for t in holdout}
+        middle = [self.index[row["frame"]] for row in held]
+        self.sides = [i for i in self.sides if i not in self.holdout]
+        if any(self.stored[i] is None for i in keys) or any(
+                self.stored[b]-self.stored[a] <= _EPS for a, b in zip(keys, keys[1:])):
+            raise QueryError("FRAME_PRECISION", "初选补采键无法在指定接收时钟上安全区分")
+        self.before = self._measure(keys, middle)
+        source = self._measure(keys, middle, continuous=True)
+        self.bounds = {i: (self.before[i], source[i]) for i in middle}
+        self.sides = [i for i in self.sides if i not in self.bounds]
+
+    def _preserved(self, a, b, i):
+        for continuous, baseline in enumerate(self.bounds[i]):
+            current = self._error(a, b, i, continuous=continuous)
+            if any(current[k] > max(self.options[k], baseline[k]) for k in _METRICS):
+                return False
+        return True
 
     def segment(self, a, b):
         """相邻段可共享端点。选中的邻点本身是键，局部代价只统计内点。"""
@@ -93,6 +138,13 @@ class _Fit:
         peak = dict.fromkeys(_METRICS, 0.)
         cost = 0.
         for i in checked(range(a+1, b)):
+            if i in self.holdout:
+                continue
+            if i in self.bounds:
+                if not self._preserved(a, b, i):
+                    self.cache[a, b] = None
+                    return None
+                continue
             error = self._error(a, b, i)
             if self.frames[i] in self.probes:
                 if any(error[k] > self.options[k] for k in _METRICS):
@@ -177,20 +229,31 @@ class _Fit:
             budget -= len(best[1])
         return keys
 
+    def _stats(self, errors):
+        peak, squared = (dict.fromkeys(_METRICS, 0.) for _ in range(2))
+        for error in checked(errors.values()):
+            model._peak(peak, error)
+            for k in _METRICS:
+                squared[k] += error[k]**2
+        return dict(count=len(errors), peak=peak, within=all(peak[k] <= self.options[k] for k in _METRICS),
+                    rms={k: sqrt(v/max(1, len(errors))) for k, v in squared.items()})
+
     def summary(self, keys):
-        candidate, peak, squared = (dict.fromkeys(_METRICS, 0.) for _ in range(3))
+        candidate, errors = dict.fromkeys(_METRICS, 0.), {}
         at = 0
         for i, t in checked(enumerate(self.frames)):
             if i > keys[at+1]:
                 at += 1
-            error = self._error(keys[at], keys[at+1], i)
             if t in self.probes:
-                model._peak(candidate, error)
-            else:
-                model._peak(peak, error)
-                for k in _METRICS:
-                    squared[k] += error[k]**2
-        return candidate, peak, {k: sqrt(v/max(1, len(self.sides))) for k, v in squared.items()}
+                model._peak(candidate, self._error(keys[at], keys[at+1], i))
+            elif i not in self.bounds:
+                errors[i] = self._error(keys[at], keys[at+1], i)
+        report = self._stats(errors)
+        if self.bounds:
+            report["guard"] = dict(before=self._stats(self.before),
+                                   after=self._stats(self._measure(keys, self.bounds)),
+                                   holdout=self._stats({i: v for i, v in errors.items() if i in self.holdout}))
+        return candidate, report
 
     def triggers(self, keys):
         """最终补采键按省略该键时，在该时刻偏差相对容限最大的项计数。"""
@@ -203,27 +266,51 @@ class _Fit:
         return counts
 
 
-def select(ref, probes, sides, detail, seed, source, target, options):
-    """各档用同一组源读数。复核中点不传入选点器。"""
-    fit = _Fit(ref, probes, sides, source, target, options)
+def select(ref, probes, sides, detail, seed, source, target, options, *, held=None, holdout=None):
+    """旧档不传中点。保护档将旧中点用于约束，留出点只在定稿后统计。"""
     mode = options["neighbors"]
+    fit = _Fit(ref, probes, sides+held if mode == "PROTECT" else sides, source, target, options)
     keys = sorted(fit.base+[fit.index[t] for t in seed])
+    if mode == "PROTECT":
+        fit.protect(keys, held, holdout)
     if fit.score(keys) is None:
         raise QueryError("FRAME_PRECISION", "初选补采键无法在指定接收时钟上安全区分")
     if mode != "AUDIT":
         protected = set(fit.base) | {fit.index[t] for t in detail["keys"]}
         keys = fit.prune(keys, protected)
-        if mode == "CORRECT":
+        if mode in ("CORRECT", "PROTECT"):
             keys = fit.correct(keys)
     base = set(fit.base)
     selected = [fit.rows[i] for i in keys if i not in base]
     times = {row["frame"] for row in selected}
-    after, peak, rms = fit.summary(keys)
-    report = dict(mode=mode, target_rate=target, seed=seed, count=len(sides),
-                  total=2*len(probes)-1+len(sides), added=sorted(times.difference(seed)),
-                  removed=len(set(seed)-times), peak=peak, rms=rms,
-                  within=all(peak[k] <= options[k] for k in _METRICS))
+    after, report = fit.summary(keys)
+    report.update(mode=mode, target_rate=target, seed=seed, total=2*len(probes)-1+len(sides),
+                  added=sorted(times.difference(seed)), removed=len(set(seed)-times))
     return selected, report, after, fit.triggers(keys)
+
+
+def _valid_stats(record, options):
+    for field in ("peak", "rms"):
+        values = record[field]
+        if (type(values) is not dict or values.keys() != set(_METRICS)
+                or any(not model._finite(v) or v < 0 for v in values.values())):
+            return False
+    return (all(record["rms"][k] <= record["peak"][k]*(1+1e-10) for k in _METRICS)
+            and record["within"] is all(record["peak"][k] <= options[k] for k in _METRICS))
+
+
+def _valid_guard(r, options, middle_count, reserved):
+    guard = r["guard"]
+    if not reserved or type(guard) is not dict or guard.keys() != {"before", "after", "holdout"}:
+        return False
+    for label, record in guard.items():
+        if (type(record) is not dict or record.keys() != {"count", "peak", "rms", "within"}
+                or type(record["count"]) is not int
+                or record["count"] != (len(reserved) if label == "holdout" else middle_count)
+                or not _valid_stats(record, options)):
+            return False
+    return all(guard["after"]["peak"][k] <= max(guard["before"]["peak"][k], options[k])
+               and guard["holdout"]["peak"][k] <= r["peak"][k] for k in _METRICS)
 
 
 def validate(meta, active, hints):
@@ -233,8 +320,11 @@ def validate(meta, active, hints):
     data = meta["adaptive"]
     options, stats = data["options"], data["stats"]
     r = stats["neighbors"]
-    if (hints is None or type(r) is not dict
-            or r.keys() != {"mode", "target_rate", "seed", "count", "total", "added", "removed", "peak", "rms", "within"}
+    guarded = options["neighbors"] == "PROTECT"
+    fields = {"mode", "target_rate", "seed", "count", "total", "added", "removed", "peak", "rms", "within"}
+    if guarded:
+        fields.add("guard")
+    if (hints is None or "hints" not in stats or type(r) is not dict or r.keys() != fields
             or r["mode"] != options["neighbors"] or not model._finite(r["target_rate"])
             or not 1e-6 <= r["target_rate"] <= 3.28e9
             or any(type(r[k]) is not int for k in ("count", "total", "removed"))):
@@ -250,22 +340,21 @@ def validate(meta, active, hints):
             return None
     if any(t*8 % 1 == 0 for t in seed) or not set(seed) <= set(probes):
         return None
-    sides = grid(start, end, seed, probes, held)
+    sides = set(grid(start, end, seed, probes, held))
+    if not _valid_stats(r, options):
+        return None
+    if guarded:
+        extra, reserved = partition(start, end, seed, probes, held, sides)
+        if set(added).intersection(reserved) or not _valid_guard(r, options, len(held), reserved):
+            return None
+        sides.update(extra)
     if (r["count"] != len(sides) or r["total"] != len(probes)+len(held)+len(sides)
             or r["total"] > stats["hints"]["limit"] or any(t != _single(t) for t in checked(sides))
-            or not set(added) <= set(sides) or added and r["mode"] != "CORRECT"):
+            or not set(added) <= sides or added and r["mode"] not in ("CORRECT", "PROTECT")):
         return None
     times = {row["frame"] for row in data["samples"]}
     removed = set(seed)-times
     if (times-set(seed) != set(added) or r["removed"] != len(removed)
             or removed.intersection(stats["hints"]["keys"]) or removed and r["mode"] == "AUDIT"):
-        return None
-    for field in ("peak", "rms"):
-        values = r[field]
-        if (type(values) is not dict or values.keys() != set(_METRICS)
-                or any(not model._finite(v) or v < 0 for v in values.values())):
-            return None
-    if (any(r["rms"][k] > r["peak"][k]*(1+1e-10) for k in _METRICS)
-            or r["within"] is not all(r["peak"][k] <= options[k] for k in _METRICS)):
         return None
     return set(added)

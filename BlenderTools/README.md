@@ -726,7 +726,7 @@ if reply["ok"]:
 
 ### 固定预算的邻键修正
 
-在开启源键提示并知道目标时钟后，可用 `neighbors` 选择是否削减补采和修正残差。省略该项时沿用原选键逻辑。下面的三档可同时比较，也可以只请求其中一档。
+在开启源键提示并知道目标时钟后，可用 `neighbors` 选择是否削减补采和修正残差。省略该项时沿用原选键逻辑。下面的四档可同时比较，也可以只请求其中一档。
 
 ```python
 import BlenderTools as bt
@@ -734,7 +734,7 @@ import BlenderTools as bt
 limits = dict(angle_rad=.0002, position_m=.000002, skin_m=.000002,
               shape=.0002, max_keys=40)
 profiles = {mode.lower(): dict(limits, neighbors=mode)
-            for mode in ("AUDIT", "PRUNE", "CORRECT")}
+            for mode in ("AUDIT", "PRUNE", "CORRECT", "PROTECT")}
 reply = bt.plan_clip_exchange(
     format="GLB", clips=[dict(name="First", start=1, end=9)],
     subdivisions=8, adaptive=profiles, local_depth=3, key_depth=3,
@@ -749,12 +749,24 @@ if reply["ok"]:
 | `AUDIT` | 保留原选点结果，估算接收时钟下原键和初选键两侧的残差。 |
 | `PRUNE` | 依时间顺序试删初选补采。保护八倍原键和已入选的格外源键。合并后复核候选、邻点峰值和按容限归一化的误差。 |
 | `CORRECT` | 先执行相同的削减，再从共同采集的邻点中试加单点或同侧成对点，优先选择每个新增时刻带来较大误差降幅的方案。 |
+| `PROTECT` | 逐个保护旧中点，额外检查接收时钟误差。在近键斜坡补读，留出独立邻点后试删和局部修正。 |
 
 - 需要 `subdivisions=8`、`local_depth`、`key_depth` 和 `receiver_fps`。同次请求中的各档都要给出 `neighbors`，四项容限和 `max_keys` 须一致。初选和最终的补采时刻都不能超过 `max_keys`。修正可以使用剩余额度，最终键数可能超过初选。
 - `sample_limit` 计每段不同的源求值时刻。`key_hints.minimum_samples` 是候选与中点的最低开销。`neighbor_reserve` 是额外邻点开销上界，曲率加密另计。实际读数去重后超限时返回 `SOURCE_SAMPLE_LIMIT`，不会截掉部分邻域继续写文件。
 - 导出后查 `adaptive[档名][片段名].neighbors`。`seed` 和 `added` 是初选及局部新增源帧，`removed` 是削减数。`count` 是额外邻点数，`total` 包含原候选、独立中点和邻点。`peak`、`rms`、`within` 只描述这些邻点在目标时钟模型下的结果。`triggers` 按省略每个最终补采键时该处相对容限最大的误差项计数。
-- `require_independent=True` 仍检查各档原独立中点，超限时以 `SOURCE_RESIDUAL` 阻断导出。`False` 允许带超差报告的对照实验。中点和额外邻点的评估方式不同，交付前要分别检查并复读实际形变。
+- `require_independent=True` 检查原中点的连续插值。保护档还检查修正后原中点与独立邻点的接收时钟模型。任一超限时以 `SOURCE_RESIDUAL` 阻断导出。`False` 允许带超差报告的对照实验。交付前仍须复读实际形变。
 - 将选定的 `adaptive_handoffs[档名][片段名]` 与对应文件一起交接。`plan_clip_conform` 必须指定相同的目标有效帧率，换钟须重新规划。写入仅面向通过检查的后台动作副本，仍用 `restore_clip` 和 `restore_exchange` 分别恢复。见[四格式实测与局限](../docs/PHASE_FIVE_REDUCE.md)。
+
+### 保护原中点并留出独立邻点
+
+`PROTECT` 适合原中点精度需保持在既定容限内的片段。若只导出这一档，使用 `adaptive={"protect": dict(limits, neighbors="PROTECT")}`，保留上述时钟、原键提示和局部采样参数。若同时比较多档，严格模式会在任意一档的复核失败时阻断整次导出。
+
+1. 对每个原中点分别算连续插值和接收时钟下的初选误差。以后每次试删或试加，每一项均不得超过该时刻初选误差与该项容限的较大者。容限内允许变化。原中点不能插成键。
+2. 当初选键或八倍原键到单侧最近的原中点不超过 10/32768 源帧时，在距离的四分之三处补读。它可与平台上的采样点一起调整斜坡。`sample_limit` 包含这些去重后的额外时刻。旧三档继续复用原有邻点，保护档的 `neighbors.total` 为同段四档合用的总次数。
+3. 距上述中心正负 3/32768 源帧的额外邻点单独留出。即使同时属于其他中心的候选，也不参与保护档的删键、插键和评分。最终 `neighbors.peak` 与 `rms` 统计全部额外邻点，包含留出点。
+4. 检查 `neighbors.guard`。`before` 和 `after` 分别为原中点在初选与保护后的接收时钟估计，`holdout` 为留出点的独立复核。每组给出 `count`、`peak`、`rms` 和 `within`。该档的 `independent` 沿用旧字段名，表示原中点的连续插值复核。它已参与保护，不能再视作独立证据。
+
+[实机对照](../docs/PHASE_FIVE_PROTECT.md)中，两倍反向 NLA 的近键平台保住了原中点精度，仍有邻域峰值超差。切换接收时钟需要重新规划。
 
 ### 四元数插值补偿
 

@@ -1,4 +1,4 @@
-"""比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 验证削减和邻键补采。"""
+"""比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，PROTECT 复核原中点。"""
 
 import argparse
 from datetime import datetime, timezone
@@ -24,6 +24,8 @@ local_metrics = _helper("exchange_local_metrics")
 verify_keys = _helper("exchange_adaptive_keys").verify
 source_metrics = precision.source_metrics
 hint_fixture = _helper("blender_hint_fixture")
+_TASKS = {"GUIDED": "HINT", "CLOCKS": "NEAR", "REDUCE": "SIDES", "PROTECT": "GUARDED"}
+_CASES = (*fixture.CASES, *_TASKS)
 
 
 def _readings(src, dst, start, end):
@@ -96,7 +98,7 @@ def _sections(start, audit):
                 adjacent=adjacent)
 
 
-def _measure(data, source, output, inputs, name, timing, start, end, grid=None, *, audit=None, clock=None, sides=False):
+def _measure(data, source, output, inputs, name, timing, start, end, grid=None, *, audit=None, clock=None, sides=None):
     runs, results = data["variants"], {}
     limits = settings.LOCAL if grid else profiles
     declared = limits
@@ -106,9 +108,20 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
         declared = {"fine": settings.LOCAL["fine"]}
         limits = declared if clock else dict.fromkeys(("fine", "blind", "keys"), declared["fine"])
         if sides:
-            limits = declared = settings.SIDES
+            limits = declared = settings.SIDE_PROFILES[sides]
             sections.update(prior=set(hint_fixture.audit_times(start, end)),
                             odd={t for t in audit if t*65536 % 2 == 1})
+            if sides == "PROTECT":
+                # 新中心会改变共同复读网格，另在上一批的时刻上原样复算各方案。
+                previous = set(_side_grid(output, name, start, end, settings.SIDES))
+                protected = output["adaptive_handoffs"]["protect"][name]["meta"]["adaptive"]
+                review = _helper("exchange_side_residual")
+                holdout = review.holdout_times(start, end, protected)
+                bridges = review.bridge_times(start, end, protected)
+                require(data.get("blocked_holdout") is True and sections["odd"].isdisjoint(holdout | bridges),
+                        "遗漏保护档复核点拒绝用例或独立半步与桥接或复核点重合")
+                sections.update(reduce=previous, reduce_odd=previous & sections["odd"],
+                                protect_holdout=holdout, bridges=bridges)
     require(output["plan"]["adaptive"] == declared and (grid or output["blocked"] == "SOURCE_BUDGET")
             and runs.keys() == limits.keys() | {"base"}
             and data["blocked"] == ["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"]
@@ -218,13 +231,29 @@ def _hint_source(output, name, original, start, end, *, clocks=False):
     return source, audit
 
 
-def _side_source(output, name, original, start, end):
+def _side_grid(output, name, start, end, labels):
+    centers = {start+i/8 for i in range(65)}
+    for label in labels:
+        handoff = output["adaptive_handoffs"][label][name]
+        centers.update(p["frame"] for p in handoff["meta"]["adaptive"]["samples"])
+    grid = _helper("exchange_side_metrics").audit_times(start, end, centers)
+    if "protect" in labels:
+        adaptive = output["adaptive_handoffs"]["protect"][name]["meta"]["adaptive"]
+        extra = _helper("exchange_side_residual").bridge_times(start, end, adaptive)
+        grid = sorted(set(grid) | extra)
+    return grid
+
+
+def _side_source(output, name, original, start, end, case):
     plan = output["plan"]
+    profiles = settings.SIDE_PROFILES[case]
+    reserve = (18 if case == "PROTECT" else 16)*(64+40)
     clip, = [c for c in plan["clips"] if c["name"] == name]
     refusal = dict(limit=2093, blockers=[], code="SOURCE_SAMPLE_LIMIT", written=False, restored=True)
-    require(not plan["require_independent"] and output["blocked"] == "SOURCE_SAMPLE_LIMIT"
+    require(output["adaptive_handoffs"].keys() == output["adaptive"].keys() == profiles.keys()
+            and not plan["require_independent"] and output["blocked"] == "SOURCE_SAMPLE_LIMIT"
             and output["refusal"] == refusal and (plan["key_depth"], plan["sample_limit"]) == (3, 3456)
-            and clip["key_hints"]["minimum_samples"] == 2093 and clip["key_hints"]["neighbor_reserve"] == 1664
+            and clip["key_hints"]["minimum_samples"] == 2093 and clip["key_hints"]["neighbor_reserve"] == reserve
             and clip["timing_risk"]["target_rate"] == 60 and (start == 1 or clip["reverse"] and clip["scale"] == 2),
             "邻点预算或动作映射不符")
     rows = output["measured"][name]
@@ -232,11 +261,8 @@ def _side_source(output, name, original, start, end):
     legacy = [r for r in rows if r["frame"] in prior]
     require([r for r in legacy if r["frame"]*256 % 1 == 0] == original["snapshot"]["samples"],
             "两侧复读改变原网格")
-    hint_fixture.validate_source("REDUCE", dict(original["snapshot"], samples=legacy), sample_times=sorted(prior))
-    centers = {start+i/8 for i in range(65)}
-    for handoffs in output["adaptive_handoffs"].values():
-        centers.update(p["frame"] for p in handoffs[name]["meta"]["adaptive"]["samples"])
-    audit = _helper("exchange_side_metrics").audit_times(start, end, centers)
+    hint_fixture.validate_source(case, dict(original["snapshot"], samples=legacy), sample_times=sorted(prior))
+    audit = _side_grid(output, name, start, end, profiles)
     require([r["frame"] for r in rows] == audit, "未复读各组完整邻域")
     return dict(original, snapshot=dict(original["snapshot"], samples=rows)), audit
 
@@ -250,26 +276,48 @@ def _sides(data, source, output, name, start, end, results):
     require(kept < seed and kept < corrected and corrected & seed == kept, "缺少削减、补采或跨档一致性")
     groups = dict(original=[start+i/8 for i in range(65)], seed=seed, removed=seed-kept, kept=kept,
                   added=corrected-kept, final=corrected)
-    groups["common"] = set(groups["original"]) | seed | corrected
+    if "protect" in times:
+        selected = times["protect"]
+        groups.update(protect_removed=seed-selected, protect_kept=seed & selected,
+                      protect_added=selected-seed, protect_final=selected)
+    groups["common"] = set(groups["original"]).union(*times.values())
+    paired = {}
+    if "protect" in times:
+        adaptive = output["adaptive_handoffs"]["protect"][name]["meta"]["adaptive"]
+        middle = _helper("exchange_side_residual")._schedule(start, end, adaptive)[1][1::2]
     for label, result in results.items():
         run = data["variants"][label]
         if label != "base":
             stats = result["model"]
             info = stats["neighbors"]
-            require(info["seed"] == sorted(seed) and info["total"] == reference["neighbors"]["total"]
+            used = reference["neighbors"]["total"]
+            require(info["seed"] == sorted(seed)
+                    and (used <= info["total"] <= 3456 if label == "protect" else info["total"] == used)
                     and all(stats[k] == reference[k] for k in ("hints", "local", "before", "probes"))
                     and run["plan"]["timing"]["adaptive"]["timing_risk"] == output["handoff_risks"][label][name],
                     "各档选点起点、求值预算或接收键距不符")
-        result["sides"] = side_metrics.verify(source, run, groups)
+            if label == "protect":
+                guard = info["guard"]
+                actual = result["corrected"]
+                require(actual["held_out"]["frames"] == guard["before"]["count"] == guard["after"]["count"] == 1046
+                        and actual["protect_holdout"]["frames"] == guard["holdout"]["count"]
+                        and actual["bridges"]["frames"] == info["total"]-used,
+                        "旧中点、桥接点或保护档复核点的实测数量与交接记录不同")
+        result["sides"], errors = side_metrics.evaluate(source, run, groups)
+        if "protect" in times and label != "base":
+            paired[label] = {t: errors[t] for t in middle}
         require(result["sides"]["common"]["odd"]["count"] == result["corrected"]["odd"]["frames"],
                 "独立半步时刻不符")
+    for label in paired.keys()-{"audit"}:
+        results[label]["midpoint_changes"] = side_metrics.midpoint_changes(
+            paired["audit"], paired[label], middle, adaptive["options"])
 
 
 def verify(folder, src):
     """从源、原始导入和每组保持期间的读数重算。保真不通过的样本仍保留损耗。"""
     clocks = src["case"] == "CLOCKS"
-    sides = src["case"] == "REDUCE"
-    guided = clocks or sides or src["case"] == "GUIDED"
+    sides = src["case"] if src["case"] in settings.SIDE_PROFILES else None
+    guided = clocks or bool(sides) or src["case"] == "GUIDED"
     sample = hint_fixture if guided else fixture
     fps, removed = intervals._source(folder, src, grids={"x8": 8}, reverse=guided,
                                      validate=sample.validate_source, cases=sample.CASES)
@@ -292,7 +340,7 @@ def verify(folder, src):
         grid = audit = None
         if guided:
             if sides:
-                original, audit = _side_source(output, name, original, start, end)
+                original, audit = _side_source(output, name, original, start, end, sides)
             else:
                 original, audit = _hint_source(output, name, original, start, end, clocks=clocks)
             grid = dict(depth=3, regions=[])
@@ -317,7 +365,7 @@ def verify(folder, src):
 
 
 def run(blender, output, fmt, case, *, timeout=1200, local=False):
-    if (fmt not in _SUFFIX or case not in (*fixture.CASES, "GUIDED", "CLOCKS", "REDUCE")
+    if (fmt not in _SUFFIX or case not in _CASES
             or type(timeout) is not int or type(local) is not bool
             or not 1 <= timeout <= 3600):
         raise ValueError("格式、样本或超时无效")
@@ -327,7 +375,7 @@ def run(blender, output, fmt, case, *, timeout=1200, local=False):
     (root/"assets").mkdir()
     started = datetime.now(timezone.utc).isoformat()
     base._write(root/"start.json", dict(utc=started, fmt=fmt, case=case))
-    task = {"GUIDED": "HINT", "CLOCKS": "NEAR", "REDUCE": "SIDES"}.get(case, "LOCAL" if local else "ADAPTIVE")
+    task = _TASKS.get(case, "LOCAL" if local else "ADAPTIVE")
     src, ms = _stage(exe, root, "export", fmt, 1, timeout, variant=task+":"+case)
     base._write(root/"elapsed.json", dict(ms=ms))
     result = dict(verify(root, src), started_utc=started, elapsed_ms=ms)
@@ -341,7 +389,7 @@ if __name__ == "__main__":
     parser.add_argument("--blender", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--format", choices=_SUFFIX, required=True)
-    parser.add_argument("--case", choices=(*fixture.CASES, "GUIDED", "CLOCKS", "REDUCE"), required=True)
+    parser.add_argument("--case", choices=_CASES, required=True)
     parser.add_argument("--local", action="store_true", help="三级局部加密，独立复核通过后导出")
     args = parser.parse_args()
     result = run(args.blender, args.output, args.format, args.case, local=args.local)
@@ -349,6 +397,11 @@ if __name__ == "__main__":
         if "clocks" in group:
             return {k: dict(skin=v["variants"]["fine"]["corrected"]["all"]["skin_max"],
                             rotation=v["decomposition"]["rotation"]["peak"]) for k, v in group["clocks"].items()}
+        if "protect" in group["variants"]:
+            return {k: dict(inserted=v["keys"]["inserted"], skin=v["corrected"]["all"]["skin_max"],
+                            midpoint_skin=v["corrected"]["held_out"]["skin_max"],
+                            holdout_skin=v["corrected"]["protect_holdout"]["skin_max"],
+                            odd_skin=v["corrected"]["odd"]["skin_max"]) for k, v in group["variants"].items()}
         return {k: dict(inserted=v["keys"]["inserted"], held_out=v["within"]["held_out"],
                         skin=v["corrected"]["all"]["skin_max"]) for k, v in group["variants"].items()}
 

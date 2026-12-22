@@ -1,4 +1,4 @@
-"""用独立源快照复算半格和新增邻点，重建只读取实测姿势及保留时刻。"""
+"""用独立源快照复算原中点、邻域及预留检查点，重建只读取实测姿势及保留时刻。"""
 
 from bisect import bisect_left
 from importlib.util import module_from_spec, spec_from_file_location
@@ -26,11 +26,21 @@ def _schedule(start, end, adaptive):
     if (type(seed) is not list or any(type(t) is not float for t in seed)
             or seed != sorted(set(seed)) or not set(seed) <= probes-original):
         raise ValueError("初选补采时刻重复或不属于原候选")
-    # 三档都沿用最初的采样范围。剔除削减的键时也保留其两侧读数。
+    # 各档都沿用最初的采样范围。剔除削减的键时也保留其两侧读数。
     # 独立以 1/131072 源帧列出整数偏移，包含距中心 1.75/32768 的读数。
-    neighbors = {t+sign*j/131072 for t in original.union(seed) for sign in (-1, 1)
+    centers = original.union(seed)
+    neighbors = {t+sign*j/131072 for t in centers for sign in (-1, 1)
                  for j in (4, 7, 12, 16, 20, 24, 32, 40)
                  if start < t+sign*j/131072 < end} - set(grid)
+    mode = info["mode"]
+    reserved, bridges = set(), set()
+    if mode == "PROTECT":
+        # 多个相邻中心命中同一时刻时，优先保留给复核。neighbors 已排除原候选和中点。
+        reserved = {t+sign*3/32768 for t in centers for sign in (-1, 1)}.intersection(neighbors)
+        # 从原网格的每个中点反查两端的中心。只计入旧网格与固定偏移以外的时刻。
+        bridges = {t+.75*(mid-t) for a, mid, b in zip(grid[:-1:2], grid[1::2], grid[2::2], strict=True)
+                   for t in (a, b) if t in centers and abs(mid-t) <= 10/32768} - set(grid) - neighbors
+        neighbors.update(bridges)
     total = len(grid)+len(neighbors)
     if (not neighbors or type(detail["limit"]) is not int or not total <= detail["limit"] <= _local._MAX_SAMPLES
             or any(_single(t) != t for t in neighbors)):
@@ -38,18 +48,35 @@ def _schedule(start, end, adaptive):
     selected = [_finite(row["frame"]) for row in adaptive["samples"]]
     added = sorted(set(selected)-set(seed))
     removed = len(set(seed)-set(selected))
-    mode = info["mode"]
-    if (mode not in ("AUDIT", "PRUNE", "CORRECT") or mode != options["neighbors"]
+    if (mode not in ("AUDIT", "PRUNE", "CORRECT", "PROTECT") or mode != options["neighbors"]
             or selected != sorted(set(selected)) or not set(added) <= neighbors
             or not set(seed).intersection(detail["keys"]) <= set(selected)
-            or info["added"] != added or (mode != "CORRECT" and added) or (mode == "AUDIT" and removed)
+            or info["added"] != added or (mode in ("AUDIT", "PRUNE") and added) or (mode == "AUDIT" and removed)
             or type(options["max_keys"]) is not int or not max(len(seed), len(selected)) <= options["max_keys"] <= 256):
         raise ValueError("削减或邻键修正时刻超出允许范围")
+    if (mode == "PROTECT") != ("guard" in info):
+        raise ValueError("中点保护回执与模式不符")
+    if mode == "PROTECT" and (not reserved or not reserved.isdisjoint(selected)):
+        raise ValueError("缺少独立复核点或将其用作补采键")
     for data, key, expected in ((stats, "baseline", len(original)), (stats, "probes", len(probes)),
                                 (stats, "inserted", len(selected)), (info, "total", total), (info, "removed", removed)):
         if type(data[key]) is not int or data[key] != expected:
             raise ValueError("补采或求值计数异常 "+key)
-    return sorted(original.union(selected)), grid, sorted(neighbors)
+    return sorted(original.union(selected)), grid, sorted(neighbors), reserved, bridges
+
+
+def holdout_times(start, end, adaptive):
+    """按保护档的初选时刻重建独立点，供各档在相同的接收帧集合上比较。"""
+    _, _, _, reserved, _ = _schedule(start, end, adaptive)
+    if not reserved:
+        raise ValueError("请用保护档重建独立复核点")
+    return reserved
+
+
+def bridge_times(start, end, adaptive):
+    """保护档在窄区间另取的桥接时刻，剔除已计费的读数。"""
+    _, _, _, _, bridges = _schedule(start, end, adaptive)
+    return bridges
 
 
 def _timed(keys, source, target):
@@ -111,8 +138,28 @@ def _check(errors, record, options, *, independent):
     return report
 
 
+def _guard(snapshot, rest, rows, keys, stored, held, reserved, source, target, adaptive):
+    """每个原中点按两种时钟与初选比较，防止新的局部超差被别处的峰值掩盖。"""
+    info, options = adaptive["stats"]["neighbors"], adaptive["options"]
+    guard = info["guard"]
+    if (guard.keys() != {"before", "after", "holdout"}
+            or any(r.keys() != {"count", "peak", "rms", "within"} for r in guard.values())):
+        raise ValueError("保护档回执字段不符")
+    centers = sorted([t for t in keys if t*8 % 1 == 0]+info["seed"])
+    initial = _evaluate(snapshot, rest, rows, centers, centers, held)
+    before = _evaluate(snapshot, rest, rows, centers, _timed(centers, source, target), held, target/source)
+    after = _evaluate(snapshot, rest, rows, keys, stored, held, target/source)
+    for prior, final in ((initial, held), (before, after)):
+        for t in held:
+            for k, eps in _local._EPS.items():
+                if _finite(final[t][k]) > max(_finite(prior[t][k]), _finite(options[k]))+eps:
+                    raise ValueError(f"原中点误差超过保护上限 {t} {k}")
+    return {name: _check(errors, guard[name], options, independent=False)
+            for name, errors in (("before", before), ("after", after), ("holdout", reserved))}
+
+
 def check_model(snapshot, adaptive):
-    """原独立中点用源时间连续插值。邻点按目标时钟和近键取值模型重建。"""
+    """原中点检查源时间连续插值。保护档再按接收时钟复算原中点与独立复核点。"""
     try:
         _local._variant._scaled._validate(snapshot)
         rest = {bone["name"]: bone for bone in snapshot["bones"]}
@@ -127,7 +174,7 @@ def check_model(snapshot, adaptive):
         if (start != samples[0]["frame"] or end != samples[-1]["frame"] or list(rows) != sorted(rows)
                 or len(rows) != len(samples) or not 0 < end-start <= 128):
             raise ValueError("源复读区间无效或帧序异常")
-        keys, grid, neighbors = _schedule(start, end, adaptive)
+        keys, grid, neighbors, reserved, _ = _schedule(start, end, adaptive)
         if not set(grid).union(neighbors) <= rows.keys():
             raise ValueError("缺少原候选、中点或邻点")
         for t in grid+neighbors:
@@ -158,8 +205,12 @@ def check_model(snapshot, adaptive):
             given = _finite(stats["after"][k])
             if not 0 <= given <= _finite(options[k]) or abs(peak-given) > eps:
                 raise ValueError("原候选残差峰值不符 "+k)
-        return dict(total=len(grid)+len(near),
-                    independent=_check(held, stats["independent"], options, independent=True),
-                    neighbors=_check(near, info, options, independent=False))
+        report = dict(total=len(grid)+len(near),
+                      independent=_check(held, stats["independent"], options, independent=True),
+                      neighbors=_check(near, info, options, independent=False))
+        if reserved:
+            held_out = {t: near[t] for t in sorted(reserved)}
+            report["guard"] = _guard(snapshot, rest, rows, keys, stored, held, held_out, source, target, adaptive)
+        return report
     except (KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise ValueError("源姿势、时钟或补采回执不完整") from exc

@@ -13,18 +13,19 @@ PROFILES = dict(loose=_limits(.02, .0002, .0002, .02),
                 skin=_limits(.3, .005, .00005, .5))
 LOCAL = {k: dict(PROFILES[k], max_keys=256) for k in ("medium", "fine")}
 SIDES = {k: dict(LOCAL["fine"], max_keys=40, neighbors=k.upper()) for k in ("audit", "prune", "correct")}
+SIDE_PROFILES = {"REDUCE": SIDES, "PROTECT": dict(SIDES, protect=dict(SIDES["correct"], neighbors="PROTECT"))}
 
 
-def prepare_sides(params, root, measure, before):
+def prepare_sides(params, root, measure, before, *, case="REDUCE"):
     """旧最低预算足够覆盖提示与中点。额外邻键时刻超限时须在写文件前停止并恢复。"""
     import BlenderTools as bt
     from blender_clip_exchange import _error
     from blender_hint_fixture import CASES
     from blender_phase_one import check, success
 
-    depth, limit = CASES["REDUCE"]
+    depth, limit = CASES[case]
     minimum = CASES["GUIDED"][1]
-    params.update(adaptive=SIDES, local_depth=3, key_depth=depth, sample_limit=limit,
+    params.update(adaptive=SIDE_PROFILES[case], local_depth=3, key_depth=depth, sample_limit=limit,
                   require_independent=False, receiver_fps=60)
     args = dict(params, subdivisions=8, sample_limit=minimum)
     plan = success(bt.plan_clip_exchange(**args))
@@ -68,7 +69,7 @@ def verify_residual(params, root, measure, before):
     return details
 
 
-def compare(data, request, expected, rig, mesh, measure, conform, *, local=False, hints=False, near=False, sides=False):
+def compare(data, request, expected, rig, mesh, measure, conform, *, local=False, hints=False, near=False, sides=None):
     import BlenderTools as bt
     from BlenderTools._plans import digest
     from blender_clip_exchange import _error
@@ -78,8 +79,8 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     original = _keys(rig, mesh)
     handoffs = expected["adaptive_handoffs"]
     labels = {"fine"} if near else {"fine", "blind", "keys"} if hints else (LOCAL if local else PROFILES).keys()
-    check(handoffs.keys() == (SIDES.keys() if sides else labels), "profiles")
-    fine = dict(request, handoff=handoffs["correct" if sides else "fine"])
+    check(handoffs.keys() == (SIDE_PROFILES[sides].keys() if sides else labels), "profiles")
+    fine = dict(request, handoff=handoffs["protect" if sides == "PROTECT" else "correct" if sides else "fine"])
     _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
     invalid = deepcopy(fine)
     meta = invalid["handoff"]["meta"]
@@ -105,6 +106,12 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             meta["adaptive"]["stats"]["neighbors"]["seed"][0] = meta["start"]
             invalid["digest"] = digest(meta)
             _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
+    if sides == "PROTECT":
+        invalid = deepcopy(handoffs["protect"])
+        invalid["meta"]["adaptive"]["stats"]["neighbors"]["guard"]["holdout"]["count"] += 1
+        invalid["digest"] = digest(invalid["meta"])
+        _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
+        data["blocked_holdout"] = True
     altered = success(bt.plan_clip_conform(**fine, timeout=60))
     altered["timing"]["adaptive"]["inserted"] += 1
     _error(bt.conform_clip(plan=altered, timeout=60), "STALE_PLAN")

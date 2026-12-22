@@ -96,7 +96,32 @@ def _stats(errors, times):
     return dict(count=len(times), peak=peak, rms=rms, frame=frame)
 
 
+def midpoint_changes(baseline, current, frames, options):
+    """按相同原中点核对接收实测。分别统计新超限和已有超限继续增大的时刻。"""
+    times = sorted(frames)
+    _check(times and len(set(times)) == len(times) and set(times) <= baseline.keys() & current.keys(),
+           "原中点为空、重复或缺少配对读数")
+    failures, metrics = set(), {}
+    for key in _METRICS:
+        limit = _number(options["position_m" if key in ("tail_m", "root_m") else key])
+        _check(limit > 0, "原中点容限无效")
+        old = {t for t in times if _number(baseline[t][key]) > limit}
+        new = {t for t in times if _number(current[t][key]) > limit}
+        worse = {t for t in new & old if current[t][key] > baseline[t][key]}
+        failures.update(new-old, worse)
+        peak = max(new-old | worse, key=lambda t: (current[t][key]-max(limit, baseline[t][key]), -t),
+                   default=None)
+        metrics[key] = dict(prior=len(old), current=len(new), cleared=len(old-new),
+                            introduced=len(new-old), worsened=len(worse), frame=peak,
+                            excess=current[peak][key]-max(limit, baseline[peak][key]) if peak is not None else 0.)
+    return dict(count=len(times), violations=len(failures), metrics=metrics)
+
+
 def verify(source, run, groups):
+    return evaluate(source, run, groups)[0]
+
+
+def evaluate(source, run, groups):
     """分组报告相对邻域的左右、并集。另按绝对源帧的奇数倍 1/65536 独立统计。
 
     每帧先取三骨或全体顶点的最大误差，再按不同源帧计算峰值和均方根。
@@ -117,6 +142,6 @@ def verify(source, run, groups):
                 stats[prefix+"left"] = _stats(errors, left)
                 stats[prefix+"right"] = _stats(errors, right)
                 stats["odd" if prefix else "all"] = _stats(errors, left | right)
-        return result
+        return result, errors
     except (KeyError, AttributeError, TypeError, IndexError, ArithmeticError) as exc:
         raise ValueError("缺少有效的邻域、时间、骨架或求值读数") from exc

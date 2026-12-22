@@ -66,7 +66,8 @@ def _hint_times(rig, mesh, plan, clip):
         options = next(iter(plan["adaptive"].values()))
         if "neighbors" in options:
             # 初选前未知去重后的额外时刻数。单列上界，不把预留量当成最低费用。
-            info["neighbor_reserve"] = 16*((clip["end"]-clip["start"])*8+options["max_keys"])
+            offsets = 18 if any(p["neighbors"] == "PROTECT" for p in plan["adaptive"].values()) else 16
+            info["neighbor_reserve"] = offsets*((clip["end"]-clip["start"])*8+options["max_keys"])
     return keys, frames, dict(info, minimum_samples=minimum)
 
 
@@ -108,19 +109,25 @@ def _additional(frames, start, strides):
     return [t for t in checked(frames) if t*8*strides[int((t-start)*8)] % 1]
 
 
-def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, limit):
-    frames = _source_neighbors.grid(clip["start"], clip["end"], seed,
-                                    (r["frame"] for r in probes), (r["frame"] for r in held))
+def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, limit, protect):
+    args = (clip["start"], clip["end"], seed, [r["frame"] for r in probes], [r["frame"] for r in held])
+    frames = _source_neighbors.grid(*args)
+    extra, holdout = set(), set()
+    if protect:
+        extra, holdout = _source_neighbors.partition(*args, frames)
+        frames = sorted(frames+list(extra))
     used = len(probes)+len(held)
     if used+len(frames) > limit:
         raise QueryError("SOURCE_SAMPLE_LIMIT", "初选后邻键读数超过片段预算，未写文件",
                          clip=clip["name"], samples=used+len(frames), limit=limit)
-    return capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, used, irregular=True) if frames else []
+    rows = capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, used, irregular=True) if frames else []
+    return [r for r in rows if r["frame"] not in extra], rows, holdout
 
 
 def collect(bpy, scene, layer, rig, mesh, plan):
-    """在场景原时钟上逐段求值。同段的所有容限使用完全相同的源读数。"""
+    """在原时钟逐段求值。四档复用公共读数，保护档的额外邻点也计入同一总预算。"""
     outputs = {label: {} for label in plan["adaptive"]}
+    protect = any(p.get("neighbors") == "PROTECT" for p in plan["adaptive"].values())
     count = 0
     for clip in checked(plan["clips"]):
         ref, samples = capture(bpy, scene, layer, rig, mesh, clip, _STRIDE)
@@ -145,17 +152,22 @@ def collect(bpy, scene, layer, rig, mesh, plan):
                 if "neighbors" in options:
                     if seed is None:
                         seed = [samples[i]["frame"] for i in indices]
-                        sides = _side_grid(bpy, scene, layer, rig, mesh, clip, ref, samples, held, seed, detail["limit"])
-                        if not shape and any(row["shape"] for row in sides):
+                        sides, full, holdout = _side_grid(bpy, scene, layer, rig, mesh, clip, ref, samples, held,
+                                                          seed, detail["limit"], protect)
+                        if not shape and any(row["shape"] for row in full):
                             raise QueryError("UNSUPPORTED_SOURCE", "邻键处存在未绑定的非零形态")
                     clock = clip["timing_risk"]
+                    guarded = options["neighbors"] == "PROTECT"
                     rows, report, after, triggers = _source_neighbors.select(
-                        ref, samples, sides, detail, seed, clock["source_rate"], clock["target_rate"], options)
+                        ref, samples, full if guarded else sides, detail, seed, clock["source_rate"],
+                        clock["target_rate"], options, held=held if guarded else None, holdout=holdout)
                     kept = sorted([r for r in samples if r["frame"]*8 % 1 == 0]+rows, key=lambda r: r["frame"])
                     review = _source_local._independent(ref, kept, held, range(len(kept)), options)
                     stats.update(neighbors=report, after=after, triggers=triggers, inserted=len(rows), independent=review)
-                if plan["require_independent"] and not stats["independent"]["within"]:
-                    raise QueryError("SOURCE_RESIDUAL", "独立时刻复核超限，未写交换文件",
+                guard = stats.get("neighbors", {}).get("guard")
+                if plan["require_independent"] and (not stats["independent"]["within"]
+                        or guard and not (guard["holdout"]["within"] and guard["after"]["within"])):
+                    raise QueryError("SOURCE_RESIDUAL", "中点或独立时刻复核超限，未写交换文件",
                                      clip=clip["name"], profile=label, options=options, stats=stats)
             else:
                 indices, stats = refine(ref, samples, _STRIDE, options)

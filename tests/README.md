@@ -241,6 +241,17 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case
 
 从 `receipt.json` 读取 `validation[片段名].variants`。核对 `keys`、`restored` 和 `model.neighbors`。`base` 没有补采模型。`corrected.prior` 复现上批网格，`held_out` 检查旧中点，`odd` 检查从未参与选点的奇数半步。`sides` 以全部方案相同的中心分组，`original` 为八倍原键，`seed` 为初选，`removed` 与 `kept` 为试删结果，`added` 为修正阶段新增，`final` 为修正后的所有补采，`common` 为全部中心的并集。每组分别查看 `left`、`right`、`odd_left`、`odd_right` 的峰值、帧号和均方根。见[复读与恢复验收](../docs/PHASE_FIVE_REDUCE.md)。
 
+## 第五阶段第十四批中点保护与独立复核
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case PROTECT --format GLB --output ".local/reports/protect-glb"
+```
+
+替换 Blender 路径，每种格式用独立新目录。可用格式同 `REDUCE`。逐段比较 `base`、`audit`、`prune`、`correct`、`protect` 五种动作副本，各自测量后恢复。测量用 `require_independent=False` 保留未达标样本。查看 `receipt.json` 中 `validation[片段名].variants`。
+
+- `corrected.reduce` 和 `reduce_odd` 固定为第十三批的全网格和绝对奇数半步。`all`、`odd` 纳入新档的中心。`bridges` 复查额外的斜坡采样时刻。`held_out` 仍对应 1,046 个原中点。`protect_holdout` 是保护档另留的复核点。`sides` 增加保护档的 `protect_removed`、`protect_kept`、`protect_added` 和 `protect_final` 分组。
+- `midpoint_changes` 在接收端逐帧对比初选。`violations` 统计任一指标新超限或原已超限且继续增大的中点数。各项的 `introduced`、`worsened`、`cleared` 分别统计新增、恶化和恢复达标数。`excess` 是相对原误差与容限较大者的最大超出量。参见[实测和限制](../docs/PHASE_FIVE_PROTECT.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

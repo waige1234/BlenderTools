@@ -11,7 +11,8 @@ _spec.loader.exec_module(axes)
 check = axes._check
 
 # 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
-CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093), "REDUCE": (3, 3456)}
+CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
+         "REDUCE": (3, 3456), "PROTECT": (3, 3456)}
 WIDTH = 7/4096
 
 
@@ -35,7 +36,21 @@ def side_times(start, end, handoffs):
     centers = {start+i/8 for i in range(8*(end-start)+1)}
     for handoff in handoffs.values():
         centers.update(row["frame"] for row in handoff["meta"]["adaptive"]["samples"])
-    return side_audit(start, end, sorted(centers))
+    times = side_audit(start, end, sorted(centers))
+    if "protect" not in handoffs:
+        return times
+    # 在两端都重读全部桥接点。不能仅检查最终选中并写入的时刻。
+    from bisect import bisect_left
+    from exchange_local_metrics import times as local_times
+    stats = handoffs["protect"]["meta"]["adaptive"]["stats"]
+    midpoints = local_times(start, end, **stats["local"], hints=stats["hints"]["frames"])[1::2]
+    extra = set()
+    for t in [start+i/8 for i in range(8*(end-start)+1)] + stats["neighbors"]["seed"]:
+        i = bisect_left(midpoints, t)
+        for m in midpoints[max(0, i-1):i+1]:
+            if abs(m-t) <= 10/32768:
+                extra.add(t+(m-t)*.75)
+    return sorted(set(times) | extra)
 
 
 def _rewrite(curve, extra, reverse):

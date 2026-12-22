@@ -29,7 +29,7 @@ def _motion(t):
     return sample((t-11)*128, shape=weight)
 
 
-def _records(limit=1000, modes=neighbors.MODES, strict=False):
+def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False):
     plan, native = fixture()
     native["Test"]["meta"]["fps_base"] = 1.
     plan.update(local_depth=3, key_depth=3, sample_limit=limit, require_independent=strict,
@@ -58,10 +58,70 @@ def _records(limit=1000, modes=neighbors.MODES, strict=False):
 
 
 class NeighborTests(unittest.TestCase):
+    def test_protect_uses_actual_midpoint_gap_and_shared_budget(self):
+        records, seen = _records(modes=neighbors.MODES)
+        protected = records.pop("PROTECT")
+        legacy, prior = _records()
+        self.assertEqual(legacy, records)
+        self.assertEqual(seen-prior, {_LEFT+n/32768 for n in (5.25, 50.75, 61.25, 106.75)})
+        self.assertEqual(protected, _records(modes=("PROTECT",))[0]["PROTECT"])
+        alone, _ = _records(len(seen), ("PROTECT",))
+        self.assertEqual(alone["PROTECT"], _records(len(seen), tuple(reversed(neighbors.MODES)))[0]["PROTECT"])
+        stats = protected["adaptive"]["stats"]
+        info = stats["neighbors"]
+        self.assertEqual(info["total"], len(seen))
+        self.assertEqual(info["guard"]["before"], info["guard"]["after"])
+        self.assertTrue(stats["independent"]["within"] and info["guard"]["after"]["within"])
+        self.assertIn(_LEFT+5.25/32768, info["added"])
+        self.assertNotIn(_LEFT+7/32768, info["added"])
+        with self.assertRaises(QueryError) as err:
+            _records(len(seen)-1, ("PROTECT",))
+        self.assertEqual(err.exception.code, "SOURCE_SAMPLE_LIMIT")
+
+    def test_protected_holdout_changes_review_only(self):
+        original, _ = _records(modes=("PROTECT",))
+        at = _LEFT+3/32768
+        motion = _motion
+        def changed(t):
+            return sample((t-11)*128, shape=.9) if t == at else motion(t)
+        with patch(__name__+"._motion", changed):
+            altered, _ = _records(modes=("PROTECT",))
+            with self.assertRaises(QueryError) as err:
+                _records(modes=("PROTECT",), strict=True)
+        self.assertEqual(err.exception.code, "SOURCE_RESIDUAL")
+        before, after = (v["PROTECT"]["adaptive"] for v in (original, altered))
+        self.assertEqual(before["samples"], after["samples"])
+        self.assertEqual(before["stats"]["independent"], after["stats"]["independent"])
+        self.assertNotIn(at, after["stats"]["neighbors"]["added"])
+        guard = after["stats"]["neighbors"]["guard"]
+        self.assertTrue(guard["after"]["within"])
+        self.assertFalse(guard["holdout"]["within"])
+        self.assertGreater(guard["holdout"]["peak"]["shape"], .8)
+
+    def test_rehashed_protection_report_and_reserved_sample(self):
+        meta = _records(modes=("PROTECT",))[0]["PROTECT"]
+        for field in ("count", "after", "missing", "reserved"):
+            bad = deepcopy(meta)
+            r = bad["adaptive"]["stats"]["neighbors"]
+            if field == "count":
+                r["guard"]["holdout"]["count"] += 1
+            elif field == "after":
+                r["guard"]["after"]["peak"]["shape"] = .5
+                r["guard"]["after"]["within"] = False
+            elif field == "missing":
+                del r["guard"]
+            else:
+                t = r["added"][0]
+                i = next(p for p in bad["adaptive"]["samples"] if p["frame"] == t)
+                i["frame"] = r["added"][0] = _LEFT+3/32768
+            with self.subTest(field=field), self.assertRaises(QueryError) as err:
+                _metadata(dict(meta=bad, digest=digest(bad)))
+            self.assertEqual(err.exception.code, "INVALID_HANDOFF")
+
     def test_common_pool_and_exact_cost(self):
         _, seen = _records()
         data, _ = _records(len(seen))
-        self.assertEqual(data, _records(len(seen), modes=tuple(reversed(neighbors.MODES)))[0])
+        self.assertEqual(data, _records(len(seen), modes=tuple(reversed(data)))[0])
         self.assertEqual(data["CORRECT"], _records(len(seen), modes=("CORRECT",))[0]["CORRECT"])
         review = {k: v["adaptive"]["stats"]["neighbors"] for k, v in data.items()}
         self.assertEqual({r["total"] for r in review.values()}, {len(seen)})

@@ -19,7 +19,8 @@ from exchange_clip_timing import inspect_timing
 
 _CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
 _GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
-_HINTS = ("HINT", "NEAR", "SIDES")
+_SIDES = {"SIDES": "REDUCE", "GUARDED": "PROTECT"}
+_HINTS = ("HINT", "NEAR", *_SIDES)
 _ADAPTIVE = ("ADAPTIVE", "LOCAL", *_HINTS)
 _PRECISE = ("PRECISION", *_ADAPTIVE)
 
@@ -115,7 +116,7 @@ def _read(fmt, root, profile, name, clock, *, task):
         from exchange_local_metrics import times as local_times
         grid = expected["adaptive_handoffs"]["fine"]["meta"]["adaptive"]["stats"]["local"]
         times = local_times(start, end, **grid)
-    elif task == "SIDES":
+    elif task in _SIDES:
         from blender_hint_fixture import side_times
         times = side_times(start, end, expected["adaptive_handoffs"])
     elif task in _HINTS:
@@ -140,7 +141,7 @@ def _read(fmt, root, profile, name, clock, *, task):
         elif task in _ADAPTIVE:
             from blender_adaptive import compare
             compare(data, request, expected, rig, mesh, measure, _conform, local=task == "LOCAL",
-                    hints=task in _HINTS, sides=task == "SIDES")
+                    hints=task in _HINTS, sides=_SIDES.get(task))
         elif rotation:
             from blender_rotation import compare
             check(profile == "x8", "rotation grid")
@@ -197,9 +198,9 @@ def _exercise(fmt, root, source, case, task):
         fixture.validate_source(case, before["snapshot"])
     params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
     del params["root_bone"]
-    if task == "SIDES":
+    if task in _SIDES:
         from blender_adaptive import prepare_sides
-        refusal = prepare_sides(params, root, measure, before)
+        refusal = prepare_sides(params, root, measure, before, case=case)
     elif task in _HINTS:
         refusal = fixture.prepare(params, case, root)
         if task == "NEAR":
@@ -236,7 +237,7 @@ def _exercise(fmt, root, source, case, task):
             if task == "NEAR":
                 check(plan == preflights["60"] and result["clips"] == plan["clips"], "clock review changed")
                 output.update(preflights=preflights, handoff_risks=result["handoff_risks"])
-            if task == "SIDES":
+            if task in _SIDES:
                 output["handoff_risks"] = result["handoff_risks"]
             if task == "LOCAL" or task in _HINTS:
                 from exchange_local_metrics import times as local_times
@@ -245,7 +246,7 @@ def _exercise(fmt, root, source, case, task):
                     start, end, name = clip["start"], clip["end"], clip["name"]
                     if task == "LOCAL":
                         times = local_times(start, end, **output["adaptive"]["fine"][name]["local"])
-                    elif task == "SIDES":
+                    elif task in _SIDES:
                         handoffs = {k: v[name] for k, v in output["adaptive_handoffs"].items()}
                         times = fixture.side_times(start, end, handoffs)
                     else:
@@ -296,8 +297,8 @@ def stage(mode, fmt, root, parts, *, task="FIDELITY"):
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
             return _read(fmt, root, *parts, task=task)
-        if task == "SIDES":
-            allowed = ("REDUCE",)
+        if task in _SIDES:
+            allowed = (_SIDES[task],)
         elif task == "NEAR":
             allowed = ("CLOCKS",)
         elif task == "HINT":

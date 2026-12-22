@@ -6,7 +6,7 @@ from math import cos, floor, sin, sqrt
 import unittest
 
 from exchange_rotation_keys import _single
-from exchange_side_metrics import audit_times, verify
+from exchange_side_metrics import audit_times, midpoint_changes, verify
 from test_precision_source import _control
 
 
@@ -43,6 +43,20 @@ def _fixture(times=_TIMES):
 
 
 class SideMetricsTests(unittest.TestCase):
+    def test_midpoints_compare_per_frame_even_if_the_peak_falls(self):
+        def rows(values):
+            return {i: dict(angle_rad=0., root_m=0., tail_m=v, shape=0., skin_m=v)
+                    for i, v in enumerate(values)}
+        before, after = rows([0., 2., 5., 2.]), rows([1.1, 3., 4., 1.])
+        options = dict(angle_rad=.1, position_m=1., shape=.1, skin_m=1.)
+        result = midpoint_changes(before, after, range(4), options)
+        self.assertEqual(result["violations"], 2)
+        self.assertEqual(result["metrics"]["skin_m"], dict(prior=3, current=3, cleared=1,
+                         introduced=1, worsened=1, frame=1, excess=1.))
+        for frames in ([], [0, 0], [1, 4]):
+            with self.assertRaises(ValueError):
+                midpoint_changes(before, after, frames, options)
+
     def test_common_grid_and_overlap(self):
         self.assertEqual(len(_TIMES), 2557+32+24+7)
         self.assertEqual(_TIMES, sorted(set(_TIMES)))
