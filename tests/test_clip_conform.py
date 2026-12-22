@@ -3,6 +3,7 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+from math import atan2, cos, pi, sin, sqrt
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -124,6 +125,93 @@ class PreflightTests(unittest.TestCase):
                                  (mesh.data, "users", 2), (empty, "parent_type", "BONE"), (rig, "constraints", [1])):
             with patch.object(obj, name, value), self.assertRaises(QueryError):
                 api._scope(bpy, scene, layer, rig, mesh)
+
+
+class LeafAxesTests(unittest.TestCase):
+    def setUp(self):
+        class World:
+            def __matmul__(self, p):
+                return (-p[1], 2*p[0], p[2])
+
+            def __iter__(self):
+                return iter(((0, -1, 0), (2, 0, 0), (0, 0, 1)))
+
+        self.root = NS(name="Root", parent=None, head_local=(0., 0., 0.), tail_local=(.5, 0., 0.))
+        self.rig = NS(data=NS(bones=[self.root], is_editmode=False), matrix_world=World())
+        self.meta = handoff()["meta"]
+
+    def test_public_plan_in_world_metres(self):
+        params = request()
+        render = NS(fps=24, fps_base=1., frame_map_old=1, frame_map_new=1)
+        scene = NS(unit_settings=NS(scale_length=.01), render=render)
+        with (patch.object(api, "_host", return_value=(host()[0], scene, None)),
+              patch.object(api, "_objects", return_value=(self.rig, None)),
+              patch.object(api, "_scope"), patch.object(api, "_files", return_value="f"),
+              patch.object(api, "action_plan", return_value={}), patch.object(api, "_guard", return_value="g")):
+            before = deepcopy((self.rig.data, scene, params))
+            result = bt.plan_clip_conform(**params)
+            self.assertEqual((self.rig.data, scene, params), before)
+            self.root.tail_local = (-1.25, 0., 0.)
+            before = deepcopy((self.rig.data, scene, params))
+            error = bt.plan_clip_conform(**params)["error"]
+            self.assertEqual((self.rig.data, scene, params), before)
+        self.assertEqual(result, json.loads(json.dumps(result, allow_nan=False)))
+        leaf = result["data"]["leaf"]
+        self.assertEqual(leaf["leaf_count"], 1)
+        self.assertAlmostEqual(leaf["changes"][0]["local_length"], 1.25)
+        axes = leaf["axes"]
+        self.assertEqual(axes["tolerance_m"], 2e-5)
+        row = axes["bones"]["Root"]
+        self.assertEqual(row["angle_rad"], 0.)
+        self.assertAlmostEqual(row["tail_error_m"], .015)
+        self.assertAlmostEqual(row["projected_error_m"], 0.)
+        self.assertEqual(error["code"], "CLIP_RIG")
+        self.assertEqual(error["details"], dict(bone="Root", tolerance_m=2e-5, angle_rad=pi,
+                                               tail_error_m=.05, projected_error_m=.05))
+
+    def test_oblique_equal_length_and_off_axis_shorter(self):
+        for length in (2.5, 1.):
+            self.root.tail_local = (.4*length, -.6*length, 0.)
+            with self.assertRaises(QueryError) as failure:
+                api._rig_check(self.rig, .01, self.meta)
+            details = failure.exception.details
+            self.assertEqual(failure.exception.code, "CLIP_RIG")
+            self.assertEqual(details["bone"], "Root")
+            self.assertAlmostEqual(details["angle_rad"], atan2(.6, .8))
+            self.assertAlmostEqual(details["tail_error_m"], .01*sqrt((.6*length)**2+(.8*length-2.5)**2))
+            self.assertAlmostEqual(details["projected_error_m"], .025*sqrt(.4))
+
+    def test_small_angles_and_independent_maxima(self):
+        side = NS(name="Side", parent=None, head_local=(0., 0., 0.))
+        self.rig.data.bones.append(side)
+        for field in ("heads", "tails", "lengths", "parents"):
+            self.meta[field]["Side"] = self.meta[field]["Root"]
+        for angle in (1e-10, .00079):
+            side.tail_local = (1.25*cos(angle), 0., 2.5*sin(angle))
+            axes = api._rig_check(self.rig, .01, self.meta)
+            self.assertEqual(set(axes["bones"]), {"Root", "Side"})
+            row, maxima = axes["bones"]["Side"], axes["maxima"]
+            self.assertAlmostEqual(row["angle_rad"], angle, delta=1e-15)
+            self.assertAlmostEqual(row["projected_error_m"], .05*sin(angle/2), delta=1e-15)
+            for key in ("angle_rad", "projected_error_m"):
+                self.assertEqual(maxima[key], dict(bone="Side", value=row[key]))
+            self.assertEqual(maxima["tail_error_m"],
+                             dict(bone="Root", value=axes["bones"]["Root"]["tail_error_m"]))
+        side.tail_local = (1.25*cos(.00081), 0., 2.5*sin(.00081))
+        with self.assertRaises(QueryError) as failure:
+            api._rig_check(self.rig, .01, self.meta)
+        self.assertEqual(failure.exception.details["bone"], "Side")
+        self.assertGreater(failure.exception.details["projected_error_m"], axes["tolerance_m"])
+
+    def test_head_offset_kept_and_corrected_check_uses_actual_endpoint(self):
+        self.root.head_local = (0., -.001, 0.)
+        self.root.tail_local = (.5, -.001, 0.)
+        row = api._rig_check(self.rig, .01, self.meta)["bones"]["Root"]
+        self.assertEqual(row["angle_rad"], 0.)
+        self.assertAlmostEqual(row["projected_error_m"], 1e-5)
+        with self.assertRaises(QueryError) as failure:
+            api._rig_check(self.rig, .01, self.meta, corrected=True)
+        self.assertGreater(failure.exception.details["tail_error_m"], 2e-5)
 
 
 class TransactionTests(unittest.TestCase):

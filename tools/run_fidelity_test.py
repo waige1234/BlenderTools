@@ -117,7 +117,24 @@ def _active_view(data):
     return view
 
 
-def _corrected(data, source, output, name, clock, start, end):
+def _reader(folder, src, reader, output, fps):
+    name, clock, profile = reader["name"], reader["clock"], reader["profile"]
+    fmt = src["format"]
+    folder_in = folder/("read-"+profile+"-"+name+"-"+clock)
+    data = json.loads((folder_in/"import.json").read_bytes())
+    require(data["ok"] and data["mode"] == "import" and data["build"] == src["build"]
+            and (data["name"], data["profile"], data["clock"], data["format"]) == (name, profile, clock, fmt)
+            and data["pid"] == reader["pid"] and data["pid"] != src["pid"], "复读身份异常")
+    manifest = _files(output, name)
+    inputs = json.loads((folder_in/"expected.json").read_bytes())
+    require("sample"+_SUFFIX[fmt] in manifest and manifest == data["files"] == inputs["files"]
+            and inputs["handoff"] == output.get("handoffs", {}).get(name)
+            and tuple(data["import_rate"]) == _CLOCKS[clock] and inputs["fps"] == fps
+            and output["plan"]["receiver"]["options"] == inputs["options"] == data["options"], "复读输入不符")
+    return data
+
+
+def _corrected(data, source, output, name, clock, start, end, *, subdivisions=4, compare=None):
     plan = data["plan"]
     request = plan["request"]
     fps, base = _CLOCKS[clock]
@@ -127,10 +144,10 @@ def _corrected(data, source, output, name, clock, start, end):
     require(plan["policy"] == "CONFORM_CLIP" and plan["guard"] and not plan.get("blockers")
             and plan["files"] == _digest(data["files"]) and plan["background"]
             and request["handoff"] == output["handoffs"][name] and request["fps"] == fps
-            and abs(request["fps_base"]-base) < 1e-7 and plan["timing"]["count"] == 33
+            and abs(request["fps_base"]-base) < 1e-7 and plan["timing"]["count"] == (end-start)*subdivisions+1
             and abs(plan["timing"]["target_rate"]-fps/base) < 2e-5
             and plan["timing"]["source_range"] == [start, end], "接收方案或时钟错误")
-    metrics = measure(source, _active_view(data), start, end)
+    metrics = (compare or measure)(source, _active_view(data), start, end)
     require(abs(metrics["received_fps"]-fps/base) < 2e-5 and metrics["time_max"] < 1e-7,
             "接收端最终速率或秒数配对错误")
     return metrics
@@ -151,18 +168,8 @@ def verify(folder, src):
         start, end = spans[name]
         output = src["outputs"][profile]
         source = cut(src["before"], start, end)
-        folder_in = folder/("read-"+profile+"-"+name+"-"+clock)
-        data = json.loads((folder_in/"import.json").read_bytes())
-        require(data["ok"] and data["mode"] == "import" and data["build"] == src["build"]
-                and (data["name"], data["profile"], data["clock"], data["format"]) == (name, profile, clock, fmt)
-                and data["pid"] == reader["pid"] and data["pid"] != src["pid"], "复读身份异常")
+        data = _reader(folder, src, reader, output, fps)
         pids.append(data["pid"])
-        manifest = _files(output, name)
-        inputs = json.loads((folder_in/"expected.json").read_bytes())
-        require("sample"+_SUFFIX[fmt] in manifest and manifest == data["files"] == inputs["files"]
-                and inputs["handoff"] == output.get("handoffs", {}).get(name)
-                and tuple(data["import_rate"]) == _CLOCKS[clock] and inputs["fps"] == fps
-                and output["plan"]["receiver"]["options"] == inputs["options"] == data["options"], "复读输入不符")
         info = data["timing"]
         require(files.setdefault((name, profile), info) == info, "同文件的时间读数不一致")
         times = _timing(info, fmt, start, end, fps, _SAMPLES[profile])

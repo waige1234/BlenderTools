@@ -1,4 +1,4 @@
-"""两套导出 × 两段 × 三个独立接收时钟。写入仅限工厂后台测试进程。"""
+"""独立片段的时钟和键间对照。写入仅限工厂后台测试进程。"""
 
 from contextlib import ExitStack
 import json
@@ -18,6 +18,13 @@ from exchange_clip_timing import inspect_timing
 
 
 _CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
+_GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
+
+
+def _ticks(start, end, intervals):
+    if intervals:
+        return [start+i/32 for i in range((end-start)*32+1)]
+    return _times(start, end)
 
 
 def _conform(data, request, rig, measure):
@@ -67,9 +74,10 @@ def _conform(data, request, rig, measure):
                                                       direction=True))
 
 
-def _read(fmt, root, profile, name, clock):
+def _read(fmt, root, profile, name, clock, *, intervals):
     clip, = [c for c in CLIPS if c["name"] == name]
-    check(profile in ("raw", "dense") and clock in _CLOCKS and
+    valid = profile in _GRIDS and clock == "60" if intervals else profile in ("raw", "dense") and clock in _CLOCKS
+    check(valid and
           root.name == "read-"+profile+"-"+name+"-"+clock, "unexpected reader")
     folder = root.parent/profile/name
     source = root.parent/"BT_Color.png"
@@ -78,7 +86,7 @@ def _read(fmt, root, profile, name, clock):
           files.manifest(folder, fmt) == expected["files"], "reader inputs")
     start, end = clip["start"], clip["end"]
     fps, rate = expected["fps"], _CLOCKS[clock]
-    n = 4 if profile == "dense" else 1
+    n = _GRIDS[profile] if intervals else (4 if profile == "dense" else 1)
     timing = inspect_timing(folder, fmt, start*n, end*n, fps*n)
     path = folder/("sample"+_SUFFIX[fmt])
     imported = []
@@ -95,32 +103,42 @@ def _read(fmt, root, profile, name, clock):
 
     def measure():
         ratio = (scene.render.fps/scene.render.fps_base)/fps
-        times = _times(start, end)
+        times = _ticks(start, end, intervals)
         actual = sample.measure(fmt, rig, mesh, times=[f*ratio for f in times], all_bones=True)
         for t, row in zip(times, actual["snapshot"]["samples"], strict=True):
             row["frame"], row["received_frame"] = t, row["frame"]
         return actual
 
     data.update(name=name, clock=clock, profile=profile, import_rate=rate, timing=timing, initial=measure())
-    if profile == "dense":
+    if profile == "dense" or intervals:
         request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
                        filepath=str(path), fps=rate[0], fps_base=rate[1])
         _conform(data, request, rig, measure)
+        if intervals:
+            from blender_interval_axes import probe_axis
+            data["axis_probe"] = probe_axis(rig, request, data["plan"])
+            check(measure() == data["initial"] and success(bt.plan_clip_conform(**request, timeout=60)) == data["plan"],
+                  "axis probe changed the received character")
     check(data["files"] == expected["files"] == files.manifest(folder, fmt), "changed assets")
     return data
 
 
-def _exercise(fmt, root, source):
-    case = "COMBINED"
-    rig, mesh = variants.setup(source, case)
+def _exercise(fmt, root, source, case, intervals):
+    if intervals:
+        import blender_interval_axes as fixture
+        profiles, clocks, task = _GRIDS.items(), ("60",), "INTERVAL"
+    else:
+        fixture = variants
+        profiles, clocks, task = (("dense", 4), ("raw", None)), _CLOCKS, "FIDELITY"
+    rig, mesh = fixture.setup(source, case)
     scene = bpy.context.scene
     scene.frame_set(4, subframe=.25)
 
     def measure():
-        return sample.measure(fmt, rig, mesh, times=_times(1, 19), all_bones=True)
+        return sample.measure(fmt, rig, mesh, times=_ticks(1, 19, intervals), all_bones=True)
 
     before = measure()
-    variants.validate_source(case, before["snapshot"])
+    fixture.validate_source(case, before["snapshot"])
     params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
     del params["root_bone"]
     image_id = files.identity(source)
@@ -131,7 +149,7 @@ def _exercise(fmt, root, source):
         check(sorted(receipt["files"]) == sorted(output["cleanup"]["removed"]), "incomplete cleanup")
 
     with ExitStack() as stack:
-        for profile, n in (("dense", 4), ("raw", None)):
+        for profile, n in profiles:
             plan = success(bt.plan_clip_exchange(**params, subdivisions=n))
             check(not plan["blockers"] and plan["guard"], plan["blockers"])
             result = success(bt.export_clips(plan=plan, output=str(root/profile), keep=True, timeout=120))
@@ -150,7 +168,7 @@ def _exercise(fmt, root, source):
                 manifest = files.manifest(root/profile/name, fmt)
                 check(manifest == {k.split("/", 1)[1]: v for k, v in output["files"].items()
                                    if k.startswith(name+"/")}, "manifest mismatch")
-                for clock in _CLOCKS:
+                for clock in clocks:
                     reader = root/("read-"+profile+"-"+name+"-"+clock)
                     reader.mkdir()
                     (reader/"assets").mkdir()
@@ -158,7 +176,7 @@ def _exercise(fmt, root, source):
                     files._write(reader/"expected.json", dict(files=manifest, fps=plan["review"]["fps_effective"],
                                  handoff=output.get("handoffs", {}).get(name), options=plan["receiver"]["options"]))
                     data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, 240,
-                                      variant=":".join(("FIDELITY", profile, name, clock)))
+                                      variant=":".join((task, profile, name, clock)))
                     check(data["build"] == bpy.app.build_hash.decode() and data["name"] == name, "wrong reader")
                     readers.append(dict(name=name, profile=profile, clock=clock, pid=data["pid"], elapsed_ms=ms))
     check(all(not (root/p).exists() for p in outputs) and measure()["snapshot"] == before["snapshot"]
@@ -166,18 +184,19 @@ def _exercise(fmt, root, source):
     return dict(case=case, before=before, source=image_id, restored=True, readers=readers, outputs=outputs)
 
 
-def stage(mode, fmt, root, parts):
+def stage(mode, fmt, root, parts, *, intervals=False):
     try:
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
-            return _read(fmt, root, *parts)
-        check(mode == "export" and parts == ["ALL"], "export arguments")
+            return _read(fmt, root, *parts, intervals=intervals)
+        allowed = ("COMBINED", "TILTED") if intervals else ("ALL",)
+        check(mode == "export" and len(parts) == 1 and parts[0] in allowed, "export arguments")
         source = root/"BT_Color.png"
         with source.open("xb") as f:
             f.write(files.png())
         initial = files.identity(source)
         try:
-            return _exercise(fmt, root, source)
+            return _exercise(fmt, root, source, parts[0] if intervals else "COMBINED", intervals)
         finally:
             if source.exists() and files.identity(source) == initial:
                 source.unlink()

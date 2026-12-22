@@ -30,7 +30,7 @@ def _errors(a, b):
                 length=abs(a["length"]-b["length"]), direction=_clip._angle(a["axis"], b["axis"]))
 
 
-def _prepare(data, start, end, received):
+def _prepare(data, start, end, received, ticks=4):
     snap = data["snapshot"]
     if any(_finite(snap[k]) <= 0 for k in ("fps", "fps_base", "scale")):
         raise ValueError("帧率、基数和单位比例必须为正")
@@ -51,12 +51,12 @@ def _prepare(data, start, end, received):
             for value in uv:
                 _finite(value)
     rows = snap["samples"]
-    if len(rows) != 4*(end-start)+1:
-        raise ValueError("片段须按四分之一帧采样且包含首尾")
+    if len(rows) != ticks*(end-start)+1:
+        raise ValueError("片段须按指定网格采样且包含首尾")
     samples = []
     for i, row in enumerate(rows):
         t = _finite(row["frame"])
-        if t != start+i/4 or row["pose"].keys() != bones.keys() or len(row["vertices"]) != n:
+        if t != start+i/ticks or row["pose"].keys() != bones.keys() or len(row["vertices"]) != n:
             raise ValueError("帧序、逐骨姿势或求值点数不符")
         if received:
             t = _finite(row.get("received_frame", t))
@@ -91,9 +91,9 @@ def _group(rows, physical, names):
     return dict(frames=len(rows), peaks=peaks, bones=bones, **maxima)
 
 
-def _compare(src, dst, start, end):
-    a, fps, left = _prepare(src, start, end, False)
-    b, received_fps, right = _prepare(dst, start, end, True)
+def _compare(src, dst, start, end, *, ticks=4, subsets=None):
+    a, fps, left = _prepare(src, start, end, False, ticks)
+    b, received_fps, right = _prepare(dst, start, end, True, ticks)
     if left.keys() != right.keys():
         raise ValueError("两端骨名不一致，不能猜测分支对应关系")
     # 只沿用静止顶点对应和物理坐标结果，不能对运动再拟合轴向或缩放。
@@ -112,7 +112,7 @@ def _compare(src, dst, start, end):
             issues.append("REST_"+key.upper())
 
     rows = []
-    # 三组位移都从本片首帧计算。以首个子帧为原点会掩盖首个子帧的偏移。
+    # 所有组的位移都从本片首帧计算。以首个子帧为原点会掩盖首个子帧的偏移。
     x0, y0 = (s["samples"][0]["pose"]["Root"]["head"] for s in (a, b))
     for x, y in zip(a["samples"], b["samples"], strict=True):
         px, py = x["pose"], y["pose"]
@@ -120,8 +120,18 @@ def _compare(src, dst, start, end):
         rows.append(dict(frame=x["frame"], received_frame=y["frame"], travel=travel,
                          bones={name: _errors(px[name], py[name]) for name in left}))
     groups = dict(all=_group(rows, physical["all"], left),
-                  integer=_group(rows[::4], physical["integer"], left),
-                  fractional=_group([r for i, r in enumerate(rows) if i % 4], physical["subframe"], left))
+                  integer=_group(rows[::ticks], physical["integer"], left),
+                  fractional=_group([r for i, r in enumerate(rows) if i % ticks], physical["subframe"], left))
+    if subsets:
+        # 各子集复用整段的静止顶点对应和上述逐骨、位移读数，不再单独拟合或改变时间原点。
+        points = [_scaled._transform(s, s["scale"])["samples"] for s in (a, b)]
+        mapping = physical["mapping"] if physical["matched"] else []
+        for name, indices in subsets.items():
+            pairs = [(points[0][i], points[1][i]) for i in indices]
+            subset = _scaled._base._measure(pairs, mapping, TOLERANCE)
+            subset["shape"] = _stats((None, abs(x["shape"]-y["shape"]), x["frame"], y["frame"])
+                                     for x, y in pairs)
+            groups[name] = _group([rows[i] for i in indices], subset, left)
     for key, stat in groups["all"]["peaks"].items():
         if not stat["count"] or stat["violations"]:
             issues.append("MOTION_"+key.upper())

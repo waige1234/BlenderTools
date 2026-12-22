@@ -1,7 +1,7 @@
 """后台接收端。校准已导入的单片段，按回执恢复接收时的绑定与场景时钟。"""
 
 from copy import deepcopy
-from math import dist, isclose, isfinite
+from math import atan2, dist, hypot, isclose, isfinite
 from pathlib import Path
 from secrets import token_hex
 
@@ -15,10 +15,12 @@ from ._exchange_formats import _SUFFIX
 from ._leaf_conform import LeafCopy, leaf_plan
 from ._plans import digest
 from ._queries import _host, _invalid, _uid
+from ._retarget_map import _cross, _dot
 from ._rig import matrix
 
 
 _pending = {}
+_REST_TOLERANCE_M = 2e-5
 
 
 def _clock(scene):
@@ -81,24 +83,41 @@ def _files(filepath, meta):
         raise QueryError("CLIP_FILE", "无法确认片段文件与引用", reason=exc.code) from None
 
 
+def _axis_errors(name, head, tail, meta):
+    """用两端各自的静止头尾算夹角，保留接收端骨头偏移对预计骨尾的影响。"""
+    length = dist(head, tail)
+    if not _positive(length):
+        raise QueryError("CLIP_RIG", "接收叶骨长度异常", bone=name)
+    target = meta["tails"][name]
+    source = [t-h for t, h in zip(target, meta["heads"][name], strict=True)]
+    axis = [t-h for t, h in zip(tail, head, strict=True)]
+    ratio = meta["lengths"][name]/length
+    projected = [h+v*ratio for h, v in zip(head, axis, strict=True)]
+    return dict(angle_rad=atan2(hypot(*_cross(source, axis)), _dot(source, axis)),
+                tail_error_m=dist(tail, target), projected_error_m=dist(projected, target))
+
+
 def _rig_check(rig, scale, meta, *, corrected=False):
     parents = {b.name: b.parent.name if b.parent else None for b in checked(rig.data.bones)}
     if parents != meta["parents"]:
         raise QueryError("CLIP_RIG", "骨架层级或名称与源片段不符")
+    bones, maxima = {}, {}
+    field = "tail_error_m" if corrected else "projected_error_m"
     for bone in checked(rig.data.bones):
         point = [v*scale for v in rig.matrix_world @ bone.head_local]
-        if not dist(point, meta["heads"][bone.name]) <= 2e-5:
+        if not dist(point, meta["heads"][bone.name]) <= _REST_TOLERANCE_M:
             raise QueryError("CLIP_RIG", "静止骨头世界位置与源片段不符", bone=bone.name)
         if bone.name in meta["tails"]:
             tail = [v*scale for v in rig.matrix_world @ bone.tail_local]
-            length = dist(point, tail)
-            if not _positive(length):
-                raise QueryError("CLIP_RIG", "接收叶骨长度异常", bone=bone.name)
-            if not corrected:
-                ratio = meta["lengths"][bone.name]/length
-                tail = [h+(t-h)*ratio for h, t in zip(point, tail, strict=True)]
-            if not dist(tail, meta["tails"][bone.name]) <= 2e-5:
-                raise QueryError("CLIP_RIG", "沿接收骨轴无法保留源静止叶骨端点", bone=bone.name)
+            errors = _axis_errors(bone.name, point, tail, meta)
+            if not errors[field] <= _REST_TOLERANCE_M:
+                raise QueryError("CLIP_RIG", "沿接收骨轴无法保留源静止叶骨端点", bone=bone.name,
+                                 tolerance_m=_REST_TOLERANCE_M, **errors)
+            bones[bone.name] = errors
+            for key, value in errors.items():
+                if key not in maxima or value > maxima[key]["value"]:
+                    maxima[key] = dict(bone=bone.name, value=value)
+    return dict(tolerance_m=_REST_TOLERANCE_M, bones=bones, maxima=maxima)
 
 
 def _scope(bpy, scene, layer, rig, mesh):
@@ -145,6 +164,8 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.)
     """只读检查同一文件的已导入角色与校时目标。传入 export_clips 的单项 handoff 和主文件绝对路径。
 
     核对文件、层级、沿接收骨轴可达的静止叶骨端点和活动槽采样网格。fps 与 fps_base 指定接收端最终帧率。
+    leaf.axes 按叶骨报告世界静止轴夹角（弧度）、当前骨尾误差与沿轴恢复源长度后的预计误差（米），
+    以及各项最大值和骨名。夹角仅比较骨头到骨尾的方向，无法检测绕骨轴的旋转。
     仅面向本库配套 Blender 导入选项，文件指纹不能代替对导入对象来源的确认。
     """
     if (type(rig_uid) is not int or type(mesh_uid) is not int or min(rig_uid, mesh_uid) <= 0 or rig_uid == mesh_uid):
@@ -162,10 +183,11 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.)
         rig, mesh = _objects(scene, layer, request)
         _scope(bpy, scene, layer, rig, mesh)
         scale = scene.unit_settings.scale_length
-        _rig_check(rig, scale, meta)
+        axes = _rig_check(rig, scale, meta)
         return dict(policy="CONFORM_CLIP", request=request, files=_files(filepath, meta),
                     clock=list(_clock(scene)), scale=scale, background=bpy.app.background,
-                    leaf=leaf_plan(rig, scale, meta["lengths"]), timing=action_plan(rig, mesh, meta, fps/fps_base),
+                    leaf=dict(leaf_plan(rig, scale, meta["lengths"]), axes=axes),
+                    timing=action_plan(rig, mesh, meta, fps/fps_base),
                     guard=_guard(bpy, scene, layer, rig, mesh))
     return read
 

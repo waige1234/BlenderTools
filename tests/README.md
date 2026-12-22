@@ -138,6 +138,18 @@ python -B -X utf8 tools/run_fidelity_test.py --blender "/path/to/blender" --form
 
 [实机脚本](blender_fidelity.py)同时校验试写、过期计划、恢复冲突、重复回执、原绑定和场景恢复。`receipt.json` 中 `validation.Return["60"]` 对应第二段的 60 fps 组。`raw.initial`、`dense.initial` 和 `dense.corrected` 都按源绝对秒复读。`timing` 保存文件级结果，`faithful` 要求校正后全部组通过，允许显式指定的接收帧率与源不同。正常退出仍须查看此标志。可用 `verify(folder, src)` 从目录和 `export.json` 内容离线重算。见[误差与范围](../docs/PHASE_FIVE_FIDELITY.md)。
 
+## 四档采样和叶骨轴向
+
+[键间对照运行器](../tools/run_interval_test.py)每次使用一个新目录、一个格式和一种源骨架。格式选 `FBX`、`GLTF`、`GLB`、`USD`。`COMBINED` 保留上批骨轴，`TILTED` 使用两根具有不同三维方向的叶骨。两组均在原动画上添加八分之一帧窄峰。完整验收需四个格式分别跑两组。
+
+```sh
+python -B -X utf8 tools/run_interval_test.py --blender "/path/to/blender" --format GLB --case TILTED --output ".local/reports/glb-tilted"
+```
+
+- [后台脚本](blender_fidelity.py)先由[样例](blender_interval_axes.py)按解析旋转与线性蒙皮核对源角色。显式指定 1、2、4、8 倍，两段各在新工厂进程导入，目标统一为 60 fps。主进程默认 1200 秒，单个复读 240 秒。超时先检查已写文件和进程。
+- 在 `receipt.json` 查 `validation.x8.First` 等条目。`initial` 和 `corrected` 是接收校正前后的同秒读数。`timing` 为文件内时间，`axes` 和 `axis_probe` 分别记录正常轴向与等长转动拒绝对照。`sampled_faithful` 要求文件时刻、绑定、静止数据与采样点通过，`faithful` 还要求全部键间读数通过。正常退出允许真实损耗。
+- [比较器](exchange_interval_metrics.py)检查每段 257 个时刻。`on_grid` 和 `between` 互补。`common` 为四档均未采样的 192 个时刻，`quarter_grid` 对照第五批，`midpoint` 只看每个区间中点。8 倍另列 `rotation_models` 残差。可用 `verify(folder, src)` 从目录和 `export.json` 重算。见[实测说明](../docs/PHASE_FIVE_INTERVALS.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
