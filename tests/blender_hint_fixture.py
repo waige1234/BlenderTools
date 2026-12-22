@@ -1,4 +1,4 @@
-"""工厂后台窄峰。保持原场景轨迹，第二段改用两倍缩放的逆向条带。"""
+"""工厂后台窄峰。保持场景关键帧位置和高度，分别改变反向条带缩放与接收时钟。"""
 
 from importlib.util import module_from_spec, spec_from_file_location
 from math import radians
@@ -11,9 +11,17 @@ _spec.loader.exec_module(axes)
 check = axes._check
 
 # 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
+PLATFORMS = {f"P{code}_{fps}": (scale, fps)
+             for code, scale in (("H", .5), ("1", 1.), ("2", 2.)) for fps in (30, 60, 120, 240)}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
-         "REDUCE": (3, 3456), "PROTECT": (3, 3456)}
+         "REDUCE": (3, 3456), "PROTECT": (3, 3456), **dict.fromkeys(PLATFORMS, (3, 3456))}
 WIDTH = 7/4096
+
+
+def platform_rate(case, source_base):
+    # 30 档按 RNA 回读基数完全匹配源端。导入仍统一用 60，校时副本才使用目标帧率。
+    _, fps = PLATFORMS[case]
+    return fps, source_base if fps == 30 else 1.
 
 
 def windows(start):
@@ -53,13 +61,13 @@ def side_times(start, end, handoffs):
     return sorted(set(times) | extra)
 
 
-def _rewrite(curve, extra, reverse):
+def _rewrite(curve, extra, reverse_scale=None):
     # 只在刚创建的合成曲线上批量填入时间，避免普通 insert 合并近邻。
     points = curve.keyframe_points
     values = {p.co.x: p.co.y for p in points}
     check(len(values) == len(points) and all(p.interpolation == "LINEAR" for p in points), "fixture keys")
     values.update(extra)
-    ordered = sorted(((5-(t-1)/2 if reverse else t), v) for t, v in values.items())
+    ordered = sorted(((1+(9-t)/reverse_scale if reverse_scale else t), v) for t, v in values.items())
     if len(ordered) > len(points):
         points.add(len(ordered)-len(points))
     for point, pair in zip(points, ordered, strict=True):
@@ -79,12 +87,14 @@ def setup(source, case):
     shape = mesh.data.shape_keys.animation_data.action
     morph, = shape.layers[0].strips[0].channelbags[0].fcurves
     paths = {rig.pose.bones["Root"].path_from_id("location"), rig.pose.bones["Tip"].path_from_id("rotation_euler")}
+    scale = PLATFORMS[case][0] if case in PLATFORMS else 2.
+    action_end = 1+8/scale
     strip.use_sync_length = False
-    strip.action_frame_end = 5
-    strip.scale = 2
+    strip.action_frame_end = action_end
+    strip.scale = scale
     strip.use_reverse = True
-    check((strip.frame_start, strip.frame_end, strip.action_frame_start, strip.action_frame_end) == (11, 19, 1, 5),
-          "NLA range")
+    check((strip.frame_start, strip.frame_end, strip.action_frame_start, strip.action_frame_end,
+           strip.scale, strip.use_reverse) == (11, 19, 1, action_end, scale, True), "NLA range")
     morph_keys = {}
     for i, action in enumerate((ad.action, strip.action)):
         sign = -.5 if i else 1.
@@ -94,29 +104,29 @@ def setup(source, case):
                 gain = curve.evaluate(5)/sign
                 extra = {4+WIDTH: curve.evaluate(4+WIDTH)+(.5 if not i else -.5)*gain,
                          4+2*WIDTH: curve.evaluate(4+2*WIDTH)}
-            _rewrite(curve, extra, bool(i))
+            _rewrite(curve, extra, scale if i else None)
         action.update_tag()
         left = windows(1+10*i)[1]
         for j in range(3):
             t = left+j*WIDTH
             morph_keys[t] = morph.evaluate(t)-(.4 if j == 1 else 0.)
-    _rewrite(morph, morph_keys, False)
+    _rewrite(morph, morph_keys)
     shape.update_tag()
     bpy.context.view_layer.update()
     bpy.context.scene.frame_set(1)
     return rig, mesh
 
 
-def _motion(t):
+def _motion(t, nla_scale=2.):
     # 本机构建对接近原键的求值会返回该键值。先换到动作时间判定，
-    # NLA 的二倍缩放只影响骨架，形态键沿场景时间。Side 没有这些窄峰键。
+    # NLA 缩放只影响骨架，形态键沿场景时间。Side 没有这些窄峰键。
     def channel(left, scale, index, gain):
         frame = next((v for v in (left, left+WIDTH, left+2*WIDTH)
                       if abs(t-v)/scale <= .0001), t)
         return axes._motion(frame)[index] + gain*max(0., 1-abs(frame-left-WIDTH)/WIDTH)
     a, b = windows(1 if t < 10 else 11)
     angles = axes._motion(t)[2]
-    factor = channel(a, 1 if t < 10 else 2, 0, .5 if t < 10 else -.5)
+    factor = channel(a, 1 if t < 10 else nla_scale, 0, .5 if t < 10 else -.5)
     # 原形态曲线在 4 和 14 帧也有键，恰与新增姿势峰的左边界重合。
     shape = axes._motion(a)[1] if abs(t-a) <= .0001 else channel(b, 1, 1, -.4)
     angles["Tip"] = radians(60*factor)
@@ -125,7 +135,8 @@ def _motion(t):
 
 def validate_source(case, snapshot, *, sample_times=None):
     check(case in CASES, "unknown hint case")
-    axes.validate_source("TILTED", snapshot, ticks=256, motion=_motion, sample_times=sample_times)
+    scale = PLATFORMS[case][0] if case in PLATFORMS else 2.
+    axes.validate_source("TILTED", snapshot, ticks=256, motion=lambda t: _motion(t, scale), sample_times=sample_times)
 
 
 def prepare(params, case, root):

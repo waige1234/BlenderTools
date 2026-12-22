@@ -29,7 +29,7 @@ def _motion(t):
     return sample((t-11)*128, shape=weight)
 
 
-def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False):
+def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False, risks=None):
     plan, native = fixture()
     native["Test"]["meta"]["fps_base"] = 1.
     plan.update(local_depth=3, key_depth=3, sample_limit=limit, require_independent=strict,
@@ -49,7 +49,7 @@ def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False):
     with _mapping(_KEYS), patch.object(handoff, "capture", return_value=(reference(), coarse)) as first, \
             patch.object(handoff, "capture_extra", side_effect=extra) as second:
         handoff.review_budget(None, None, plan)
-        records = handoff.collect(None, None, None, None, None, plan)
+        records = handoff.collect(None, None, None, None, None, plan, platform_risks=risks)
         first.assert_called_once()
         if second.call_count != 2:
             raise AssertionError("各档未共用旧网格和邻点")

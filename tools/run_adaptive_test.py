@@ -1,4 +1,6 @@
-"""比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，PROTECT 复核原中点。"""
+"""比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，
+PROTECT 复核原中点，P{H|1|2}_{30|60|120|240} 组合反向 NLA 缩放与接收时钟。
+"""
 
 import argparse
 from datetime import datetime, timezone
@@ -25,6 +27,7 @@ verify_keys = _helper("exchange_adaptive_keys").verify
 source_metrics = precision.source_metrics
 hint_fixture = _helper("blender_hint_fixture")
 _TASKS = {"GUIDED": "HINT", "CLOCKS": "NEAR", "REDUCE": "SIDES", "PROTECT": "GUARDED"}
+_TASKS.update(dict.fromkeys(hint_fixture.PLATFORMS, "PLATFORM"))
 _CASES = (*fixture.CASES, *_TASKS)
 
 
@@ -86,14 +89,14 @@ def _samples(handoff, expected, stats, options, source, grid=None):
         local_metrics.check_model(source, adaptive)
 
 
-def _sections(start, audit):
+def _sections(start, audit, *, reverse_scale=2):
     """按已知样本几何划分，和实际保留了哪些键无关。两侧各有一段斜坡。"""
     def at(divisor, indices):
         return {left+j*7/(4096*divisor) for left in (start+3, start+3.5) for j in indices}
 
     corners = at(1, range(3))
     adjacent = {t for t in audit for k in corners
-                if 0 < abs(t-k) <= (.0002 if start == 11 and k < 14.25 else .0001)}
+                if 0 < abs(t-k) <= .0001*(reverse_scale if start == 11 and k < start+3.5 else 1)}
     return dict(corners=corners, quarters=at(4, range(1, 8, 2)), eighths=at(8, range(1, 16, 2)),
                 adjacent=adjacent)
 
@@ -104,7 +107,8 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
     declared = limits
     sections = {}
     if audit is not None:
-        sections = _sections(start, audit)
+        clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
+        sections = _sections(start, audit, reverse_scale=clip.get("scale", 1))
         declared = {"fine": settings.LOCAL["fine"]}
         limits = declared if clock else dict.fromkeys(("fine", "blind", "keys"), declared["fine"])
         if sides:
@@ -162,7 +166,7 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
         within = {k: _within(actual[k], limits[label]) if stats and actual[k] else None for k in subsets}
         results[label] = dict(keys=keys, model=stats, corrected=actual, within=within, restored=True, **status)
     if sides:
-        _sides(data, source, output, name, start, end, results)
+        _sides(data, source, output, name, start, end, results, platform=bool(clock))
     return results
 
 
@@ -246,15 +250,16 @@ def _side_grid(output, name, start, end, labels):
 
 def _side_source(output, name, original, start, end, case):
     plan = output["plan"]
-    profiles = settings.SIDE_PROFILES[case]
-    reserve = (18 if case == "PROTECT" else 16)*(64+40)
+    profiles = settings.SIDE_PROFILES["PROTECT" if case in hint_fixture.PLATFORMS else case]
+    reserve = (18 if "protect" in profiles else 16)*(64+40)
     clip, = [c for c in plan["clips"] if c["name"] == name]
     refusal = dict(limit=2093, blockers=[], code="SOURCE_SAMPLE_LIMIT", written=False, restored=True)
     require(output["adaptive_handoffs"].keys() == output["adaptive"].keys() == profiles.keys()
             and not plan["require_independent"] and output["blocked"] == "SOURCE_SAMPLE_LIMIT"
             and output["refusal"] == refusal and (plan["key_depth"], plan["sample_limit"]) == (3, 3456)
             and clip["key_hints"]["minimum_samples"] == 2093 and clip["key_hints"]["neighbor_reserve"] == reserve
-            and clip["timing_risk"]["target_rate"] == 60 and (start == 1 or clip["reverse"] and clip["scale"] == 2),
+            and (case in hint_fixture.PLATFORMS or
+                 clip["timing_risk"]["target_rate"] == 60 and (start == 1 or clip["reverse"] and clip["scale"] == 2)),
             "邻点预算或动作映射不符")
     rows = output["measured"][name]
     prior = set(hint_fixture.audit_times(start, end))
@@ -267,13 +272,15 @@ def _side_source(output, name, original, start, end, case):
     return dict(original, snapshot=dict(original["snapshot"], samples=rows)), audit
 
 
-def _sides(data, source, output, name, start, end, results):
+def _sides(data, source, output, name, start, end, results, *, platform=False):
     side_metrics = _helper("exchange_side_metrics")
     times = {k: {p["frame"] for p in h[name]["meta"]["adaptive"]["samples"]}
              for k, h in output["adaptive_handoffs"].items()}
     seed, kept, corrected = (times[k] for k in ("audit", "prune", "correct"))
     reference = output["adaptive"]["audit"][name]
-    require(kept < seed and kept < corrected and corrected & seed == kept, "缺少削减、补采或跨档一致性")
+    # 改变接收帧率会改变可插键的区间，可能没有可安全删除或增加的时刻。
+    require(corrected & seed == kept and (platform or kept < seed and kept < corrected),
+            "缺少削减、补采或跨档一致性")
     groups = dict(original=[start+i/8 for i in range(65)], seed=seed, removed=seed-kept, kept=kept,
                   added=corrected-kept, final=corrected)
     if "protect" in times:
@@ -311,15 +318,65 @@ def _sides(data, source, output, name, start, end, results):
     for label in paired.keys()-{"audit"}:
         results[label]["midpoint_changes"] = side_metrics.midpoint_changes(
             paired["audit"], paired[label], middle, adaptive["options"])
+    if platform:
+        clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
+        risk = output["platform_risks"][name]
+        evaluation = _helper("exchange_platform_metrics").compare(clip, risk, middle, paired, adaptive["options"])
+        require(risk["corrected"] == len(corrected) and risk["protected"] == len(times["protect"])
+                and risk["midpoints"] == len(middle) and all(
+                    evaluation["separate"][k] == results[k]["midpoint_changes"]["violations"]
+                    for k in ("correct", "protect")), "预警与交接或实测不一致")
+        results["protect"]["platform"] = evaluation
+
+
+def _platform_clock(case, plan, name, source, inputs, data):
+    """从样本标识和 RNA 实读基数核对整条时钟链。形态峰始终使用场景时间。"""
+    scale, fps = hint_fixture.PLATFORMS[case]
+    pose_scale = scale if name == "Return" else 1.
+    src_fps, src_base = source["fps"], source["fps_base"]
+    base = src_base if fps == 30 else 1.
+    request = plan["request"]
+    clip, = [c for c in plan["clips"] if c["name"] == name]
+    timing = clip["timing_risk"]
+    target, native = fps/base, src_fps/src_base
+    require(data["case"] == inputs["case"] == case and tuple(data["import_rate"]) == (60, 1.)
+            and (request["receiver_fps"], request["receiver_fps_base"]) == (fps, base)
+            and src_fps == 30 and abs(src_base-1.001) < 1e-7
+            and timing["source_rate"] == native and timing["target_rate"] == target and timing["grid_safe"],
+            "样本、源时钟、导入时钟或接收时钟不符")
+    start, end = intervals.SPANS[name]
+    if name == "Return":
+        require(clip["reverse"] is True and clip["scale"] == scale
+                and clip["action_window"] == [1, 1+(end-start)/scale], "反向条带缩放或动作窗口不符")
+    for owner, factor in (("pose", pose_scale), ("shape", 1.)):
+        require(timing[owner]["source_radius"] == .0001*factor
+                and timing[owner]["target_radius"] == .0001*native/target, "近键平台半径与时钟不符")
+    samples = clip["key_hints"]["examples"]
+    wanted = [a+j*7/4096 for a in hint_fixture.windows(start) for j in (1, 2)]
+    require([r["scene_frame"] for r in samples] == wanted
+            and [r["owner"] for r in samples] == ["pose", "pose", "shape", "shape"], "源双峰提示不符")
+    for row in samples:
+        t = row["scene_frame"]
+        expected = 1+(end-t)/scale if name == "Return" and row["owner"] == "pose" else t
+        require(row["action_frame"] == expected, "反向条带逆查或独立形态时钟不符")
+    for run in data["variants"].values():
+        result = run["plan"]
+        require((result["request"]["fps"], result["request"]["fps_base"]) == (fps, base)
+                and result["timing"]["target_rate"] == target, "副本未切换到指定接收时钟")
+    return fps, base
 
 
 def verify(folder, src):
     """从源、原始导入和每组保持期间的读数重算。保真不通过的样本仍保留损耗。"""
     clocks = src["case"] == "CLOCKS"
     sides = src["case"] if src["case"] in settings.SIDE_PROFILES else None
+    platform = src["case"] in hint_fixture.PLATFORMS
+    if platform:
+        sides = "PROTECT"
+    scale = hint_fixture.PLATFORMS[src["case"]][0] if platform else 2
     guided = clocks or bool(sides) or src["case"] == "GUIDED"
     sample = hint_fixture if guided else fixture
-    fps, removed = intervals._source(folder, src, grids={"x8": 8}, reverse=guided,
+    fps, removed = intervals._source(folder, src, grids={"x8": 8}, reverse=guided, reverse_scale=scale,
                                      validate=sample.validate_source, cases=sample.CASES)
     output = src["outputs"]["x8"]
     if not guided:
@@ -340,7 +397,7 @@ def verify(folder, src):
         grid = audit = None
         if guided:
             if sides:
-                original, audit = _side_source(output, name, original, start, end, sides)
+                original, audit = _side_source(output, name, original, start, end, src["case"])
             else:
                 original, audit = _hint_source(output, name, original, start, end, clocks=clocks)
             grid = dict(depth=3, regions=[])
@@ -358,8 +415,15 @@ def verify(folder, src):
             results = _helper("exchange_near_review").verify(output, name, data, measure)
             validation[name] = dict(initial=initial, timing=timing, clocks=results)
         else:
-            results = _measure(data, original, output, inputs, name, timing, start, end, grid, audit=audit, sides=sides)
+            rate = (_platform_clock(src["case"], output["plan"], name, original["snapshot"], inputs, data)
+                    if platform else None)
+            results = _measure(data, original, output, inputs, name, timing, start, end, grid,
+                               audit=audit, sides=sides, clock=rate)
             validation[name] = dict(initial=initial, timing=timing, variants=results)
+            if platform:
+                validation[name].update(pose_scale=scale if name == "Return" else 1.,
+                                        platform=results["protect"].pop("platform"),
+                                        import_rate=data["import_rate"], receiver_rate=list(rate))
     return dict(format=src["format"], case=src["case"], build=src["build"], processes=pids,
                 validation=validation, removed=removed)
 
@@ -398,10 +462,13 @@ if __name__ == "__main__":
             return {k: dict(skin=v["variants"]["fine"]["corrected"]["all"]["skin_max"],
                             rotation=v["decomposition"]["rotation"]["peak"]) for k, v in group["clocks"].items()}
         if "protect" in group["variants"]:
-            return {k: dict(inserted=v["keys"]["inserted"], skin=v["corrected"]["all"]["skin_max"],
+            variants = {k: dict(inserted=v["keys"]["inserted"], skin=v["corrected"]["all"]["skin_max"],
                             midpoint_skin=v["corrected"]["held_out"]["skin_max"],
                             holdout_skin=v["corrected"]["protect_holdout"]["skin_max"],
                             odd_skin=v["corrected"]["odd"]["skin_max"]) for k, v in group["variants"].items()}
+            if "platform" in group:
+                variants["platform"] = {k: group["platform"][k] for k in ("actual", "preflight", "handoff", "protection")}
+            return variants
         return {k: dict(inserted=v["keys"]["inserted"], held_out=v["within"]["held_out"],
                         skin=v["corrected"]["all"]["skin_max"]) for k, v in group["variants"].items()}
 

@@ -20,13 +20,15 @@ def prepare_sides(params, root, measure, before, *, case="REDUCE"):
     """旧最低预算足够覆盖提示与中点。额外邻键时刻超限时须在写文件前停止并恢复。"""
     import BlenderTools as bt
     from blender_clip_exchange import _error
-    from blender_hint_fixture import CASES
+    from blender_hint_fixture import CASES, PLATFORMS, platform_rate
     from blender_phase_one import check, success
 
     depth, limit = CASES[case]
     minimum = CASES["GUIDED"][1]
-    params.update(adaptive=SIDE_PROFILES[case], local_depth=3, key_depth=depth, sample_limit=limit,
-                  require_independent=False, receiver_fps=60)
+    profiles = SIDE_PROFILES["PROTECT" if case in PLATFORMS else case]
+    rate = platform_rate(case, before["snapshot"]["fps_base"]) if case in PLATFORMS else (60, 1.)
+    params.update(adaptive=profiles, local_depth=3, key_depth=depth, sample_limit=limit,
+                  require_independent=False, receiver_fps=rate[0], receiver_fps_base=rate[1])
     args = dict(params, subdivisions=8, sample_limit=minimum)
     plan = success(bt.plan_clip_exchange(**args))
     check(plan["guard"] and not plan["blockers"] and all(

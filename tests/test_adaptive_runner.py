@@ -11,6 +11,61 @@ from tools import run_adaptive_test as runner
 
 
 class AdaptiveRunnerTests(unittest.TestCase):
+    def test_platform_scales_only_change_pose_neighborhood(self):
+        cases = {f"P{code}_{fps}": (scale, fps)
+                 for scale, code in ((.5, "H"), (1, "1"), (2, "2")) for fps in (30, 60, 120, 240)}
+        self.assertEqual(runner.hint_fixture.PLATFORMS, cases)
+        self.assertEqual({k for k, v in runner._TASKS.items() if v == "PLATFORM"}, cases.keys())
+        for start in (1, 11):
+            times = runner.hint_fixture.audit_times(start, start+8)
+            for scale, count in ((.5, 5), (1, 15), (2, 30)):
+                group = runner._sections(start, times, reverse_scale=scale)["adjacent"]
+                self.assertEqual(sum(t < start+3.25 for t in group), count if start == 11 else 15)
+                self.assertEqual(sum(t > start+3.25 for t in group), 15)
+
+    def test_platform_distinguishes_source_import_and_conform_clocks(self):
+        source = dict(fps=30, fps_base=1.0010000467300415)
+        native = source["fps"]/source["fps_base"]
+        for case, (scale, fps) in runner.hint_fixture.PLATFORMS.items():
+            base = source["fps_base"] if fps == 30 else 1.
+            rate = fps/base
+            self.assertEqual(runner.hint_fixture.platform_rate(case, source["fps_base"]), (fps, base))
+            for name, (start, end) in runner.intervals.SPANS.items():
+                def radii(factor):
+                    return dict(source_radius=.0001*factor, target_radius=.0001*native/rate)
+
+                def check():
+                    return runner._platform_clock(case, plan, name, source, dict(case=case), data)
+
+                samples = []
+                for owner, left in (("pose", start+3), ("shape", start+3.5)):
+                    for i in (1, 2):
+                        t = left+i*7/4096
+                        frame = 1+(end-t)/scale if name == "Return" and owner == "pose" else t
+                        samples.append(dict(owner=owner, scene_frame=t, action_frame=frame))
+                timing = dict(source_rate=native, target_rate=rate, grid_safe=True,
+                              pose=radii(scale if name == "Return" else 1), shape=radii(1))
+                clip = dict(name=name, timing_risk=timing, key_hints=dict(examples=samples))
+                if name == "Return":
+                    clip.update(scale=scale, reverse=True, action_window=[1, 1+8/scale])
+                plan = dict(clips=[clip], request=dict(receiver_fps=fps, receiver_fps_base=base))
+                request = dict(fps=fps, fps_base=base)
+                run = dict(plan=dict(request=request, timing=dict(target_rate=rate)))
+                data = dict(case=case, import_rate=[60, 1.], variants=dict(base=run))
+                with self.subTest(case=case, name=name):
+                    self.assertEqual(check(), (fps, base))
+                    for obj, key in ((samples[-1], "action_frame"), (samples[0], "action_frame"),
+                                     (request, "fps_base"), (timing["pose"], "target_radius"),
+                                     (timing["shape"], "source_radius")):
+                        original = obj[key]
+                        obj[key] = original+.001
+                        with self.assertRaises(RuntimeError):
+                            check()
+                        obj[key] = original
+                    data["import_rate"] = [30, source["fps_base"]]
+                    with self.assertRaises(RuntimeError):
+                        check()
+
     def test_common_audit_includes_all_hint_levels_and_fixed_slopes(self):
         for start in (1, 11):
             audit = runner.hint_fixture.audit_times(start, start+8)

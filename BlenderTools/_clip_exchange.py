@@ -238,6 +238,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     neighbors 为 AUDIT、PRUNE、CORRECT 或 PROTECT。分别仅检查、削减冗余补采、按接收
     时钟局部修正、保护原中点再修正。PROTECT 逐点约束原中点在连续和目标时钟模型下的误差，
     单独留出三步邻点复核。共用读数和保护档在中点前的额外读数均计入 sample_limit。
+    PROTECT 的 clips[].timing_risk.platform 用初始候选网格定位近键平台与中点冲突区间。
+    只读预警 PLATFORM_MIDPOINT_RISK 不切帧，后续加密和实测可能改变结论。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
                    gltf_native_axes=gltf_native_axes)
@@ -429,6 +431,8 @@ def export_clips(*, plan, output, keep=False):
     按目标时钟估算的峰值和均方根。PROTECT 的 guard.before、after 和 holdout 分别给出
     原中点初选与修正结果、独立邻点结果。此档 independent 仅表示原中点的连续插值误差。
     require_independent 开启时以上修正后两类中点及独立邻点都须达标。接收形变需要另测。
+    PROTECT 另查 platform_risks[片段名]。在写文件前比较普通修正和保护档的目标时钟模型，
+    定位普通修正引入或加重超差的中点。CORRECTION_MIDPOINT_RISK 只作预警。
     补采不改变原文件的均匀采样。仅支持纯平移单根、一级旋转叶骨、线性蒙皮和至多一个相对形态。
     """
     if type(keep) is not bool or type(output) is not str or not output or not Path(output).is_absolute():
@@ -442,10 +446,11 @@ def export_clips(*, plan, output, keep=False):
         layer.update()
         current = recheck()
         extra = risks = None
+        platform_risks = {}
         if "adaptive" in current:
             rig, mesh = _objects(scene, layer, current)
             try:
-                extra = _source_handoff.collect(bpy, scene, layer, rig, mesh, current)
+                extra = _source_handoff.collect(bpy, scene, layer, rig, mesh, current, platform_risks=platform_risks)
             finally:
                 with recovery_scope():
                     try:
@@ -483,6 +488,8 @@ def export_clips(*, plan, output, keep=False):
                                     for label, rows in extra.items()}
                 if risks is not None:
                     info["handoff_risks"] = risks
+                if platform_risks:
+                    info["platform_risks"] = platform_risks
                 if keep:
                     info["adaptive_handoffs"] = enriched
                 check_time()

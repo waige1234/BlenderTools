@@ -768,6 +768,37 @@ if reply["ok"]:
 
 [实机对照](../docs/PHASE_FIVE_PROTECT.md)中，两倍反向 NLA 的近键平台保住了原中点精度，仍有邻域峰值超差。切换接收时钟需要重新规划。
 
+### 交接前定位平台与原中点冲突
+
+启用 `PROTECT` 和目标时钟后，两处报告回答不同问题。两者都以源场景帧定位。查询时请标明接收有效帧率。改变接收帧率、动作、槽或条带映射后要重新规划。
+
+**只读预检**　检查 `plan_clip_exchange` 返回的 `data.clips[].timing_risk.platform`。原动作中，靠近关键帧的一小段时间可能直接取到键值。按本机构建的经验半径 0.0001 动作帧估算，骨架在源场景中的半径乘以条带缩放，形态始终按活动动作计算。接收半径按秒换回源帧。朝运动变化的一侧，在初始候选网格上查相邻中点。
+
+| `reason` | 含义 |
+| --- | --- |
+| `SOURCE_HOLD` | 中点在源端取值范围内，接收端范围外。 |
+| `TARGET_HOLD` | 中点在接收端取值范围内，源端范围外。 |
+| `EDGE_OVERLAP` | 中点位于两端范围外，源端平台较宽，估计的平台边缘与中点之间不足一个接收半径或恰好相等。 |
+
+命中时提示 `PLATFORM_MIDPOINT_RISK`。`owner` 区分骨架与形态，`action_frame` 是源动作帧，`side` 按场景时间排列，`edge` 是源平台估计边缘。`clearance` 为中点到原键的距离减去两端半径之和，单位为源帧。同一中点只显示余量最小的一项。几何预警不切帧，不能预测形变幅度，曲率加密也可能改变原中点位置。
+
+**源端实测后**　`export_clips` 在写文件前使用相同的实测源数据，对比 `AUDIT`、`CORRECT` 与 `PROTECT`。即使只请求保护档，也在内存中计算普通修正这一对照。结果在 `data.platform_risks[片段名]`。当普通修正在某一中点的接收时钟估计误差大于该处初选误差与配置容限的较大者时，报告 `CORRECTION_MIDPOINT_RISK`。它描述选键方案的取舍。严格模式仍检查保护档的原中点和独立留出点，因该档被拒绝时可在 `error.details.platform_risk` 查看已完成的比较。
+
+```python
+# 对上节的预检结果，读取初始时间区间，不改变场景。
+if reply["ok"]:
+    for clip in reply["data"]["clips"]:
+        risk = clip.get("timing_risk", {}).get("platform")
+        if risk:
+            print(clip["name"], risk["count"], risk["truncated"])
+            for hit in risk["examples"]:
+                print(hit["owner"], hit["scene_range"], hit["midpoint"], hit["reason"])
+```
+
+两处报告都有 `count`、`truncated` 和最多 16 个 `examples`。`scene_range` 给出相邻候选所夹的区间，`target_range` 是按秒投影的未舍入接收帧范围。源端比较按超出倍数排序。`metrics` 列出冲突指标，`worst` 标记相对上限倍数最大的一项。`before`、`corrected`、`protected` 与 `limit` 依次为该项初选、普通修正、保护修正和保护上限，位置及蒙皮按米，旋转按弧度，形态为权重差。`target_keys` 是普通修正两侧的实际存储帧估计，`evaluated` 是中点的接收求值时刻估计。`snap` 指离最近键至多 0.0001 接收帧，`snap_count` 为此类冲突中点总数。
+
+没有冲突提示也可能有既存超差、键间峰值或单精度时间风险。还要检查 `guard.holdout`、`handoff_risks` 和实际接收复读。见[预警与实测](../docs/PHASE_FIVE_PLATFORM.md)。
+
 ### 四元数插值补偿
 
 先核实源动作在相邻采样时刻之间适合按匀角速度沿短弧运动。若原动作有缓入缓出、跨越半圈的转动或未采到的峰值，需先检查源曲线并提高导出采样。接收端只知道导入键，无法推断丢失的路径。

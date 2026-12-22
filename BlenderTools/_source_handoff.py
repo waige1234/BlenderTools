@@ -9,7 +9,7 @@ from ._plans import digest
 from ._queries import _invalid
 from ._source_refine import refine
 from ._source_samples import capture, capture_extra
-from . import _source_hints, _source_local, _source_neighbors
+from . import _platform_risk, _source_hints, _source_local, _source_neighbors
 
 _STRIDE = 16
 _LIMITS = dict(angle_rad=pi, position_m=1e6, skin_m=1e6, shape=10.)
@@ -56,9 +56,9 @@ def _neighbours(keys, depth):
     return frames
 
 
-def _hint_times(rig, mesh, plan, clip):
+def _hint_times(rig, mesh, plan, clip, *, anchors=None):
     depth = plan["key_depth"]
-    keys, info = _source_hints.mapping(rig, mesh, plan, clip) if depth else (
+    keys, info = _source_hints.mapping(rig, mesh, plan, clip, anchors=anchors) if depth else (
         [], dict(count=0, pose=0, shape=0, examples=[]))
     frames = _neighbours(keys, depth) if keys else []
     minimum = (clip["end"]-clip["start"])*256+1+2*len(frames)
@@ -74,7 +74,15 @@ def _hint_times(rig, mesh, plan, clip):
 def review_budget(rig, mesh, plan):
     """预检只看键时刻，不切帧。三点曲率可能使最终开销高于下限。"""
     for clip in plan["clips"]:
-        _, _, info = _hint_times(rig, mesh, plan, clip)
+        anchors = {} if any(p.get("neighbors") == "PROTECT" for p in plan.get("adaptive", {}).values()) else None
+        _, hints, info = _hint_times(rig, mesh, plan, clip, anchors=anchors)
+        if anchors is not None:
+            report = _platform_risk.preflight(clip, hints, anchors)
+            clip["timing_risk"]["platform"] = report
+            if report["warnings"]:
+                plan["warnings"] = sorted(set(plan.get("warnings", [])) | set(report["warnings"]))
+                if plan.get("status") == "CLEAR":
+                    plan["status"] = "REVIEW"
         clip["key_hints"] = info
         if info["minimum_samples"] > plan["sample_limit"] and "SOURCE_SAMPLE_LIMIT" not in plan["blockers"]:
             plan["blockers"].append("SOURCE_SAMPLE_LIMIT")
@@ -124,7 +132,7 @@ def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, limi
     return [r for r in rows if r["frame"] not in extra], rows, holdout
 
 
-def collect(bpy, scene, layer, rig, mesh, plan):
+def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
     """在原时钟逐段求值。四档复用公共读数，保护档的额外邻点也计入同一总预算。"""
     outputs = {label: {} for label in plan["adaptive"]}
     protect = any(p.get("neighbors") == "PROTECT" for p in plan["adaptive"].values())
@@ -140,6 +148,7 @@ def collect(bpy, scene, layer, rig, mesh, plan):
         if not shape and any(row["shape"] for rows in (samples, held) for row in checked(rows)):
             raise QueryError("UNSUPPORTED_SOURCE", "非零形态须具备已绑定的动画通道")
         seed = None
+        ordinary = None
         for label, options in checked(plan["adaptive"].items()):
             if depth:
                 if seed is None:
@@ -158,17 +167,31 @@ def collect(bpy, scene, layer, rig, mesh, plan):
                             raise QueryError("UNSUPPORTED_SOURCE", "邻键处存在未绑定的非零形态")
                     clock = clip["timing_risk"]
                     guarded = options["neighbors"] == "PROTECT"
+                    comparison = None
+                    if guarded and platform_risks is not None:
+                        if ordinary is None:
+                            # 单独请求保护档时也要能比较普通修正。复用已采集读数，不输出对照动作。
+                            alt = dict(options, neighbors="CORRECT")
+                            alt_rows = _source_neighbors.select(ref, samples, sides, detail, seed,
+                                clock["source_rate"], clock["target_rate"], alt)[0]
+                            ordinary = [r["frame"] for r in alt_rows]
+                        comparison = (ordinary, platform_risks.setdefault(clip["name"], {}))
                     rows, report, after, triggers = _source_neighbors.select(
                         ref, samples, full if guarded else sides, detail, seed, clock["source_rate"],
-                        clock["target_rate"], options, held=held if guarded else None, holdout=holdout)
+                        clock["target_rate"], options, held=held if guarded else None, holdout=holdout,
+                        comparison=comparison)
+                    if options["neighbors"] == "CORRECT":
+                        ordinary = [r["frame"] for r in rows]
                     kept = sorted([r for r in samples if r["frame"]*8 % 1 == 0]+rows, key=lambda r: r["frame"])
                     review = _source_local._independent(ref, kept, held, range(len(kept)), options)
                     stats.update(neighbors=report, after=after, triggers=triggers, inserted=len(rows), independent=review)
                 guard = stats.get("neighbors", {}).get("guard")
                 if plan["require_independent"] and (not stats["independent"]["within"]
                         or guard and not (guard["holdout"]["within"] and guard["after"]["within"])):
+                    risk = (platform_risks or {}).get(clip["name"])
                     raise QueryError("SOURCE_RESIDUAL", "中点或独立时刻复核超限，未写交换文件",
-                                     clip=clip["name"], profile=label, options=options, stats=stats)
+                                     clip=clip["name"], profile=label, options=options, stats=stats,
+                                     **({"platform_risk": risk} if risk else {}))
             else:
                 indices, stats = refine(ref, samples, _STRIDE, options)
             if seed is None:

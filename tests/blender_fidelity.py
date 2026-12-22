@@ -19,7 +19,7 @@ from exchange_clip_timing import inspect_timing
 
 _CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
 _GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
-_SIDES = {"SIDES": "REDUCE", "GUARDED": "PROTECT"}
+_SIDES = {"SIDES": "REDUCE", "GUARDED": "PROTECT", "PLATFORM": "PROTECT"}
 _HINTS = ("HINT", "NEAR", *_SIDES)
 _ADAPTIVE = ("ADAPTIVE", "LOCAL", *_HINTS)
 _PRECISE = ("PRECISION", *_ADAPTIVE)
@@ -133,6 +133,10 @@ def _read(fmt, root, profile, name, clock, *, task):
 
     data.update(name=name, clock=clock, profile=profile, import_rate=rate, timing=timing, initial=measure())
     if profile == "dense" or intervals:
+        if task == "PLATFORM":
+            from blender_hint_fixture import platform_rate
+            data["case"] = expected["case"]
+            rate = platform_rate(data["case"], expected["handoff"]["meta"]["fps_base"])
         request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
                        filepath=str(path), fps=rate[0], fps_base=rate[1])
         if task == "NEAR":
@@ -227,7 +231,8 @@ def _exercise(fmt, root, source, case, task):
         for profile, n in profiles:
             plan = success(bt.plan_clip_exchange(**params, subdivisions=n))
             check(not plan["blockers"] and plan["guard"], plan["blockers"])
-            result = success(bt.export_clips(plan=plan, output=str(root/profile), keep=True, timeout=120))
+            result = success(bt.export_clips(plan=plan, output=str(root/profile), keep=True,
+                                             timeout=360 if task == "PLATFORM" else 120))
             receipt = result["receipt"]
             output = outputs[profile] = dict(plan=plan, files=receipt["files"])
             stack.callback(cleanup, output, receipt)
@@ -239,6 +244,14 @@ def _exercise(fmt, root, source, case, task):
                 output.update(preflights=preflights, handoff_risks=result["handoff_risks"])
             if task in _SIDES:
                 output["handoff_risks"] = result["handoff_risks"]
+            if task == "PLATFORM":
+                output["platform_risks"] = result["platform_risks"]
+                clip, = [c for c in plan["clips"] if c["name"] == "Return"]
+                scale, _ = fixture.PLATFORMS[case]
+                check(clip["reverse"] and clip["scale"] == scale
+                      and clip["action_range"] == [1+8/scale, 1], "NLA source mapping")
+                check((plan["request"]["receiver_fps"], plan["request"]["receiver_fps_base"])
+                      == fixture.platform_rate(case, scene.render.fps_base), "receiver clock")
             if task == "LOCAL" or task in _HINTS:
                 from exchange_local_metrics import times as local_times
                 output.update(refusal=refusal, measured={})
@@ -282,8 +295,11 @@ def _exercise(fmt, root, source, case, task):
                                     handoff=output.get("handoffs", {}).get(name), options=plan["receiver"]["options"])
                     if task in _ADAPTIVE:
                         expected["adaptive_handoffs"] = {k: v[name] for k, v in output["adaptive_handoffs"].items()}
+                    if task == "PLATFORM":
+                        expected["case"] = case
                     files._write(reader/"expected.json", expected)
-                    data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, 480 if rotation else 240,
+                    timeout = 900 if task == "PLATFORM" else 480 if rotation else 240
+                    data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, timeout,
                                       variant=":".join((task, profile, name, clock)))
                     check(data["build"] == bpy.app.build_hash.decode() and data["name"] == name, "wrong reader")
                     readers.append(dict(name=name, profile=profile, clock=clock, pid=data["pid"], elapsed_ms=ms))
@@ -297,7 +313,9 @@ def stage(mode, fmt, root, parts, *, task="FIDELITY"):
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
             return _read(fmt, root, *parts, task=task)
-        if task in _SIDES:
+        if task == "PLATFORM":
+            from blender_hint_fixture import PLATFORMS as allowed
+        elif task in _SIDES:
             allowed = (_SIDES[task],)
         elif task == "NEAR":
             allowed = ("CLOCKS",)

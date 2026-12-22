@@ -266,7 +266,7 @@ class _Fit:
         return counts
 
 
-def select(ref, probes, sides, detail, seed, source, target, options, *, held=None, holdout=None):
+def select(ref, probes, sides, detail, seed, source, target, options, *, held=None, holdout=None, comparison=None):
     """旧档不传中点。保护档将旧中点用于约束，留出点只在定稿后统计。"""
     mode = options["neighbors"]
     fit = _Fit(ref, probes, sides+held if mode == "PROTECT" else sides, source, target, options)
@@ -284,6 +284,10 @@ def select(ref, probes, sides, detail, seed, source, target, options, *, held=No
     selected = [fit.rows[i] for i in keys if i not in base]
     times = {row["frame"] for row in selected}
     after, report = fit.summary(keys)
+    if comparison is not None:
+        from ._platform_risk import compare
+        ordinary, output = comparison
+        output.update(compare(fit, keys, ordinary, probes, target/source))
     report.update(mode=mode, target_rate=target, seed=seed, total=2*len(probes)-1+len(sides),
                   added=sorted(times.difference(seed)), removed=len(set(seed)-times))
     return selected, report, after, fit.triggers(keys)

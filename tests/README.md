@@ -252,6 +252,16 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case
 - `corrected.reduce` 和 `reduce_odd` 固定为第十三批的全网格和绝对奇数半步。`all`、`odd` 纳入新档的中心。`bridges` 复查额外的斜坡采样时刻。`held_out` 仍对应 1,046 个原中点。`protect_holdout` 是保护档另留的复核点。`sides` 增加保护档的 `protect_removed`、`protect_kept`、`protect_added` 和 `protect_final` 分组。
 - `midpoint_changes` 在接收端逐帧对比初选。`violations` 统计任一指标新超限或原已超限且继续增大的中点数。各项的 `introduced`、`worsened`、`cleared` 分别统计新增、恶化和恢复达标数。`excess` 是相对原误差与容限较大者的最大超出量。参见[实测和限制](../docs/PHASE_FIVE_PROTECT.md)。
 
+## 第五阶段第十五批平台与中点冲突
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case P2_60 --format GLB --output ".local/reports/platform-glb-p2-60"
+```
+
+替换 Blender 路径，每个组合使用全新目录。`PH`、`P1`、`P2` 分别为反向 NLA 缩放 0.5、1、2，后接 `_30`、`_60`、`_120` 或 `_240`。30 档按源端 30 fps 和实读基数约 1.001 完全匹配，其他三档使用基数 1。导入请求固定为 60 fps，目标时钟只在校时副本中更改。First 使用活动动作，Return 使用指定缩放，形态键全程使用场景时间。四种格式均可运行。
+
+查看 `export.json` 的 `outputs.x8.plan.clips[].timing_risk.platform` 和 `outputs.x8.platform_risks`。在 `receipt.json` 的 `validation[片段名].platform` 查看逐点配对。`actual` 统计普通修正相对初选新超限或继续恶化的原中点，`preflight` 和 `handoff` 分别比较预检区间与交接预测。`tp`、`fp`、`fn`、`tn` 为命中、误报、漏报和正确排除。清单截断时未列出的时刻单计 `unknown`。`protection.violations` 检查保护后是否新生或加重超差，`remaining` 统计仍超过绝对容限的中点。`metrics` 按指标细分，位置取骨端和根位置误差的较大者，分开计算的原口径见 `separate`。详见[验收结果](../docs/PHASE_FIVE_PLATFORM.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

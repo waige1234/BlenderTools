@@ -36,7 +36,7 @@ def _scene_time(strip, frame):
     return float(t)
 
 
-def mapping(rig, mesh, plan, clip):
+def mapping(rig, mesh, plan, clip, *, anchors=None):
     """返回所有粗格外的场景帧和小型摘要。提示只安排实测，不从曲线复制值。"""
     check_time()
     ad = rig.animation_data
@@ -54,12 +54,28 @@ def mapping(rig, mesh, plan, clip):
             raise QueryError("STALE_PLAN", "动作或绑定槽已变化", owner=owner)
         low, high = sorted(bounds)
         seen, examples = set(), []
+        sign = -1 if bounds[0] > bounds[1] else 1
         for _, curve in _curves(binding.action, row["slot"]["handle"], None, None):
+            previous = None
             for point in checked(curve.keyframe_points):
                 co = point.co
                 frame = float(co.x if hasattr(co, "x") else co[0])
                 if not isfinite(frame):
                     raise QueryError("INVALID_RESULT", "动作键帧号必须有限")
+                if anchors is not None:
+                    # 只标出朝向变化区间的一侧，反向条带将动作左右互换。
+                    if previous and previous[0] < frame and (previous[1] != co[1]
+                            or previous[2] not in ("LINEAR", "CONSTANT")):
+                        for key, direction in ((previous[0], sign), (frame, -sign)):
+                            if not low <= key <= high:
+                                continue
+                            if key == bounds[0] or key == bounds[1]:
+                                t = start if key == bounds[0] else end
+                            else:
+                                t = _scene_time(nla, key) if nla is not None else key
+                            anchors.setdefault((owner, t, direction), dict(action_frame=key, path=curve.data_path,
+                                               index=curve.array_index, slot_handle=row["slot"]["handle"]))
+                    previous = frame, co[1], point.interpolation
                 if not low < frame < high:
                     continue
                 t = _scene_time(nla, frame) if nla is not None else frame

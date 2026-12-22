@@ -40,6 +40,21 @@ class SourceHints(unittest.TestCase):
             self.read(plan, index)
         self.assertEqual(error.exception.code, code)
 
+    def test_platform_includes_grid_keys_and_reverses_changing_sides(self):
+        self.part.scale, self.part.action_frame_end, self.part.use_reverse = 2., 5., True
+        bag = keys(self.part, 1, 2, 3, 5)
+        curve = bag.fcurves[0]
+        curve.keyframe_points = [NS(co=(t, v), interpolation="LINEAR") for t, v in
+                                 [(1., 0.), (2., 0.), (3., 1.), (5., 1.)]]
+        plan = self.plan()
+        anchors = {}
+        hints, _ = mapping(self.rig, self.body, plan, plan["clips"][1], anchors=anchors)
+        self.assertEqual(hints, [])
+        self.assertEqual(set(anchors), {("pose", 17., -1), ("pose", 15., 1)})
+        self.assertEqual(anchors["pose", 17., -1]["action_frame"], 2.)
+        self.assertEqual(anchors["pose", 15., 1]["slot_handle"], 1234)
+        self.assertEqual((self.scene.frame_current, self.scene.frame_subframe), (4, .25))
+
     def test_active_slot_all_keys_not_only_examples(self):
         frames = [3+i/4096 for i in range(1, 13)]
         bag = keys(self.ad, 1, 2, *frames, 4+1/128, 9)

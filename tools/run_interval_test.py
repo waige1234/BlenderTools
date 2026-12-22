@@ -23,13 +23,13 @@ GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
 SPANS = {"First": (1, 9), "Return": (11, 19)}
 
 
-def _check_clip(output, fmt, clip, original, n, *, reverse=False):
+def _check_clip(output, fmt, clip, original, n, *, reverse=False, reverse_scale=2):
     name = original["name"]
     start, end = SPANS[name]
     plan = output["plan"]
     require(all(clip[k] == original[k] for k in ("name", "kind", "action", "slot", "action_range", "scene_range"))
             and clip["scene_range"] == [start, end]
-            and clip["action_range"] == ([5, 1] if reverse and name == "Return" else [1, 9])
+            and clip["action_range"] == ([1+(end-start)/reverse_scale, 1] if reverse and name == "Return" else [1, 9])
             and clip["kind"] == ("ACTIVE" if name == "First" else "NLA")
             and clip["file_range"] == [start*n, end*n] and clip["sample_count"] == 8*n+1
             and clip["seconds"] == [t/plan["review"]["fps_effective"] for t in (start, end)],
@@ -48,7 +48,8 @@ def _check_clip(output, fmt, clip, original, n, *, reverse=False):
             and all(meta[k] == plan["review"][k] for k in ("fps", "fps_base")), "交接记录错误")
 
 
-def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases=fixture.CASES, reverse=False):
+def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases=fixture.CASES, reverse=False,
+            reverse_scale=2):
     fmt, outputs = src["format"], src["outputs"]
     require(src["ok"] and src["mode"] == "export" and src["restored"] and src["build"]
             and fmt in _SUFFIX and src["case"] in cases and outputs.keys() == grids.keys()
@@ -83,7 +84,7 @@ def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases
                     for k, v in output["files"].items()), "文件清单或回收异常")
         removed.extend(profile+"/"+k for k in clean["removed"])
         for clip, original in zip(plan["clips"], first["clips"], strict=True):
-            _check_clip(output, fmt, clip, original, n, reverse=reverse)
+            _check_clip(output, fmt, clip, original, n, reverse=reverse, reverse_scale=reverse_scale)
     return fps, sorted(removed)
 
 
