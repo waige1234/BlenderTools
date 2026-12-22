@@ -1,4 +1,4 @@
-"""比较八倍对照和源端补采。--case GUIDED 比较三个候选预算，CLOCKS 比较四个接收时钟。"""
+"""比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 验证削减和邻键补采。"""
 
 import argparse
 from datetime import datetime, timezone
@@ -52,16 +52,20 @@ def _within(row, limits):
 def _samples(handoff, expected, stats, options, source, grid=None):
     meta = handoff["meta"].copy()
     adaptive = meta.pop("adaptive")
+    sides = "neighbors" in options
+    if sides:
+        _helper("exchange_side_residual").check_model(source, adaptive)
     require(base._digest(handoff["meta"]) == handoff["digest"] and meta == expected["meta"]
             and adaptive["root"] == "Root" and adaptive["shape"] is True
             and adaptive["stride"] == (16 << grid["depth"] if grid else 16)
             and adaptive["options"] == options and stats == adaptive["stats"]
-            and stats["baseline"] == 65 and stats["probes"] == ((len(source["samples"])+1)//2 if grid else 1025)
+            and stats["baseline"] == 65 and stats["probes"] == (1047 if sides else
+                                                                (len(source["samples"])+1)//2 if grid else 1025)
             and sum(stats["triggers"].values()) == stats["inserted"] == len(adaptive["samples"])
             and stats["inserted"] <= options["max_keys"]
             and all(0 <= stats["after"][key] <= options[key] for key in stats["before"])
             and max(stats["model"].values()) < 1e-6, "源补采交接、模型或预算不符")
-    original = {row["frame"]: row for row in source["samples"][::2]}
+    original = {row["frame"]: row for row in (source["samples"] if sides else source["samples"][::2])}
     for sample in adaptive["samples"]:
         require(sample["frame"] in original, "新增键误用独立复核时刻")
         row = original[sample["frame"]]
@@ -72,7 +76,7 @@ def _samples(handoff, expected, stats, options, source, grid=None):
             a = source_metrics._quat(dict(rotation=sample["rotations"][name]))
             b = source_metrics._quat(row["pose"][name])
             require(2*source_metrics._arc(a, b)[1] < 1e-6, "交接与实测世界旋转不同")
-    if grid:
+    if grid and not sides:
         require(stats["local"] == {k: grid[k] for k in ("regions", "depth")}
                 and stats.get("hints", {}).get("frames", []) == grid.get("hints", [])
                 and stats["independent"]["within"] is True,
@@ -92,7 +96,7 @@ def _sections(start, audit):
                 adjacent=adjacent)
 
 
-def _measure(data, source, output, inputs, name, timing, start, end, grid=None, *, audit=None, clock=None):
+def _measure(data, source, output, inputs, name, timing, start, end, grid=None, *, audit=None, clock=None, sides=False):
     runs, results = data["variants"], {}
     limits = settings.LOCAL if grid else profiles
     declared = limits
@@ -101,6 +105,10 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
         sections = _sections(start, audit)
         declared = {"fine": settings.LOCAL["fine"]}
         limits = declared if clock else dict.fromkeys(("fine", "blind", "keys"), declared["fine"])
+        if sides:
+            limits = declared = settings.SIDES
+            sections.update(prior=set(hint_fixture.audit_times(start, end)),
+                            odd={t for t in audit if t*65536 % 2 == 1})
     require(output["plan"]["adaptive"] == declared and (grid or output["blocked"] == "SOURCE_BUDGET")
             and runs.keys() == limits.keys() | {"base"}
             and data["blocked"] == ["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"]
@@ -110,7 +118,7 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
     for label, run in runs.items():
         handoffs, stats = output["handoffs"], None
         if audit is not None:
-            control_grid = "fine" if clock else "blind"
+            control_grid = "audit" if sides else "fine" if clock else "blind"
             stats_grid = output["adaptive"][control_grid if label == "base" else label][name]
             grid = dict(stats_grid["local"], hints=stats_grid.get("hints", {}).get("frames", []))
         compare = partial(local_metrics.readings, **grid, audit=audit, sections=sections) if grid else _readings
@@ -120,7 +128,7 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
             handoffs = output["adaptive_handoffs"][label]
             stats = output["adaptive"][label][name]
             snapshot = source["snapshot"]
-            if audit is not None:
+            if audit is not None and not sides:
                 # 更密的复读只供验收。模型核算只使用该策略真正访问过的候选和中点。
                 used = set(local_metrics.times(start, end, **grid))
                 snapshot = dict(snapshot, samples=[r for r in snapshot["samples"] if r["frame"] in used])
@@ -140,6 +148,8 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
             subsets.extend(sections)
         within = {k: _within(actual[k], limits[label]) if stats and actual[k] else None for k in subsets}
         results[label] = dict(keys=keys, model=stats, corrected=actual, within=within, restored=True, **status)
+    if sides:
+        _sides(data, source, output, name, start, end, results)
     return results
 
 
@@ -208,10 +218,58 @@ def _hint_source(output, name, original, start, end, *, clocks=False):
     return source, audit
 
 
+def _side_source(output, name, original, start, end):
+    plan = output["plan"]
+    clip, = [c for c in plan["clips"] if c["name"] == name]
+    refusal = dict(limit=2093, blockers=[], code="SOURCE_SAMPLE_LIMIT", written=False, restored=True)
+    require(not plan["require_independent"] and output["blocked"] == "SOURCE_SAMPLE_LIMIT"
+            and output["refusal"] == refusal and (plan["key_depth"], plan["sample_limit"]) == (3, 3456)
+            and clip["key_hints"]["minimum_samples"] == 2093 and clip["key_hints"]["neighbor_reserve"] == 1664
+            and clip["timing_risk"]["target_rate"] == 60 and (start == 1 or clip["reverse"] and clip["scale"] == 2),
+            "邻点预算或动作映射不符")
+    rows = output["measured"][name]
+    prior = set(hint_fixture.audit_times(start, end))
+    legacy = [r for r in rows if r["frame"] in prior]
+    require([r for r in legacy if r["frame"]*256 % 1 == 0] == original["snapshot"]["samples"],
+            "两侧复读改变原网格")
+    hint_fixture.validate_source("REDUCE", dict(original["snapshot"], samples=legacy), sample_times=sorted(prior))
+    centers = {start+i/8 for i in range(65)}
+    for handoffs in output["adaptive_handoffs"].values():
+        centers.update(p["frame"] for p in handoffs[name]["meta"]["adaptive"]["samples"])
+    audit = _helper("exchange_side_metrics").audit_times(start, end, centers)
+    require([r["frame"] for r in rows] == audit, "未复读各组完整邻域")
+    return dict(original, snapshot=dict(original["snapshot"], samples=rows)), audit
+
+
+def _sides(data, source, output, name, start, end, results):
+    side_metrics = _helper("exchange_side_metrics")
+    times = {k: {p["frame"] for p in h[name]["meta"]["adaptive"]["samples"]}
+             for k, h in output["adaptive_handoffs"].items()}
+    seed, kept, corrected = (times[k] for k in ("audit", "prune", "correct"))
+    reference = output["adaptive"]["audit"][name]
+    require(kept < seed and kept < corrected and corrected & seed == kept, "缺少削减、补采或跨档一致性")
+    groups = dict(original=[start+i/8 for i in range(65)], seed=seed, removed=seed-kept, kept=kept,
+                  added=corrected-kept, final=corrected)
+    groups["common"] = set(groups["original"]) | seed | corrected
+    for label, result in results.items():
+        run = data["variants"][label]
+        if label != "base":
+            stats = result["model"]
+            info = stats["neighbors"]
+            require(info["seed"] == sorted(seed) and info["total"] == reference["neighbors"]["total"]
+                    and all(stats[k] == reference[k] for k in ("hints", "local", "before", "probes"))
+                    and run["plan"]["timing"]["adaptive"]["timing_risk"] == output["handoff_risks"][label][name],
+                    "各档选点起点、求值预算或接收键距不符")
+        result["sides"] = side_metrics.verify(source, run, groups)
+        require(result["sides"]["common"]["odd"]["count"] == result["corrected"]["odd"]["frames"],
+                "独立半步时刻不符")
+
+
 def verify(folder, src):
     """从源、原始导入和每组保持期间的读数重算。保真不通过的样本仍保留损耗。"""
     clocks = src["case"] == "CLOCKS"
-    guided = clocks or src["case"] == "GUIDED"
+    sides = src["case"] == "REDUCE"
+    guided = clocks or sides or src["case"] == "GUIDED"
     sample = hint_fixture if guided else fixture
     fps, removed = intervals._source(folder, src, grids={"x8": 8}, reverse=guided,
                                      validate=sample.validate_source, cases=sample.CASES)
@@ -233,7 +291,10 @@ def verify(folder, src):
         timing = base._timing(data["timing"], src["format"], start, end, fps, 8)
         grid = audit = None
         if guided:
-            original, audit = _hint_source(output, name, original, start, end, clocks=clocks)
+            if sides:
+                original, audit = _side_source(output, name, original, start, end)
+            else:
+                original, audit = _hint_source(output, name, original, start, end, clocks=clocks)
             grid = dict(depth=3, regions=[])
             initial = local_metrics.readings(original, data["initial"], start, end, **grid, audit=audit)
         elif "local_depth" in output["plan"]:
@@ -249,14 +310,14 @@ def verify(folder, src):
             results = _helper("exchange_near_review").verify(output, name, data, measure)
             validation[name] = dict(initial=initial, timing=timing, clocks=results)
         else:
-            results = _measure(data, original, output, inputs, name, timing, start, end, grid, audit=audit)
+            results = _measure(data, original, output, inputs, name, timing, start, end, grid, audit=audit, sides=sides)
             validation[name] = dict(initial=initial, timing=timing, variants=results)
     return dict(format=src["format"], case=src["case"], build=src["build"], processes=pids,
                 validation=validation, removed=removed)
 
 
 def run(blender, output, fmt, case, *, timeout=1200, local=False):
-    if (fmt not in _SUFFIX or case not in (*fixture.CASES, "GUIDED", "CLOCKS")
+    if (fmt not in _SUFFIX or case not in (*fixture.CASES, "GUIDED", "CLOCKS", "REDUCE")
             or type(timeout) is not int or type(local) is not bool
             or not 1 <= timeout <= 3600):
         raise ValueError("格式、样本或超时无效")
@@ -266,7 +327,7 @@ def run(blender, output, fmt, case, *, timeout=1200, local=False):
     (root/"assets").mkdir()
     started = datetime.now(timezone.utc).isoformat()
     base._write(root/"start.json", dict(utc=started, fmt=fmt, case=case))
-    task = {"GUIDED": "HINT", "CLOCKS": "NEAR"}.get(case, "LOCAL" if local else "ADAPTIVE")
+    task = {"GUIDED": "HINT", "CLOCKS": "NEAR", "REDUCE": "SIDES"}.get(case, "LOCAL" if local else "ADAPTIVE")
     src, ms = _stage(exe, root, "export", fmt, 1, timeout, variant=task+":"+case)
     base._write(root/"elapsed.json", dict(ms=ms))
     result = dict(verify(root, src), started_utc=started, elapsed_ms=ms)
@@ -280,7 +341,7 @@ if __name__ == "__main__":
     parser.add_argument("--blender", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--format", choices=_SUFFIX, required=True)
-    parser.add_argument("--case", choices=(*fixture.CASES, "GUIDED", "CLOCKS"), required=True)
+    parser.add_argument("--case", choices=(*fixture.CASES, "GUIDED", "CLOCKS", "REDUCE"), required=True)
     parser.add_argument("--local", action="store_true", help="三级局部加密，独立复核通过后导出")
     args = parser.parse_args()
     result = run(args.blender, args.output, args.format, args.case, local=args.local)

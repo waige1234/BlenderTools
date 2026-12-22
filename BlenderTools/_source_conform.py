@@ -74,6 +74,11 @@ def _times(meta, grid, samples):
     origin, step = grid["target_range"][0], grid["target_step"]
     previous, times = origin, []
     hints = set(meta["adaptive"].get("stats", {}).get("hints", {}).get("frames", ()))
+    sides = meta["adaptive"].get("stats", {}).get("neighbors")
+    if sides:
+        if sides["target_rate"] != grid["target_rate"]:
+            raise QueryError("FRAME_PRECISION", "邻键方案须使用预检时的目标有效帧率")
+        hints.update(sides["added"])
     if len(samples) > _MAX_SAMPLES:
         raise QueryError("ADAPTIVE_SAMPLES", "补采时刻数超过上限")
     for point in checked(samples):

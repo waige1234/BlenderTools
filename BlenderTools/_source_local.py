@@ -89,7 +89,7 @@ def _independent(ref, samples, held, keys, options):
     current = 0
     for i, row in checked(enumerate(held)):
         # 两个候选点之间的中点不一定是两个保留键之间的中点。
-        if i == keys[current+1]:
+        while row["frame"] > samples[keys[current+1]]["frame"]:
             current += 1
         lo, hi = keys[current], keys[current+1]
         error = _error(rest, root, samples[lo], samples[hi], rotations[lo], rotations[hi], row, measured[i])

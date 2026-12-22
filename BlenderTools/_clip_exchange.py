@@ -234,6 +234,9 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     分别检查骨架和形态原键。以源场景帧报告两端近键求值半径、投影舍入和单精度半间距。
     半径按本机构建约 0.0001 动作帧估算，占键距至少 1% 时提示。舍入风险另计。
     这些提示不会切帧、阻止导出或改变接收时钟。交接后仍需按实际接收设置复读形变。
+    同时启用 key_depth 和 receiver_fps 时，各 adaptive 档可用相同容限和键数预算指定
+    neighbors 为 AUDIT、PRUNE 或 CORRECT。共用原键和初选补采两侧的额外读数，计入
+    sample_limit。分别仅检查、削减冗余补采、再按接收时钟局部修正。独立中点不参与选键。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
                    gltf_native_axes=gltf_native_axes)
@@ -263,6 +266,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
         _invalid("receiver_fps", "请指定有效的接收帧率和基数")
     else:
         request.update(receiver_fps=receiver_fps, receiver_fps_base=receiver_fps_base)
+    if any("neighbors" in p for p in request.get("adaptive", {}).values()) and (not key_depth or receiver_fps is None):
+        _invalid("adaptive", "邻键复核须同时启用 key_depth 并指定 receiver_fps")
 
     def read():
         result = prepare()
@@ -419,6 +424,8 @@ def export_clips(*, plan, output, keep=False):
     开启源端补采时查看 adaptive 各档误差，保留时可改用 adaptive_handoffs[档名][片段名]。
     local_depth 非零时查看每档每段的 local.regions 与 independent.peak、frames、within。
     同时指定 receiver_fps 时，handoff_risks 按档名和片段名提示实选补采的目标键距与舍入风险。
+    启用 neighbors 后查看 adaptive 各档的 neighbors，含初选、削减数、局部新增时刻、实际预算、
+    按目标时钟估算的峰值和均方根。独立中点仍按源时间连续插值复核，接收形变需要另测。
     补采不改变原文件的均匀采样。仅支持纯平移单根、一级旋转叶骨、线性蒙皮和至多一个相对形态。
     """
     if type(keep) is not bool or type(output) is not str or not output or not Path(output).is_absolute():

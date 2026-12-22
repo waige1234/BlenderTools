@@ -231,6 +231,16 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --form
 - 每种格式独立导出两段并分别在新进程导入。每段在同一份导入上逐次切换四种最终时钟。每个时钟各做仅校时和恢复叶骨的 `base`、另加三级补采的 `fine`。每次都验证预演、保留、恢复和冲突。每段使用相同的 2,557 个复读时刻。
 - `tools.run_adaptive_test.verify(folder, src)` 接受运行目录和读入的 `export.json`。结果 `validation[片段名].clocks[时钟]` 包含预警、实际插键和两组形变。`decomposition` 在同一组接收键值下分开比较时间、直接曲线和局部通道。[分解实现](exchange_near_metrics.py)与[实测解释](../docs/PHASE_FIVE_NEAR.md)。
 
+## 第五阶段第十三批固定预算与邻键修正
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case REDUCE --format GLB --output ".local/reports/reduce-glb"
+```
+
+替换可执行文件路径。对 `FBX`、`GLTF`、`GLB`、`USD` 分别指定全新的输出目录。每次运行一个隔离导出进程和两个独立复读进程。每段在 60 fps 下比较只校时与恢复叶骨、保持初选、削减、削减后局部补采四种结果。选择预算每段 3,456 个时刻，新增上限 40。测量用 `require_independent=False` 以保留超限组，常规交付应开启独立复核。
+
+从 `receipt.json` 读取 `validation[片段名].variants`。核对 `keys`、`restored` 和 `model.neighbors`。`base` 没有补采模型。`corrected.prior` 复现上批网格，`held_out` 检查旧中点，`odd` 检查从未参与选点的奇数半步。`sides` 以全部方案相同的中心分组，`original` 为八倍原键，`seed` 为初选，`removed` 与 `kept` 为试删结果，`added` 为修正阶段新增，`final` 为修正后的所有补采，`common` 为全部中心的并集。每组分别查看 `left`、`right`、`odd_left`、`odd_right` 的峰值、帧号和均方根。见[复读与恢复验收](../docs/PHASE_FIVE_REDUCE.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

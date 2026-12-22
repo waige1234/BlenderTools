@@ -11,7 +11,7 @@ _spec.loader.exec_module(axes)
 check = axes._check
 
 # 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
-CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093)}
+CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093), "REDUCE": (3, 3456)}
 WIDTH = 7/4096
 
 
@@ -26,6 +26,16 @@ def audit_times(start, end):
     for left in windows(start):
         times.update(left+j/32768 for j in range(257))
     return sorted(times)
+
+
+def side_times(start, end, handoffs):
+    """所有方案在同一组原键和新增键附近复读，删掉的旧补采键仍保留作比较。"""
+    from exchange_side_metrics import audit_times as side_audit
+
+    centers = {start+i/8 for i in range(8*(end-start)+1)}
+    for handoff in handoffs.values():
+        centers.update(row["frame"] for row in handoff["meta"]["adaptive"]["samples"])
+    return side_audit(start, end, sorted(centers))
 
 
 def _rewrite(curve, extra, reverse):

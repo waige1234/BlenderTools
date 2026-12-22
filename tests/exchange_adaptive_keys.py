@@ -60,6 +60,10 @@ def _frames(meta, timing):
     _check(type(stride) is int and stride == 16 << local["depth"] and stats["baseline"] == timing["count"]
            and stats["probes"] == (timing["count"]-1)*16+1+len(dense)*(stride-16)+len(hints),
            "源端探测间隔或数量无效")
+    if "neighbors" in stats:
+        sides = stats["neighbors"]
+        _check(sides["target_rate"] == timing["target_rate"], "邻键时钟不符")
+        hints.update(sides["added"])
     _check(stats["inserted"] == len(samples) == sum(stats["triggers"].values()) <= options["max_keys"]
            and all(0 <= stats["after"][key] <= options[key]
                    for key in ("angle_rad", "position_m", "skin_m", "shape")), "源端补采数量、预算或余量不符")

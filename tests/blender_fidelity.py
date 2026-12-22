@@ -19,7 +19,7 @@ from exchange_clip_timing import inspect_timing
 
 _CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
 _GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
-_HINTS = ("HINT", "NEAR")
+_HINTS = ("HINT", "NEAR", "SIDES")
 _ADAPTIVE = ("ADAPTIVE", "LOCAL", *_HINTS)
 _PRECISE = ("PRECISION", *_ADAPTIVE)
 
@@ -115,6 +115,9 @@ def _read(fmt, root, profile, name, clock, *, task):
         from exchange_local_metrics import times as local_times
         grid = expected["adaptive_handoffs"]["fine"]["meta"]["adaptive"]["stats"]["local"]
         times = local_times(start, end, **grid)
+    elif task == "SIDES":
+        from blender_hint_fixture import side_times
+        times = side_times(start, end, expected["adaptive_handoffs"])
     elif task in _HINTS:
         from blender_hint_fixture import audit_times
         times = audit_times(start, end)
@@ -136,7 +139,8 @@ def _read(fmt, root, profile, name, clock, *, task):
             compare_clocks(data, request, expected, rig, mesh, measure, _conform)
         elif task in _ADAPTIVE:
             from blender_adaptive import compare
-            compare(data, request, expected, rig, mesh, measure, _conform, local=task == "LOCAL", hints=task == "HINT")
+            compare(data, request, expected, rig, mesh, measure, _conform, local=task == "LOCAL",
+                    hints=task in _HINTS, sides=task == "SIDES")
         elif rotation:
             from blender_rotation import compare
             check(profile == "x8", "rotation grid")
@@ -193,7 +197,10 @@ def _exercise(fmt, root, source, case, task):
         fixture.validate_source(case, before["snapshot"])
     params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
     del params["root_bone"]
-    if task in _HINTS:
+    if task == "SIDES":
+        from blender_adaptive import prepare_sides
+        refusal = prepare_sides(params, root, measure, before)
+    elif task in _HINTS:
         refusal = fixture.prepare(params, case, root)
         if task == "NEAR":
             from blender_near import prepare_clocks
@@ -229,17 +236,28 @@ def _exercise(fmt, root, source, case, task):
             if task == "NEAR":
                 check(plan == preflights["60"] and result["clips"] == plan["clips"], "clock review changed")
                 output.update(preflights=preflights, handoff_risks=result["handoff_risks"])
+            if task == "SIDES":
+                output["handoff_risks"] = result["handoff_risks"]
             if task == "LOCAL" or task in _HINTS:
                 from exchange_local_metrics import times as local_times
                 output.update(refusal=refusal, measured={})
                 for clip in CLIPS:
-                    grid = output["adaptive"]["fine"][clip["name"]]["local"]
-                    times = (fixture.audit_times(clip["start"], clip["end"]) if task in _HINTS
-                             else local_times(clip["start"], clip["end"], **grid))
+                    start, end, name = clip["start"], clip["end"], clip["name"]
+                    if task == "LOCAL":
+                        times = local_times(start, end, **output["adaptive"]["fine"][name]["local"])
+                    elif task == "SIDES":
+                        handoffs = {k: v[name] for k, v in output["adaptive_handoffs"].items()}
+                        times = fixture.side_times(start, end, handoffs)
+                    else:
+                        times = fixture.audit_times(start, end)
                     reading = sample.measure(fmt, rig, mesh, times=times, all_bones=True, precision=True)
                     if task in _HINTS:
-                        fixture.validate_source(case, reading["snapshot"], sample_times=times)
-                    output["measured"][clip["name"]] = reading["snapshot"]["samples"]
+                        # 既有解析运动只覆盖旧网格。额外两侧的读数直接取自求值场景。
+                        audit = fixture.audit_times(start, end)
+                        wanted = set(audit)
+                        rows = [r for r in reading["snapshot"]["samples"] if r["frame"] in wanted]
+                        fixture.validate_source(case, dict(reading["snapshot"], samples=rows), sample_times=audit)
+                    output["measured"][name] = reading["snapshot"]["samples"]
             if n:
                 output["handoffs"] = result["handoffs"]
             if task == "HINT":
@@ -278,7 +296,9 @@ def stage(mode, fmt, root, parts, *, task="FIDELITY"):
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
             return _read(fmt, root, *parts, task=task)
-        if task == "NEAR":
+        if task == "SIDES":
+            allowed = ("REDUCE",)
+        elif task == "NEAR":
             allowed = ("CLOCKS",)
         elif task == "HINT":
             allowed = ("GUIDED",)

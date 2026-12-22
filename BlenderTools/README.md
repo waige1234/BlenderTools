@@ -724,6 +724,38 @@ if reply["ok"]:
 - `INSERT_PRECISION_RISK` 与 `precision` 提醒存储偏移超过 0.0001 目标帧或间隔不超过 0.0001 帧。接收端仍会检查实际网格和补采键，精度不足时以 `FRAME_PRECISION` 拒绝。
 - 源端的风险报告不会阻断导出。建议在交接前检查新增键和原键的两侧，按实际目标时钟复读骨尾、根位移、形态和蒙皮。加密会引入新的近键区间。阈值是本批筛查用的经验设置，[四格式实测](../docs/PHASE_FIVE_NEAR.md)给出适用范围。
 
+### 固定预算的邻键修正
+
+在开启源键提示并知道目标时钟后，可用 `neighbors` 选择是否削减补采和修正残差。省略该项时沿用原选键逻辑。下面的三档可同时比较，也可以只请求其中一档。
+
+```python
+import BlenderTools as bt
+
+limits = dict(angle_rad=.0002, position_m=.000002, skin_m=.000002,
+              shape=.0002, max_keys=40)
+profiles = {mode.lower(): dict(limits, neighbors=mode)
+            for mode in ("AUDIT", "PRUNE", "CORRECT")}
+reply = bt.plan_clip_exchange(
+    format="GLB", clips=[dict(name="First", start=1, end=9)],
+    subdivisions=8, adaptive=profiles, local_depth=3, key_depth=3,
+    sample_limit=3456, receiver_fps=60, require_independent=True, timeout=60)
+if reply["ok"]:
+    plan = reply["data"]
+    print(plan["blockers"], [clip.get("key_hints") for clip in plan["clips"]])
+```
+
+| 模式 | 返回的补采方案 |
+| --- | --- |
+| `AUDIT` | 保留原选点结果，估算接收时钟下原键和初选键两侧的残差。 |
+| `PRUNE` | 依时间顺序试删初选补采。保护八倍原键和已入选的格外源键。合并后复核候选、邻点峰值和按容限归一化的误差。 |
+| `CORRECT` | 先执行相同的削减，再从共同采集的邻点中试加单点或同侧成对点，优先选择每个新增时刻带来较大误差降幅的方案。 |
+
+- 需要 `subdivisions=8`、`local_depth`、`key_depth` 和 `receiver_fps`。同次请求中的各档都要给出 `neighbors`，四项容限和 `max_keys` 须一致。初选和最终的补采时刻都不能超过 `max_keys`。修正可以使用剩余额度，最终键数可能超过初选。
+- `sample_limit` 计每段不同的源求值时刻。`key_hints.minimum_samples` 是候选与中点的最低开销。`neighbor_reserve` 是额外邻点开销上界，曲率加密另计。实际读数去重后超限时返回 `SOURCE_SAMPLE_LIMIT`，不会截掉部分邻域继续写文件。
+- 导出后查 `adaptive[档名][片段名].neighbors`。`seed` 和 `added` 是初选及局部新增源帧，`removed` 是削减数。`count` 是额外邻点数，`total` 包含原候选、独立中点和邻点。`peak`、`rms`、`within` 只描述这些邻点在目标时钟模型下的结果。`triggers` 按省略每个最终补采键时该处相对容限最大的误差项计数。
+- `require_independent=True` 仍检查各档原独立中点，超限时以 `SOURCE_RESIDUAL` 阻断导出。`False` 允许带超差报告的对照实验。中点和额外邻点的评估方式不同，交付前要分别检查并复读实际形变。
+- 将选定的 `adaptive_handoffs[档名][片段名]` 与对应文件一起交接。`plan_clip_conform` 必须指定相同的目标有效帧率，换钟须重新规划。写入仅面向通过检查的后台动作副本，仍用 `restore_clip` 和 `restore_exchange` 分别恢复。见[四格式实测与局限](../docs/PHASE_FIVE_REDUCE.md)。
+
 ### 四元数插值补偿
 
 先核实源动作在相邻采样时刻之间适合按匀角速度沿短弧运动。若原动作有缓入缓出、跨越半圈的转动或未采到的峰值，需先检查源曲线并提高导出采样。接收端只知道导入键，无法推断丢失的路径。

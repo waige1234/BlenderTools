@@ -9,7 +9,7 @@ from ._plans import digest
 from ._queries import _invalid
 from ._source_refine import refine
 from ._source_samples import capture, capture_extra
-from . import _source_hints, _source_local
+from . import _source_hints, _source_local, _source_neighbors
 
 _STRIDE = 16
 _LIMITS = dict(angle_rad=pi, position_m=1e6, skin_m=1e6, shape=10.)
@@ -20,7 +20,8 @@ def _number(value):
 
 
 def _options(row):
-    return (type(row) is dict and row.keys() == _LIMITS.keys() | {"max_keys"}
+    return (type(row) is dict and row.keys()-{"neighbors"} == _LIMITS.keys() | {"max_keys"}
+            and ("neighbors" not in row or row["neighbors"] in _source_neighbors.MODES)
             and type(row["max_keys"]) is int and 0 <= row["max_keys"] <= 256
             and all(_number(row[k]) and 1e-6 <= row[k] <= limit for k, limit in _LIMITS.items()))
 
@@ -31,6 +32,11 @@ def profiles(value, subdivisions):
             or len({name.lower() for name in value}) != len(value)):
         _invalid("adaptive", "须配合 subdivisions=8 提供 1 至 4 档，逐档指定 angle_rad、position_m、"
                  "skin_m、shape 的正容限及 0 至 256 的整数 max_keys")
+    if any("neighbors" in row for row in value.values()):
+        first = next(iter(value.values()))
+        if any("neighbors" not in row or any(row[k] != first[k] for k in (*_LIMITS, "max_keys"))
+               for row in value.values()):
+            _invalid("adaptive", "对照邻键时各档均须指定 neighbors 并共用容限与键数预算")
     return {name: row.copy() for name, row in value.items()}
 
 
@@ -56,6 +62,11 @@ def _hint_times(rig, mesh, plan, clip):
         [], dict(count=0, pose=0, shape=0, examples=[]))
     frames = _neighbours(keys, depth) if keys else []
     minimum = (clip["end"]-clip["start"])*256+1+2*len(frames)
+    if plan.get("adaptive"):
+        options = next(iter(plan["adaptive"].values()))
+        if "neighbors" in options:
+            # 初选前未知去重后的额外时刻数。单列上界，不把预留量当成最低费用。
+            info["neighbor_reserve"] = 16*((clip["end"]-clip["start"])*8+options["max_keys"])
     return keys, frames, dict(info, minimum_samples=minimum)
 
 
@@ -97,6 +108,16 @@ def _additional(frames, start, strides):
     return [t for t in checked(frames) if t*8*strides[int((t-start)*8)] % 1]
 
 
+def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, limit):
+    frames = _source_neighbors.grid(clip["start"], clip["end"], seed,
+                                    (r["frame"] for r in probes), (r["frame"] for r in held))
+    used = len(probes)+len(held)
+    if used+len(frames) > limit:
+        raise QueryError("SOURCE_SAMPLE_LIMIT", "初选后邻键读数超过片段预算，未写文件",
+                         clip=clip["name"], samples=used+len(frames), limit=limit)
+    return capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, used, irregular=True) if frames else []
+
+
 def collect(bpy, scene, layer, rig, mesh, plan):
     """在场景原时钟上逐段求值。同段的所有容限使用完全相同的源读数。"""
     outputs = {label: {} for label in plan["adaptive"]}
@@ -111,24 +132,40 @@ def collect(bpy, scene, layer, rig, mesh, plan):
         shape = plan["reference"]["shape_animated"]
         if not shape and any(row["shape"] for rows in (samples, held) for row in checked(rows)):
             raise QueryError("UNSUPPORTED_SOURCE", "非零形态须具备已绑定的动画通道")
+        seed = None
         for label, options in checked(plan["adaptive"].items()):
             if depth:
-                indices, stats = _source_local.select(ref, samples, held, strides, options,
-                                                      hints=detail["frames"] if detail else ())
+                if seed is None:
+                    indices, initial = _source_local.select(ref, samples, held, strides, options,
+                                                            hints=detail["frames"] if detail else ())
+                stats = initial.copy()
                 stats["local"] = grid
                 if detail:
                     stats["hints"] = detail
+                if "neighbors" in options:
+                    if seed is None:
+                        seed = [samples[i]["frame"] for i in indices]
+                        sides = _side_grid(bpy, scene, layer, rig, mesh, clip, ref, samples, held, seed, detail["limit"])
+                        if not shape and any(row["shape"] for row in sides):
+                            raise QueryError("UNSUPPORTED_SOURCE", "邻键处存在未绑定的非零形态")
+                    clock = clip["timing_risk"]
+                    rows, report, after, triggers = _source_neighbors.select(
+                        ref, samples, sides, detail, seed, clock["source_rate"], clock["target_rate"], options)
+                    kept = sorted([r for r in samples if r["frame"]*8 % 1 == 0]+rows, key=lambda r: r["frame"])
+                    review = _source_local._independent(ref, kept, held, range(len(kept)), options)
+                    stats.update(neighbors=report, after=after, triggers=triggers, inserted=len(rows), independent=review)
                 if plan["require_independent"] and not stats["independent"]["within"]:
                     raise QueryError("SOURCE_RESIDUAL", "独立时刻复核超限，未写交换文件",
                                      clip=clip["name"], profile=label, options=options, stats=stats)
             else:
                 indices, stats = refine(ref, samples, _STRIDE, options)
-            count += len(indices)*(3+4*(len(ref["bones"])-1)+int(shape))
+            if seed is None:
+                rows = [samples[i] for i in indices]
+            count += len(rows)*(3+4*(len(ref["bones"])-1)+int(shape))
             if count > 32768:
                 raise QueryError("SOURCE_BUDGET", "本次交接补采标量键合计超过 32768")
             selected = []
-            for i in checked(indices):
-                row = samples[i]
+            for row in checked(rows):
                 rotations = {k: v for k, v in row["rotations"].items() if k != root}
                 selected.append(dict(frame=row["frame"], root=row["root"], rotations=rotations, shape=row["shape"]))
             outputs[label][clip["name"]] = dict(root=root, shape=shape, stride=_STRIDE << depth, options=options,
@@ -209,6 +246,8 @@ def _stats(stats, base, count, options, probes):
         fields.update(("local", "independent"))
         if "hints" in stats:
             fields.add("hints")
+    if "neighbors" in options:
+        fields.add("neighbors")
     if stats.keys() != fields:
         return False
     for key, target in (("inserted", count), ("baseline", base), ("probes", probes)):
@@ -253,6 +292,11 @@ def valid(meta):
             or base > 2049 or len(rows)*(3+4*len(leaves)+int(data["shape"])) > 32768
             or not _stats(data["stats"], base, len(rows), data["options"], probes)):
         return False
+    if "neighbors" in data["options"]:
+        added = _source_neighbors.validate(meta, active, hints)
+        if added is None:
+            return False
+        hints = hints | added
     previous = meta["start"]
     for item in checked(rows):
         if type(item) is not dict or item.keys() != {"frame", "root", "shape", "rotations"}:
