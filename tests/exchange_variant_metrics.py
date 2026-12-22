@@ -30,7 +30,7 @@ def _errors(a, b):
                 length=abs(a["length"]-b["length"]), direction=_clip._angle(a["axis"], b["axis"]))
 
 
-def _prepare(data, start, end, received, ticks=4):
+def _prepare(data, start, end, received, ticks=4, *, source_times=None):
     snap = data["snapshot"]
     if any(_finite(snap[k]) <= 0 for k in ("fps", "fps_base", "scale")):
         raise ValueError("帧率、基数和单位比例必须为正")
@@ -51,12 +51,13 @@ def _prepare(data, start, end, received, ticks=4):
             for value in uv:
                 _finite(value)
     rows = snap["samples"]
-    if len(rows) != ticks*(end-start)+1:
+    if len(rows) != (len(source_times) if source_times is not None else ticks*(end-start)+1):
         raise ValueError("片段须按指定网格采样且包含首尾")
     samples = []
     for i, row in enumerate(rows):
         t = _finite(row["frame"])
-        if t != start+i/ticks or row["pose"].keys() != bones.keys() or len(row["vertices"]) != n:
+        expected = source_times[i] if source_times is not None else start+i/ticks
+        if t != expected or row["pose"].keys() != bones.keys() or len(row["vertices"]) != n:
             raise ValueError("帧序、逐骨姿势或求值点数不符")
         if received:
             t = _finite(row.get("received_frame", t))
@@ -91,9 +92,13 @@ def _group(rows, physical, names):
     return dict(frames=len(rows), peaks=peaks, bones=bones, **maxima)
 
 
-def _compare(src, dst, start, end, *, ticks=4, subsets=None):
-    a, fps, left = _prepare(src, start, end, False, ticks)
-    b, received_fps, right = _prepare(dst, start, end, True, ticks)
+def _compare(src, dst, start, end, *, ticks=4, subsets=None, source_times=None):
+    if source_times is not None:
+        if (len(source_times) < 2 or source_times[0] != start or source_times[-1] != end
+                or any(_finite(x) >= _finite(y) for x, y in zip(source_times, source_times[1:]))):
+            raise ValueError("局部探测时刻须递增且包含片段首尾")
+    a, fps, left = _prepare(src, start, end, False, ticks, source_times=source_times)
+    b, received_fps, right = _prepare(dst, start, end, True, ticks, source_times=source_times)
     if left.keys() != right.keys():
         raise ValueError("两端骨名不一致，不能猜测分支对应关系")
     # 只沿用静止顶点对应和物理坐标结果，不能对运动再拟合轴向或缩放。
@@ -119,9 +124,10 @@ def _compare(src, dst, start, end, *, ticks=4, subsets=None):
         travel = dist(_clip._difference(px["Root"]["head"], x0), _clip._difference(py["Root"]["head"], y0))
         rows.append(dict(frame=x["frame"], received_frame=y["frame"], travel=travel,
                          bones={name: _errors(px[name], py[name]) for name in left}))
+    # 局部探测会改变后续整帧在列表中的下标，须和物理坐标比较一样按源帧号分组。
     groups = dict(all=_group(rows, physical["all"], left),
-                  integer=_group(rows[::ticks], physical["integer"], left),
-                  fractional=_group([r for i, r in enumerate(rows) if i % ticks], physical["subframe"], left))
+                  integer=_group([r for r in rows if r["frame"] % 1 == 0], physical["integer"], left),
+                  fractional=_group([r for r in rows if r["frame"] % 1], physical["subframe"], left))
     if subsets:
         # 各子集复用整段的静止顶点对应和上述逐骨、位移读数，不再单独拟合或改变时间原点。
         points = [_scaled._transform(s, s["scale"])["samples"] for s in (a, b)]

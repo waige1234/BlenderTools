@@ -4,6 +4,7 @@ from math import dist, hypot, isfinite
 
 from ._core import QueryError, checked, check_time, recovery_scope
 from ._exchange_plan import _local
+from ._keyframe_values import _single
 from ._leaf_conform import _selection
 from ._queries import _uid
 
@@ -13,6 +14,12 @@ def _require(ok, message, **details):
         raise QueryError("UNSUPPORTED_SOURCE", message, **details)
 
 
+def _budget(count, bones, vertices):
+    if count > 32769 or (vertices+3*bones)*count > 1_000_000:
+        raise QueryError("SOURCE_SAMPLE_LIMIT", "源探测超出单片段预算，请缩短片段或减少几何",
+                         samples=count, vertices=vertices, bones=bones)
+
+
 def _grid(scene, clip, stride, bones, vertices):
     start, end = (clip.get("start"), clip.get("end")) if type(clip) is dict else (None, None)
     if (type(stride) is not int or stride not in (1, 2, 4, 8, 16, 32, 64)
@@ -20,14 +27,30 @@ def _grid(scene, clip, stride, bones, vertices):
             or not max(0, scene.frame_start) <= start < end <= min(1048574, scene.frame_end)):
         raise QueryError("INVALID_ARGUMENT", "源探测须在场景范围内使用整数端点和二进制细分")
     ticks = 8*stride
-    count = (end-start)*ticks + 1
-    if count > 32769 or (vertices+3*bones)*count > 1_000_000:
-        raise QueryError("SOURCE_SAMPLE_LIMIT", "源探测超出单片段预算，请缩短片段或减少几何",
-                         samples=count, vertices=vertices, bones=bones)
+    _budget((end-start)*ticks+1, bones, vertices)
     # Blender 求值时钟用单精度。超过此界相邻子帧会落在同一个浮点数上。
     _require(end*ticks <= 2**24 and scene.render.frame_map_old == scene.render.frame_map_new,
              "源时钟无法精确区分所需的子帧或启用了时间重映射")
     return range(start*ticks, end*ticks+1), ticks
+
+
+def _extra_grid(scene, clip, frames, prior_count, bones, vertices):
+    base, _ = _grid(scene, clip, 16, bones, vertices)
+    if type(prior_count) is not int or prior_count < len(base) or type(frames) is not list or not frames:
+        raise QueryError("INVALID_ARGUMENT", "须包含原 1/128 帧探测计数及非空的新增时刻列表")
+    _budget(prior_count+len(frames), bones, vertices)
+    previous, end = clip["start"], clip["end"]
+    indices = []
+    for t in checked(frames):
+        if (type(t) is not float or not previous < t < end or not (t*2048).is_integer()
+                or (t*128).is_integer()):
+            raise QueryError("INVALID_ARGUMENT", "新增时刻须在片段内按 1/2048 帧严格递增，且不与原网格重叠")
+        # 不同区间密度不同。只对本次实际请求的时刻检查单精度可表示性。
+        if _single(t) != t:
+            raise QueryError("FRAME_PRECISION", "场景单精度时钟不能精确表示新增时刻", frame=t)
+        indices.append(int(t*2048))
+        previous = t
+    return indices, 2048
 
 
 def _point(world, value, scale):
@@ -130,8 +153,7 @@ def _verify(context, scene, layer, expected):
         raise QueryError("RESTORE_CONFLICT", "场景、视图层或时间已切换，保留外部变化")
 
 
-def capture(bpy, scene, layer, rig, mesh, clip, stride):
-    """在已复核交换计划的原始源时钟上探测一个闭区间。返回米制静止数据和逐点求值。"""
+def _scope(bpy, scene, layer, rig, mesh):
     if not bpy.app.background or bpy.data.filepath or bpy.data.is_saved:
         raise QueryError("ISOLATED_BACKGROUND_REQUIRED", "源探测仅允许尚未保存的独立后台副本")
     context = bpy.context
@@ -139,12 +161,15 @@ def capture(bpy, scene, layer, rig, mesh, clip, stride):
              and rig.type == "ARMATURE" and mesh.type == "MESH"
              and layer.objects.get(rig.name) == rig and layer.objects.get(mesh.name) == mesh,
              "请核对源场景、视图层及选中对象")
-    indices, ticks = _grid(scene, clip, stride, len(rig.data.bones), len(mesh.data.vertices))
+    return len(rig.data.bones), len(mesh.data.vertices)
+
+
+def _probe(bpy, scene, layer, rig, mesh, indices, ticks, ref):
+    context = bpy.context
     original = scene.frame_current, scene.frame_subframe
     original_time = scene.frame_current_final
     selected, active = _selection(layer), _uid(layer.objects.active)
     _require(selected == {_uid(rig), _uid(mesh)}, "仅可选中源骨架和蒙皮")
-    ref = _reference(scene, rig, mesh)
     scale = scene.unit_settings.scale_length
     samples = []
     last = None
@@ -163,7 +188,7 @@ def capture(bpy, scene, layer, rig, mesh, clip, stride):
             _require(scene.frame_current_final == tick/ticks, "场景求值时刻与请求不符", frame=tick/ticks)
             samples.append(_sample(bpy, rig, mesh, ref, scale, tick/ticks))
         check_time()
-        return ref, samples
+        return samples
     finally:
         with recovery_scope():
             try:
@@ -178,3 +203,22 @@ def capture(bpy, scene, layer, rig, mesh, clip, stride):
                     raise QueryError("RESTORE_CONFLICT", "源探测后的上下文未通过复核")
             except (RuntimeError, AttributeError, TypeError, ValueError, ReferenceError) as exc:
                 raise QueryError("RESTORE_CONFLICT", "源探测后无法恢复或核准现场") from exc
+
+
+def capture(bpy, scene, layer, rig, mesh, clip, stride):
+    """在已复核交换计划的原始源时钟上探测一个闭区间。返回米制静止数据和逐点求值。"""
+    indices, ticks = _grid(scene, clip, stride, *_scope(bpy, scene, layer, rig, mesh))
+    ref = _reference(scene, rig, mesh)
+    return ref, _probe(bpy, scene, layer, rig, mesh, indices, ticks, ref)
+
+
+def capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, prior_count):
+    """按局部密度补读实际姿势与顶点。原探测、补读与独立复核共享同一片段预算。"""
+    sizes = _scope(bpy, scene, layer, rig, mesh)
+    indices, ticks = _extra_grid(scene, clip, frames, prior_count, *sizes)
+    if _reference(scene, rig, mesh) != ref:
+        raise QueryError("STALE_PLAN", "源端静止姿势、形态或权重已改变")
+    samples = _probe(bpy, scene, layer, rig, mesh, indices, ticks, ref)
+    if _reference(scene, rig, mesh) != ref:
+        raise QueryError("RESTORE_CONFLICT", "局部探测后源端参考数据发生变化")
+    return samples

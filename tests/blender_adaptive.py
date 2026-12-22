@@ -11,6 +11,7 @@ PROFILES = dict(loose=_limits(.02, .0002, .0002, .02),
                 medium=_limits(.002, .00002, .00002, .002),
                 fine=_limits(.0002, .000002, .000002, .0002),
                 skin=_limits(.3, .005, .00005, .5))
+LOCAL = {k: dict(PROFILES[k], max_keys=256) for k in ("medium", "fine")}
 
 
 def verify_budget(params, root, measure, before):
@@ -26,7 +27,24 @@ def verify_budget(params, root, measure, before):
           "failed export affected source")
 
 
-def compare(data, request, expected, rig, mesh, measure, conform):
+def verify_residual(params, root, measure, before):
+    import BlenderTools as bt
+    from blender_clip_exchange import _error
+    from blender_phase_one import check, success
+
+    args = dict(params, subdivisions=8, local_depth=1, require_independent=True)
+    plan = success(bt.plan_clip_exchange(**args))
+    path = root/"over-limit"
+    reply = bt.export_clips(plan=plan, output=str(path), keep=True, timeout=180)
+    _error(reply, "SOURCE_RESIDUAL")
+    details = reply["error"]["details"]
+    check(not details["stats"]["independent"]["within"] and not path.exists()
+          and measure() == before and success(bt.plan_clip_exchange(**args)) == plan,
+          "failed residual guard affected source")
+    return details
+
+
+def compare(data, request, expected, rig, mesh, measure, conform, *, local=False):
     import BlenderTools as bt
     from BlenderTools._plans import digest
     from blender_clip_exchange import _error
@@ -35,7 +53,7 @@ def compare(data, request, expected, rig, mesh, measure, conform):
 
     original = _keys(rig, mesh)
     handoffs = expected["adaptive_handoffs"]
-    check(handoffs.keys() == PROFILES.keys(), "profiles")
+    check(handoffs.keys() == (LOCAL if local else PROFILES).keys(), "profiles")
     fine = dict(request, handoff=handoffs["fine"])
     _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
     invalid = deepcopy(fine)
@@ -43,6 +61,12 @@ def compare(data, request, expected, rig, mesh, measure, conform):
     meta["adaptive"]["samples"][0]["frame"] = meta["start"]
     invalid["handoff"]["digest"] = digest(meta)
     _error(bt.plan_clip_conform(**invalid), "INVALID_HANDOFF")
+    if local:
+        invalid = deepcopy(fine)
+        meta = invalid["handoff"]["meta"]
+        meta["adaptive"]["stats"]["independent"]["frames"]["skin_m"] = meta["start"]
+        invalid["handoff"]["digest"] = digest(meta)
+        _error(bt.plan_clip_conform(**invalid), "INVALID_HANDOFF")
     altered = success(bt.plan_clip_conform(**fine, timeout=60))
     altered["timing"]["adaptive"]["inserted"] += 1
     _error(bt.conform_clip(plan=altered, timeout=60), "STALE_PLAN")

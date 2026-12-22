@@ -97,10 +97,11 @@ def _orientation(angle):
     return (cx*cy*cz+sx*sy*sz, *_axes._tilt("TILTED", "Tip", vector))
 
 
-def validate_source(case, snapshot):
+def validate_source(case, snapshot, *, sample_times=None):
     """逐点验证源样本及 Tip 相对静止姿势的完整世界旋转，角差按弧度计。"""
     _check(case in CASES, "unknown precision sample")
-    _axes.validate_source("TILTED", snapshot, ticks=256, motion=lambda t: _motion(case, t), rotate=_rotate)
+    _axes.validate_source("TILTED", snapshot, ticks=256, motion=lambda t: _motion(case, t), rotate=_rotate,
+                          sample_times=sample_times)
     peak = 0.
     for row in snapshot["samples"]:
         t = row["frame"]

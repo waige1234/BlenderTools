@@ -19,6 +19,7 @@ from exchange_clip_timing import inspect_timing
 
 _CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
 _GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
+_PRECISE = ("PRECISION", "ADAPTIVE", "LOCAL")
 
 
 def _ticks(start, end, intervals, rotation):
@@ -80,7 +81,7 @@ def _conform(data, request, rig, measure, *, inspect=None):
 
 
 def _read(fmt, root, profile, name, clock, *, task):
-    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION", "ADAPTIVE")
+    intervals, rotation = task != "FIDELITY", task == "ROTATION" or task in _PRECISE
     clip, = [c for c in CLIPS if c["name"] == name]
     valid = profile in _GRIDS and clock == "60" if intervals else profile in ("raw", "dense") and clock in _CLOCKS
     check(valid and
@@ -107,11 +108,16 @@ def _read(fmt, root, profile, name, clock, *, task):
     scene = bpy.context.scene
     scene.frame_set(3, subframe=.25)
 
+    times = _ticks(start, end, intervals, rotation)
+    if task == "LOCAL":
+        from exchange_local_metrics import times as local_times
+        grid = expected["adaptive_handoffs"]["fine"]["meta"]["adaptive"]["stats"]["local"]
+        times = local_times(start, end, **grid)
+
     def measure():
         ratio = (scene.render.fps/scene.render.fps_base)/fps
-        times = _ticks(start, end, intervals, rotation)
         actual = sample.measure(fmt, rig, mesh, times=[f*ratio for f in times], all_bones=True,
-                                precision=task in ("PRECISION", "ADAPTIVE"))
+                                precision=task in _PRECISE)
         for t, row in zip(times, actual["snapshot"]["samples"], strict=True):
             row["frame"], row["received_frame"] = t, row["frame"]
         return actual
@@ -120,9 +126,9 @@ def _read(fmt, root, profile, name, clock, *, task):
     if profile == "dense" or intervals:
         request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
                        filepath=str(path), fps=rate[0], fps_base=rate[1])
-        if task == "ADAPTIVE":
+        if task in ("ADAPTIVE", "LOCAL"):
             from blender_adaptive import compare
-            compare(data, request, expected, rig, mesh, measure, _conform)
+            compare(data, request, expected, rig, mesh, measure, _conform, local=task == "LOCAL")
         elif rotation:
             from blender_rotation import compare
             check(profile == "x8", "rotation grid")
@@ -150,8 +156,8 @@ def _read(fmt, root, profile, name, clock, *, task):
 
 
 def _exercise(fmt, root, source, case, task):
-    intervals, rotation = task != "FIDELITY", task in ("ROTATION", "PRECISION", "ADAPTIVE")
-    if task in ("PRECISION", "ADAPTIVE"):
+    intervals, rotation = task != "FIDELITY", task == "ROTATION" or task in _PRECISE
+    if task in _PRECISE:
         import blender_precision as fixture
         profiles, clocks = (("x8", 8),), ("60",)
     elif intervals:
@@ -166,7 +172,7 @@ def _exercise(fmt, root, source, case, task):
 
     def measure():
         return sample.measure(fmt, rig, mesh, times=_ticks(1, 19, intervals, rotation), all_bones=True,
-                              precision=task in ("PRECISION", "ADAPTIVE"))
+                              precision=task in _PRECISE)
 
     before = measure()
     if task == "ROTATION":
@@ -176,10 +182,16 @@ def _exercise(fmt, root, source, case, task):
         fixture.validate_source(case, before["snapshot"])
     params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
     del params["root_bone"]
-    if task == "ADAPTIVE":
-        from blender_adaptive import PROFILES, verify_budget
-        params["adaptive"] = PROFILES
-        verify_budget(params, root, measure, before)
+    if task in ("ADAPTIVE", "LOCAL"):
+        from blender_adaptive import LOCAL, PROFILES, verify_budget, verify_residual
+        params["adaptive"] = LOCAL if task == "LOCAL" else PROFILES
+        if task == "LOCAL":
+            params.update(local_depth=3, require_independent=True)
+        if task == "LOCAL" and case in ("BOTH", "EASE"):
+            refusal = verify_residual(params, root, measure, before)
+        else:
+            verify_budget(params, root, measure, before)
+            refusal = None
     image_id = files.identity(source)
     readers, outputs = [], {}
 
@@ -195,9 +207,17 @@ def _exercise(fmt, root, source, case, task):
             receipt = result["receipt"]
             output = outputs[profile] = dict(plan=plan, files=receipt["files"])
             stack.callback(cleanup, output, receipt)
-            if task == "ADAPTIVE":
+            if task in ("ADAPTIVE", "LOCAL"):
                 output.update(adaptive=result["adaptive"], adaptive_handoffs=result["adaptive_handoffs"],
-                              blocked="SOURCE_BUDGET")
+                              blocked="SOURCE_RESIDUAL" if refusal else "SOURCE_BUDGET")
+            if task == "LOCAL":
+                from exchange_local_metrics import times as local_times
+                output.update(refusal=refusal, measured={})
+                for clip in CLIPS:
+                    grid = output["adaptive"]["fine"][clip["name"]]["local"]
+                    times = local_times(clip["start"], clip["end"], **grid)
+                    reading = sample.measure(fmt, rig, mesh, times=times, all_bones=True, precision=True)
+                    output["measured"][clip["name"]] = reading["snapshot"]["samples"]
             if n:
                 output["handoffs"] = result["handoffs"]
             check(result["source_restored"] and measure() == before and
@@ -217,7 +237,7 @@ def _exercise(fmt, root, source, case, task):
                     plan = output["plan"]
                     expected = dict(files=manifest, fps=plan["review"]["fps_effective"],
                                     handoff=output.get("handoffs", {}).get(name), options=plan["receiver"]["options"])
-                    if task == "ADAPTIVE":
+                    if task in ("ADAPTIVE", "LOCAL"):
                         expected["adaptive_handoffs"] = {k: v[name] for k, v in output["adaptive_handoffs"].items()}
                     files._write(reader/"expected.json", expected)
                     data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, 480 if rotation else 240,
@@ -234,7 +254,7 @@ def stage(mode, fmt, root, parts, *, task="FIDELITY"):
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
             return _read(fmt, root, *parts, task=task)
-        if task in ("PRECISION", "ADAPTIVE"):
+        if task in _PRECISE:
             from blender_precision import CASES as allowed
         else:
             allowed = ("COMBINED", "TILTED") if task != "FIDELITY" else ("ALL",)

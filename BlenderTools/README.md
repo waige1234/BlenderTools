@@ -642,7 +642,27 @@ reply = bt.plan_clip_exchange(
 | `shape` | 形态系数绝对误差，1e−6 至 10 |
 | `max_keys` | 每档每片 0 至 256 个新增时刻。所有片段和档位合计不超过 32,768 个新增标量键 |
 
-只支持纯平移单根、一级旋转叶骨、归一化顶点组线性混合蒙皮和至多一个无点组遮罩的相对形态。非零形态须有动画。要求静止坐标可换算、接收通道完整、线性、未锁定，原四元数符号连续。单段按 1/128 帧探测，含端点最多 32,769 个时刻，时刻数乘以顶点数与三倍骨数之和不得超过 100 万。源探测超限、模型不符或补采预算不足会中止，先确认现场与输出，勿自动重发。容限只约束探测时刻的模型误差。见[四格式实测与独立复核](../docs/PHASE_FIVE_ADAPTIVE.md)。
+只支持纯平移单根、一级旋转叶骨、归一化顶点组线性混合蒙皮和至多一个无点组遮罩的相对形态。非零形态须有动画。要求静止坐标可换算、接收通道完整、线性、未锁定，原四元数符号连续。默认按 1/128 帧探测，每段含端点最多 32,769 个时刻，时刻数乘以顶点数与三倍骨数之和不得超过 100 万。源探测超限、模型不符或补采预算不足会中止，先确认现场与输出，勿自动重发。容限只约束探测时刻的模型误差。见[四格式实测与独立复核](../docs/PHASE_FIVE_ADAPTIVE.md)。
+
+### 局部加密与独立残差复核
+
+已有 `adaptive` 时，可在最弯曲的区间增加候选时刻。`local_depth` 默认 0，沿用全段 1/128 帧候选。设为 1、2、3 时，选中的区间分别按 1/256、1/512、1/1024 帧取候选。其余区间保持 1/128 帧。每两个相邻候选之间还会实测一次，用于独立复核。复核点从不用于决定选区或插键。
+
+```python
+import BlenderTools as bt
+
+reply = bt.plan_clip_exchange(
+    format="GLB", clips=[dict(name="First", start=1, end=9)],
+    subdivisions=8, local_depth=3, require_independent=True,
+    adaptive=dict(fine=dict(angle_rad=.0002, position_m=.000002,
+                            skin_m=.000002, shape=.0002, max_keys=256)),
+    timeout=60)
+```
+
+- 预检不切帧。调用 `export_clips` 后读 `data["adaptive"]["fine"]["First"]`。`local.regions` 列出从片段起点算起的八分之一帧区间编号，首个编号是 0。各档共享最严格的逐项选区阈值和全部读数。单独运行一个宽松档时，选区和新增键数可能与多档同跑不同。
+- `probes` 是含首尾的候选数，`inserted` 是实际新增时刻数。`independent.count` 是额外复核数，两类求值合计共用单段预算。`independent.peak` 与 `frames` 分别记录每项的最大残差及其源场景帧号，`within` 表示四项是否同时满足该档容限。加密区按原容限的 7/8 选键，独立复核仍按原容限判定。
+- `require_independent` 默认 `False`，复核超限时报告读数，仍允许导出。设为 `True` 要求 `local_depth` 非零，并在任一档任一段超限时以 `SOURCE_RESIDUAL` 拒绝整次导出。查看 `error.details` 中的 `clip`、`profile`、`options` 和 `stats`。预算不足会先返回 `SOURCE_BUDGET`，不保留部分结果。
+- 选择保留时仍需将 `adaptive_handoffs` 中相应的单段记录交给接收进程。源端残差是用实测姿势和顶点检查插值模型的结果。导入后的时间精度、骨骼坐标转换和实际形变须再次复读。单独的文件仍是八倍均匀采样。参见[局部加密实测](../docs/PHASE_FIVE_LOCAL.md)。
 
 ### 四元数插值补偿
 

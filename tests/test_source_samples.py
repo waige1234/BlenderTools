@@ -96,6 +96,83 @@ class SourceSamples(TestCase):
         return source.capture(self.bpy, self.scene, self.layer, self.rig, self.mesh, dict(start=start, end=end),
                               stride)
 
+    def extra(self, frames, ref, prior_count=129, start=11):
+        return source.capture_extra(self.bpy, self.scene, self.layer, self.rig, self.mesh,
+                                    dict(start=start, end=start+1), frames, ref, prior_count)
+
+    def test_local_times_mixed_density_and_recovery(self):
+        ref, rows = self.capture()
+        self.times.clear()
+        frames = [11+1/2048, 11+1/1024, 11+3/2048, 11+5/256, 12-1/512]
+        result = self.extra(frames, ref, len(rows))
+        self.assertEqual(self.times, frames+[3.375])
+        self.assertEqual([x["frame"] for x in result], frames)
+        for t, row in zip(frames, result, strict=True):
+            self.assertEqual(row["root"], [t*.01, .02, 0.])
+            self.assertEqual(row["vertices"], [[t*.01, .03, 0.]])
+        self.assertEqual(self.scene.frame_current_final, 3.375)
+
+    def test_local_invalid_frames_rejected_before_time_change(self):
+        ref = source._reference(self.scene, self.rig, self.mesh)
+        t = 11+1/2048
+        for frames in (None, [], [t, t], [t+1/2048, t], [11.], [12.], [True], [11+1/128],
+                       [t, t+1/4096], [float("nan")], [float("inf")], [t+1.]):
+            with self.subTest(frames=frames), self.assertRaises(QueryError) as ex:
+                self.extra(frames, ref)
+            self.assertEqual(ex.exception.code, "INVALID_ARGUMENT")
+        for prior in (128, True, 129.):
+            with self.subTest(prior=prior), self.assertRaises(QueryError) as ex:
+                self.extra([t], ref, prior)
+            self.assertEqual(ex.exception.code, "INVALID_ARGUMENT")
+        with self.assertRaises(QueryError):
+            self.extra([19+1/256], ref, start=19)
+        self.assertFalse(self.times)
+
+    def test_local_combined_budget_and_single_precision(self):
+        ref = source._reference(self.scene, self.rig, self.mesh)
+        with self.assertRaises(QueryError) as ex:
+            self.extra([11+1/256], ref, prior_count=32769)
+        self.assertEqual(ex.exception.code, "SOURCE_SAMPLE_LIMIT")
+        self.assertEqual(ex.exception.details["samples"], 32770)
+        with self.assertRaises(QueryError) as ex:
+            source._extra_grid(self.scene, dict(start=11, end=12), [11+1/256], 1000, 2, 994)
+        self.assertEqual(ex.exception.code, "SOURCE_SAMPLE_LIMIT")
+        self.scene.frame_end = 8193
+        with self.assertRaises(QueryError) as ex:
+            self.extra([8192+1/2048], ref, start=8192)
+        self.assertEqual(ex.exception.code, "FRAME_PRECISION")
+        self.assertFalse(self.times)
+        self.extra([8192+1/1024], ref, start=8192)
+        self.assertEqual(self.times, [8192+1/1024, 3.375])
+
+    def test_local_reference_checked_before_and_after(self):
+        ref = source._reference(self.scene, self.rig, self.mesh)
+        v = self.mesh.data.vertices[0]
+        frames = [11+1/2048]
+        with patch.object(v, "co", (0, 4, 0)), self.assertRaises(QueryError) as ex:
+            self.extra(frames, ref)
+        self.assertEqual(ex.exception.code, "STALE_PLAN")
+        self.assertFalse(self.times)
+        self.layer.update.side_effect = lambda: setattr(v, "co", (0, 5, 0))
+        with self.assertRaises(QueryError) as ex:
+            self.extra(frames, ref)
+        self.assertEqual(ex.exception.code, "RESTORE_CONFLICT")
+        self.assertEqual(self.times, frames+[3.375])
+        self.assertEqual(v.co, (0, 5, 0))
+
+    def test_local_timeout_during_probe_restores_original_subframe(self):
+        ref = source._reference(self.scene, self.rig, self.mesh)
+        with patch("BlenderTools._core.monotonic", return_value=1.) as timer:
+            def expire(graph):
+                timer.return_value = 20.
+                check_time()
+            self.mesh.evaluated_get = expire
+            with time_budget(10), self.assertRaises(QueryError) as ex:
+                self.extra([11+1/2048, 11+1/1024], ref)
+            self.assertEqual(ex.exception.code, "TIMEOUT")
+        self.assertEqual(self.times, [11+1/2048, 3.375])
+        self.layer.update.assert_called_once_with()
+
     def test_closed_scene_time_grid_and_evaluated_geometry_in_metres(self):
         ref, samples = self.capture()
         expected = [11+i/128 for i in range(129)]

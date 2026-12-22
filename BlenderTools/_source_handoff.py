@@ -7,7 +7,8 @@ from ._exchange_bundle import valid_name
 from ._plans import digest
 from ._queries import _invalid
 from ._source_refine import refine
-from ._source_samples import capture
+from ._source_samples import capture, capture_extra
+from . import _source_local
 
 _STRIDE = 16
 _LIMITS = dict(angle_rad=pi, position_m=1e6, skin_m=1e6, shape=10.)
@@ -32,18 +33,46 @@ def profiles(value, subdivisions):
     return {name: row.copy() for name, row in value.items()}
 
 
+def _local_grid(bpy, scene, layer, rig, mesh, plan, clip, ref, coarse):
+    depth = plan["local_depth"]
+    regions = _source_local.regions(ref, coarse, plan["adaptive"].values())
+    active = set(regions)
+    strides = [_STRIDE << (depth if i in active else 0) for i in range((clip["end"]-clip["start"])*8)]
+    if 2*sum(strides)+1 > 32769:
+        raise QueryError("SOURCE_SAMPLE_LIMIT", "局部探测与独立复核超过单段时刻上限")
+    extra = []
+    for i, stride in checked(enumerate(strides)):
+        # 偶数位置是候选，奇数位置只作独立复核。原 1/128 格点不再切帧。
+        step = 2*stride//_STRIDE
+        extra.extend(clip["start"]+i/8+j/(16*stride) for j in range(1, 2*stride) if j % step)
+    added = capture_extra(bpy, scene, layer, rig, mesh, clip, extra, ref, len(coarse))
+    rows = sorted(coarse+added, key=lambda r: r["frame"])
+    return rows[::2], rows[1::2], strides, dict(depth=depth, regions=regions)
+
+
 def collect(bpy, scene, layer, rig, mesh, plan):
     """在场景原时钟上逐段求值。同段的所有容限使用完全相同的源读数。"""
     outputs = {label: {} for label in plan["adaptive"]}
     count = 0
     for clip in checked(plan["clips"]):
         ref, samples = capture(bpy, scene, layer, rig, mesh, clip, _STRIDE)
+        depth = plan.get("local_depth", 0)
+        held = []
+        if depth:
+            samples, held, strides, grid = _local_grid(bpy, scene, layer, rig, mesh, plan, clip, ref, samples)
         root = ref["root"]
         shape = plan["reference"]["shape_animated"]
-        if not shape and any(row["shape"] for row in checked(samples)):
+        if not shape and any(row["shape"] for rows in (samples, held) for row in checked(rows)):
             raise QueryError("UNSUPPORTED_SOURCE", "非零形态须具备已绑定的动画通道")
         for label, options in checked(plan["adaptive"].items()):
-            indices, stats = refine(ref, samples, _STRIDE, options)
+            if depth:
+                indices, stats = _source_local.select(ref, samples, held, strides, options)
+                stats["local"] = grid
+                if plan["require_independent"] and not stats["independent"]["within"]:
+                    raise QueryError("SOURCE_RESIDUAL", "独立时刻复核超限，未写交换文件",
+                                     clip=clip["name"], profile=label, options=options, stats=stats)
+            else:
+                indices, stats = refine(ref, samples, _STRIDE, options)
             count += len(indices)*(3+4*(len(ref["bones"])-1)+int(shape))
             if count > 32768:
                 raise QueryError("SOURCE_BUDGET", "本次交接补采标量键合计超过 32768")
@@ -52,9 +81,9 @@ def collect(bpy, scene, layer, rig, mesh, plan):
                 row = samples[i]
                 rotations = {k: v for k, v in row["rotations"].items() if k != root}
                 selected.append(dict(frame=row["frame"], root=row["root"], rotations=rotations, shape=row["shape"]))
-            outputs[label][clip["name"]] = dict(root=root, shape=shape, stride=_STRIDE, options=options,
+            outputs[label][clip["name"]] = dict(root=root, shape=shape, stride=_STRIDE << depth, options=options,
                                                  stats=stats, samples=selected)
-        del samples
+        del samples, held
     return outputs
 
 
@@ -70,11 +99,43 @@ def attach(handoffs, outputs):
     return result
 
 
-def _stats(stats, base, count, options):
-    if (type(stats) is not dict or stats.keys() != {"inserted", "baseline", "probes", "triggers",
-                                                   "before", "after", "model"}):
+def _local_stats(data, start, base):
+    stats, stride = data["stats"], data["stride"]
+    local, review = stats["local"], stats["independent"]
+    if (type(local) is not dict or local.keys() != {"depth", "regions"}
+            or type(local["depth"]) is not int or local["depth"] not in (1, 2, 3)
+            or stride != _STRIDE << local["depth"] or type(local["regions"]) is not list
+            or type(review) is not dict or review.keys() != {"count", "peak", "frames", "within"}):
         return False
-    for key, target in (("inserted", count), ("baseline", base), ("probes", (base-1)*_STRIDE+1)):
+    regions = local["regions"]
+    if (len(regions) >= base or any(type(i) is not int or not 0 <= i < base-1 for i in regions)
+            or sorted(set(regions)) != regions):
+        return False
+    active = set(regions)
+    count = (base-1)*_STRIDE+len(active)*(stride-_STRIDE)
+    if (2*count+1 > 32769 or type(review["count"]) is not int or review["count"] != count
+            or any(type(review[k]) is not dict or review[k].keys() != _LIMITS.keys()
+                   for k in ("peak", "frames"))):
+        return False
+    for k, peak in review["peak"].items():
+        t = review["frames"][k]
+        if not _number(peak) or peak < 0 or not _number(t) or not start < t < start+(base-1)/8:
+            return False
+        step = stride if int((t-start)*8) in active else _STRIDE
+        if (t-start)*16*step % 2 != 1:
+            return False
+    if review["within"] is not all(v <= data["options"][k] for k, v in review["peak"].items()):
+        return False
+    return count+1, active
+
+
+def _stats(stats, base, count, options, probes):
+    fields = {"inserted", "baseline", "probes", "triggers", "before", "after", "model"}
+    if "local" in stats:
+        fields.update(("local", "independent"))
+    if stats.keys() != fields:
+        return False
+    for key, target in (("inserted", count), ("baseline", base), ("probes", probes)):
         if type(stats[key]) is not int or stats[key] != target:
             return False
     for key in ("before", "after", "model", "triggers"):
@@ -92,28 +153,39 @@ def _vector(v, size):
 
 
 def valid(meta):
-    """调用者统一捕获字段缺失等异常。只接受 1/128 源帧上的严格递增新增时刻。"""
+    """调用者统一捕获字段缺失等异常。新增时刻必须在声明的候选网格上，排除复核点。"""
     data = meta["adaptive"]
     if (meta["subdivisions"] != 8 or type(data) is not dict
             or data.keys() != {"root", "shape", "stride", "options", "stats", "samples"}
-            or type(data["stride"]) is not int or data["stride"] != _STRIDE
+            or type(data["stride"]) is not int or type(data["stats"]) is not dict
             or data["shape"] is not meta["shape_animated"] or not _options(data["options"])):
         return False
     rows, root = data["samples"], data["root"]
     leaves = meta["tails"].keys()
     base = (meta["end"]-meta["start"])*8+1
+    probes, active = (base-1)*_STRIDE+1, set()
+    if data["stride"] != _STRIDE:
+        detail = _local_stats(data, meta["start"], base)
+        if not detail:
+            return False
+        probes, active = detail
+    elif "local" in data["stats"]:
+        return False
     if (type(root) is not str or not root or root in leaves
             or meta["parents"] != {root: None, **dict.fromkeys(leaves, root)}
             or type(rows) is not list or len(rows) > data["options"]["max_keys"]
             or base > 2049 or len(rows)*(3+4*len(leaves)+int(data["shape"])) > 32768
-            or not _stats(data["stats"], base, len(rows), data["options"])):
+            or not _stats(data["stats"], base, len(rows), data["options"], probes)):
         return False
     previous = meta["start"]
     for item in checked(rows):
         if type(item) is not dict or item.keys() != {"frame", "root", "shape", "rotations"}:
             return False
         t, rotations = item["frame"], item["rotations"]
-        if (not _number(t) or not previous < t < meta["end"] or t*8 % 1 == 0 or t*8*_STRIDE % 1
+        if not _number(t) or not previous < t < meta["end"]:
+            return False
+        stride = data["stride"] if int((t-meta["start"])*8) in active else _STRIDE
+        if (t*8 % 1 == 0 or t*8*stride % 1
                 or not _vector(item["root"], 3) or not _number(item["shape"])
                 or (not data["shape"] and item["shape"] != 0)
                 or type(rotations) is not dict or rotations.keys() != leaves

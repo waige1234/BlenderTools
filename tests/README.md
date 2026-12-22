@@ -194,6 +194,18 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --form
 - 用普通 Python 的 `tools.run_adaptive_test.verify(folder, src)` 和该目录 `export.json` 反序列化后的内容复算。见 `validation[片段]["variants"][档名]`。`keys` 核验原活动槽键、附加时刻和标量键，`model` 记录选点，`corrected` 记录实际世界姿势与求值蒙皮。
 - `within` 分别对照源探测时刻 `probes`、未参与选点的 `held_out` 和全部时刻 `all`。`sampled_faithful` 与 `faithful` 沿用固定验收门槛。独立时刻超限时保留实测结果。见[验收说明](../docs/PHASE_FIVE_ADAPTIVE.md)和[键值核验](exchange_adaptive_keys.py)。
 
+## 第五阶段第十批局部探测
+
+[补采运行器](../tools/run_adaptive_test.py)加 `--local` 后，在同一个八倍文件上比较基准、中档和严档。每次使用全新目录，自动启动一个工厂后台源进程及两个独立接收进程。测试矩阵沿用 `FBX`、`GLTF`、`GLB`、`USD` 和 `CONTROL`、`MULTI`、`EASE`、`BOTH`。
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --local --blender "/path/to/blender" --format GLB --case BOTH --output ".local/reports/local-glb-both"
+```
+
+普通 Python 的 `verify(folder, src)` 可从原始记录复算。`src` 为 `export.json` 解析后的数据。`outputs.x8.measured` 记录恢复后另一次非均匀源求值，核对原 1/256 帧网格以及新增候选和独立时刻。[独立算法](exchange_local_metrics.py)只使用源读数和保留帧号，重新计算半格峰值及所在时刻。
+
+`validation[片段]["variants"][档名]["corrected"]` 分列 `on_grid`、`probes`、`held_out`、`legacy` 和 `dense_only`。后两者分别是原 1/256 帧对照与加密区内的新独立时刻。无加密区时 `dense_only` 为 `None`。源端模型复核与接收端实际误差分别查看 `model.independent` 和 `within`。另见[实测与限制](../docs/PHASE_FIVE_LOCAL.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

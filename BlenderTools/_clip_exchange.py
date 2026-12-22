@@ -207,7 +207,7 @@ def _handoff(plan, clip, sealed):
 
 
 def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False,
-                       subdivisions=None, adaptive=None):
+                       subdivisions=None, adaptive=None, local_depth=0, require_independent=False):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
@@ -219,6 +219,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     每帧采样指定次数，另传递叶骨米制长度。写入限独立后台副本。
     仅 8 倍可指定 adaptive，按名称提供 1 至 4 档 angle_rad、position_m、skin_m、shape 和
     max_keys。导出时按 1/128 帧实测姿势与形变，额外时刻通过交接记录应用于接收动作副本。
+    配合 adaptive 设置 local_depth=1 至 3，在高曲率区间增加 2、4 或 8 倍候选，并独立复核
+    相邻候选的中点。require_independent=True 时任一档复核超限均拒绝导出。默认关闭。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
                    gltf_native_axes=gltf_native_axes)
@@ -228,6 +230,12 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
         _invalid("subdivisions", "须为 1、2、4、8 或 None")
     if adaptive is not None:
         request["adaptive"] = _source_handoff.profiles(adaptive, subdivisions)
+    if (type(local_depth) is not int or not 0 <= local_depth <= 3 or local_depth and adaptive is None):
+        _invalid("local_depth", "局部探测深度须为 0 至 3 的整数，启用时须指定 adaptive")
+    if type(require_independent) is not bool or require_independent and not local_depth:
+        _invalid("require_independent", "须为布尔值，要求独立复核通过时须开启局部探测")
+    if local_depth:
+        request.update(local_depth=local_depth, require_independent=require_independent)
 
     def read():
         result = prepare()
@@ -236,6 +244,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
         result.update(request=request, guard=None, background=bpy.app.background, receiver=reader)
         if adaptive is not None:
             result["adaptive"] = deepcopy(request["adaptive"])
+        if local_depth:
+            result.update(local_depth=local_depth, require_independent=require_independent)
         if subdivisions is not None:
             request["subdivisions"] = result["subdivisions"] = subdivisions
             result["blockers"] = sorted(set(result["blockers"] + dense_blockers(scene, result)))
@@ -373,6 +383,7 @@ def export_clips(*, plan, output, keep=False):
     keep=True 才保留，使用同一进程的 restore_exchange(receipt=...) 清理。启用 subdivisions 时，
     将 handoffs 中对应片段的记录与文件一起交给接收端 plan_clip_conform。仅用于可信样本。
     开启源端补采时查看 adaptive 各档误差，保留时可改用 adaptive_handoffs[档名][片段名]。
+    local_depth 非零时查看每档每段的 local.regions 与 independent.peak、frames、within。
     补采不改变原文件的均匀采样。仅支持纯平移单根、一级旋转叶骨、线性蒙皮和至多一个相对形态。
     """
     if type(keep) is not bool or type(output) is not str or not output or not Path(output).is_absolute():
