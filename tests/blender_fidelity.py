@@ -133,10 +133,12 @@ def _read(fmt, root, profile, name, clock, *, task):
 
     data.update(name=name, clock=clock, profile=profile, import_rate=rate, timing=timing, initial=measure())
     if profile == "dense" or intervals:
+        sides = _SIDES.get(task)
         if task == "PLATFORM":
-            from blender_hint_fixture import platform_rate
+            from blender_hint_fixture import platform_rate, side_profile
             data["case"] = expected["case"]
             rate = platform_rate(data["case"], expected["handoff"]["meta"]["fps_base"])
+            sides = side_profile(data["case"])
         request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
                        filepath=str(path), fps=rate[0], fps_base=rate[1])
         if task == "NEAR":
@@ -145,7 +147,7 @@ def _read(fmt, root, profile, name, clock, *, task):
         elif task in _ADAPTIVE:
             from blender_adaptive import compare
             compare(data, request, expected, rig, mesh, measure, _conform, local=task == "LOCAL",
-                    hints=task in _HINTS, sides=_SIDES.get(task))
+                    hints=task in _HINTS, sides=sides)
         elif rotation:
             from blender_rotation import compare
             check(profile == "x8", "rotation grid")

@@ -29,13 +29,14 @@ def _motion(t):
     return sample((t-11)*128, shape=weight)
 
 
-def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False, risks=None):
+def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False, risks=None, rate=60., scale=1.):
     plan, native = fixture()
     native["Test"]["meta"]["fps_base"] = 1.
     plan.update(local_depth=3, key_depth=3, sample_limit=limit, require_independent=strict,
                 adaptive={mode: dict(_LIMITS, neighbors=mode) for mode in modes}, blockers=[])
     clip, = plan["clips"]
-    clip["timing_risk"] = dict(source_rate=30., target_rate=60.)
+    clip["scale"] = scale
+    clip["timing_risk"] = dict(source_rate=30., target_rate=rate)
     seen = {11+i/128 for i in range(129)}
     coarse = [_motion(t) for t in sorted(seen)]
 
@@ -59,14 +60,15 @@ def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False, risk
 
 class NeighborTests(unittest.TestCase):
     def test_protect_uses_actual_midpoint_gap_and_shared_budget(self):
-        records, seen = _records(modes=neighbors.MODES)
+        modes = tuple(m for m in neighbors.MODES if m != "SELECT")
+        records, seen = _records(modes=modes)
         protected = records.pop("PROTECT")
         legacy, prior = _records()
         self.assertEqual(legacy, records)
         self.assertEqual(seen-prior, {_LEFT+n/32768 for n in (5.25, 50.75, 61.25, 106.75)})
         self.assertEqual(protected, _records(modes=("PROTECT",))[0]["PROTECT"])
         alone, _ = _records(len(seen), ("PROTECT",))
-        self.assertEqual(alone["PROTECT"], _records(len(seen), tuple(reversed(neighbors.MODES)))[0]["PROTECT"])
+        self.assertEqual(alone["PROTECT"], _records(len(seen), tuple(reversed(modes)))[0]["PROTECT"])
         stats = protected["adaptive"]["stats"]
         info = stats["neighbors"]
         self.assertEqual(info["total"], len(seen))

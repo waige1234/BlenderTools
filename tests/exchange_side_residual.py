@@ -33,14 +33,28 @@ def _schedule(start, end, adaptive):
                  for j in (4, 7, 12, 16, 20, 24, 32, 40)
                  if start < t+sign*j/131072 < end} - set(grid)
     mode = info["mode"]
-    reserved, bridges = set(), set()
-    if mode == "PROTECT":
+    guarded = mode in ("PROTECT", "SELECT")
+    reserved, bridges, extra = set(), set(), set()
+    if guarded:
         # 多个相邻中心命中同一时刻时，优先保留给复核。neighbors 已排除原候选和中点。
         reserved = {t+sign*3/32768 for t in centers for sign in (-1, 1)}.intersection(neighbors)
         # 从原网格的每个中点反查两端的中心。只计入旧网格与固定偏移以外的时刻。
-        bridges = {t+.75*(mid-t) for a, mid, b in zip(grid[:-1:2], grid[1::2], grid[2::2], strict=True)
-                   for t in (a, b) if t in centers and abs(mid-t) <= 10/32768} - set(grid) - neighbors
+        spans = [(t, mid) for a, mid, b in zip(grid[:-1:2], grid[1::2], grid[2::2], strict=True)
+                 for t in (a, b) if t in centers and abs(mid-t) <= 10/32768]
+        bridges = {t+.75*(mid-t) for t, mid in spans} - set(grid) - neighbors
         neighbors.update(bridges)
+        if mode == "SELECT":
+            # 从八倍键或初选保留的源动作键出发，严格止于中点之前，绝对奇半步留给复读。
+            eligible = original | set(seed).intersection(detail["keys"])
+            for t, mid in spans:
+                if t not in eligible:
+                    continue
+                for j in (9, 13, 15, 17):
+                    x = t+j/131072 if t < mid else t-j/131072
+                    if min(t, mid) < x < max(t, mid) and _single(x) == x and x*65536 % 2 != 1:
+                        extra.add(x)
+            extra.difference_update(grid, neighbors)
+            neighbors.update(extra)
     total = len(grid)+len(neighbors)
     if (not neighbors or type(detail["limit"]) is not int or not total <= detail["limit"] <= _local._MAX_SAMPLES
             or any(_single(t) != t for t in neighbors)):
@@ -48,26 +62,27 @@ def _schedule(start, end, adaptive):
     selected = [_finite(row["frame"]) for row in adaptive["samples"]]
     added = sorted(set(selected)-set(seed))
     removed = len(set(seed)-set(selected))
-    if (mode not in ("AUDIT", "PRUNE", "CORRECT", "PROTECT") or mode != options["neighbors"]
+    if (mode not in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT") or mode != options["neighbors"]
             or selected != sorted(set(selected)) or not set(added) <= neighbors
             or not set(seed).intersection(detail["keys"]) <= set(selected)
             or info["added"] != added or (mode in ("AUDIT", "PRUNE") and added) or (mode == "AUDIT" and removed)
             or type(options["max_keys"]) is not int or not max(len(seed), len(selected)) <= options["max_keys"] <= 256):
         raise ValueError("削减或邻键修正时刻超出允许范围")
-    if (mode == "PROTECT") != ("guard" in info):
+    if guarded != ("guard" in info):
         raise ValueError("中点保护回执与模式不符")
-    if mode == "PROTECT" and (not reserved or not reserved.isdisjoint(selected)):
+    if guarded and (not reserved or not reserved.isdisjoint(selected)):
         raise ValueError("缺少独立复核点或将其用作补采键")
     for data, key, expected in ((stats, "baseline", len(original)), (stats, "probes", len(probes)),
-                                (stats, "inserted", len(selected)), (info, "total", total), (info, "removed", removed)):
+                                (stats, "inserted", len(selected)), (info, "count", len(neighbors)),
+                                (info, "total", total), (info, "removed", removed)):
         if type(data[key]) is not int or data[key] != expected:
             raise ValueError("补采或求值计数异常 "+key)
-    return sorted(original.union(selected)), grid, sorted(neighbors), reserved, bridges
+    return sorted(original.union(selected)), grid, sorted(neighbors), reserved, bridges, extra
 
 
 def holdout_times(start, end, adaptive):
     """按保护档的初选时刻重建独立点，供各档在相同的接收帧集合上比较。"""
-    _, _, _, reserved, _ = _schedule(start, end, adaptive)
+    _, _, _, reserved, _, _ = _schedule(start, end, adaptive)
     if not reserved:
         raise ValueError("请用保护档重建独立复核点")
     return reserved
@@ -75,8 +90,14 @@ def holdout_times(start, end, adaptive):
 
 def bridge_times(start, end, adaptive):
     """保护档在窄区间另取的桥接时刻，剔除已计费的读数。"""
-    _, _, _, _, bridges = _schedule(start, end, adaptive)
+    _, _, _, _, bridges, _ = _schedule(start, end, adaptive)
     return bridges
+
+
+def selection_times(start, end, adaptive):
+    """仅返回 SELECT 档在旧候选、邻点和桥接读数之外增加的时刻。"""
+    _, _, _, _, _, extra = _schedule(start, end, adaptive)
+    return extra
 
 
 def _timed(keys, source, target):
@@ -174,7 +195,7 @@ def check_model(snapshot, adaptive):
         if (start != samples[0]["frame"] or end != samples[-1]["frame"] or list(rows) != sorted(rows)
                 or len(rows) != len(samples) or not 0 < end-start <= 128):
             raise ValueError("源复读区间无效或帧序异常")
-        keys, grid, neighbors, reserved, _ = _schedule(start, end, adaptive)
+        keys, grid, neighbors, reserved, _, _ = _schedule(start, end, adaptive)
         if not set(grid).union(neighbors) <= rows.keys():
             raise ValueError("缺少原候选、中点或邻点")
         for t in grid+neighbors:

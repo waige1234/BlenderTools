@@ -14,14 +14,87 @@ class AdaptiveRunnerTests(unittest.TestCase):
     def test_platform_scales_only_change_pose_neighborhood(self):
         cases = {f"P{code}_{fps}": (scale, fps)
                  for scale, code in ((.5, "H"), (1, "1"), (2, "2")) for fps in (30, 60, 120, 240)}
-        self.assertEqual(runner.hint_fixture.PLATFORMS, cases)
-        self.assertEqual({k for k, v in runner._TASKS.items() if v == "PLATFORM"}, cases.keys())
+        selected = {"Q"+k[1:]: v for k, v in cases.items()}
+        self.assertEqual(runner.hint_fixture.SELECT_CASES, selected)
+        self.assertEqual(runner.hint_fixture.PLATFORMS, {**cases, **selected})
+        self.assertEqual({k for k, v in runner._TASKS.items() if v == "PLATFORM"}, cases.keys() | selected.keys())
         for start in (1, 11):
             times = runner.hint_fixture.audit_times(start, start+8)
             for scale, count in ((.5, 5), (1, 15), (2, 30)):
                 group = runner._sections(start, times, reverse_scale=scale)["adjacent"]
                 self.assertEqual(sum(t < start+3.25 for t in group), count if start == 11 else 15)
                 self.assertEqual(sum(t > start+3.25 for t in group), 15)
+
+    def test_selection_profiles_keep_all_platform_controls(self):
+        fixture, controls = runner.hint_fixture, runner.settings.SIDE_PROFILES
+        for case in fixture.SELECT_CASES:
+            self.assertEqual(fixture.side_profile(case), "SELECT")
+            self.assertEqual(fixture.side_profile("P"+case[1:]), "PROTECT")
+            self.assertEqual(fixture.CASES[case], (3, 3456))
+        self.assertEqual(controls["SELECT"], dict(controls["PROTECT"],
+                         select=dict(controls["PROTECT"]["protect"], neighbors="SELECT")))
+
+    def test_selection_audit_keeps_previous_times_and_unused_candidates(self):
+        for name, (start, end) in runner.intervals.SPANS.items():
+            left = start+3
+            t = left+14/32768
+
+            def record(mode, extra):
+                options = dict(max_keys=40, neighbors=mode)
+                hints = dict(keys=[t], depth=1, frames=[t], limit=3456)
+                # 一处窄区间有 2 个桥接点，新增候选从两端各探测 4 次。
+                info = dict(mode=mode, seed=[t], added=extra, removed=0, guard={},
+                            count=1038+8*(mode == "SELECT"), total=3089+8*(mode == "SELECT"))
+                stats = dict(local=dict(depth=3, regions=[]), neighbors=info, hints=hints,
+                             baseline=65, probes=1026, inserted=1+len(extra))
+                samples = [dict(frame=p) for p in extra+[t]]
+                return dict(meta=dict(adaptive=dict(options=options, samples=samples, stats=stats)))
+
+            handoffs = dict(protect=record("PROTECT", []), select=record("SELECT", [left+13/131072]))
+            output = dict(adaptive_handoffs={k: {name: v} for k, v in handoffs.items()})
+            legacy = runner._side_grid(output, name, start, end, ("protect",))
+            grid = runner._side_grid(output, name, start, end, handoffs)
+            self.assertEqual(grid, runner.hint_fixture.side_times(start, end, handoffs))
+            self.assertLess(set(legacy), set(grid))
+            self.assertIn(t-9/131072, grid)  # 另一端未选中的候选也须复读
+            self.assertIn(left+3/32768, grid)
+            self.assertIn(left+13/131072, grid)
+
+    def test_compare_selection_on_common_and_independent_grids(self):
+        grid = ("all", "protect_grid", "held_out", "protect_holdout", "odd", "protect_odd")
+
+        def result(keys):
+            stats = dict(total=3421, count=1328, guard=dict(before=dict(count=1046)))
+            peaks = dict(rotation=dict(max=.2), skin_max=.1, tail_max=.11, travel_max=.08,
+                         root_max=.05, shape_max=.01)
+            return dict(keys=dict(inserted=keys, original=780), restored=True, model=dict(neighbors=stats),
+                        midpoint_changes=dict(count=1046, violations=0),
+                        corrected={k: dict(peaks, frames=i+1) for i, k in enumerate(grid)},
+                        sides=dict(common=dict(all=dict(count=5, peak=dict(skin_m=.001)))))
+
+        baseline, current = result(38), result(37)
+        current["corrected"]["protect_odd"]["skin_max"] = .02
+        current["corrected"]["all"]["tail_max"] = .12
+        current["sides"]["common"]["all"]["peak"]["skin_m"] = .0005
+        runs = dict(protect=baseline, select=current)
+        changes = runner._selection(runs)
+        self.assertEqual(changes["inserted_delta"], -1)
+        self.assertEqual(changes["samples_delta"], 0)
+        self.assertAlmostEqual(changes["peak_delta"]["protect_odd"]["skin"], -.08)
+        self.assertAlmostEqual(changes["peak_delta"]["all"]["tail"], .01)
+        self.assertEqual(changes["peak_delta"]["odd"]["skin"], 0)
+        self.assertEqual(changes["neighborhood"]["peak_delta"]["skin_m"], -.0005)
+        for row, key, value in ((current, "restored", False), (current["keys"], "original", 779),
+                                (current["corrected"]["protect_holdout"], "frames", 0),
+                                (current["model"]["neighbors"], "total", 3457),
+                                (current["model"]["neighbors"]["guard"], "before", {}),
+                                (current["sides"]["common"]["all"], "count", 4),
+                                (current["midpoint_changes"], "violations", 1)):
+            previous = row[key]
+            row[key] = value
+            with self.assertRaises(RuntimeError):
+                runner._selection(runs)
+            row[key] = previous
 
     def test_platform_distinguishes_source_import_and_conform_clocks(self):
         source = dict(fps=30, fps_base=1.0010000467300415)

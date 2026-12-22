@@ -262,6 +262,17 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case
 
 查看 `export.json` 的 `outputs.x8.plan.clips[].timing_risk.platform` 和 `outputs.x8.platform_risks`。在 `receipt.json` 的 `validation[片段名].platform` 查看逐点配对。`actual` 统计普通修正相对初选新超限或继续恶化的原中点，`preflight` 和 `handoff` 分别比较预检区间与交接预测。`tp`、`fp`、`fn`、`tn` 为命中、误报、漏报和正确排除。清单截断时未列出的时刻单计 `unknown`。`protection.violations` 检查保护后是否新生或加重超差，`remaining` 统计仍超过绝对容限的中点。`metrics` 按指标细分，位置取骨端和根位置误差的较大者，分开计算的原口径见 `separate`。详见[验收结果](../docs/PHASE_FIVE_PLATFORM.md)。
 
+## 第五阶段第十六批局部补采选择
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case Q2_120 --format GLB --output ".local/reports/select-glb-q2-120"
+```
+
+将路径换成本机构建，每次使用全新目录。`QH`、`Q1`、`Q2` 分别代表反向条带缩放 0.5、1、2，接 `_30`（匹配源时钟）、`_60`、`_120` 或 `_240`。导入请求固定 60 fps，接收时钟应用在动作副本。新增 `select`，保留 `base` 和上批四档。原 `P` 系列仍可单独跑。
+
+- `receipt.json` 的 `validation[片段名].selection` 中，`samples_delta` 和 `inserted_delta` 分别为求值时刻和插键时刻差。`peak_delta` 按同组接收网格计算 `select` 减 `protect` 的峰值差。负数表示降低。`midpoint_violations` 对照初选逐点检查。
+- `variants[档名].corrected` 中，`protect_grid`、`protect_odd` 保留上批全网格和奇半步。`all`、`odd` 还覆盖本轮选点产生的新邻域。`selection_extra` 是补读的边缘候选，`protect_holdout` 是独立留出点。`held_out` 为原中点。检查局部高点时要同时看这些分组和 `sides` 分组。参见[实测结果](../docs/PHASE_FIVE_SELECTION.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

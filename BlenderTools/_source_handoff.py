@@ -27,10 +27,11 @@ def _options(row):
 
 
 def profiles(value, subdivisions):
-    if (subdivisions != 8 or type(value) is not dict or not 1 <= len(value) <= 4
+    if (subdivisions != 8 or type(value) is not dict or not 1 <= len(value) <= 5
             or not all(valid_name(name) and _options(row) for name, row in value.items())
+            or len(value) == 5 and {p.get("neighbors") for p in value.values()} != set(_source_neighbors.MODES)
             or len({name.lower() for name in value}) != len(value)):
-        _invalid("adaptive", "须配合 subdivisions=8 提供 1 至 4 档，逐档指定 angle_rad、position_m、"
+        _invalid("adaptive", "须配合 subdivisions=8 提供 1 至 4 档或完整五档邻键对照，逐档指定 angle_rad、position_m、"
                  "skin_m、shape 的正容限及 0 至 256 的整数 max_keys")
     if any("neighbors" in row for row in value.values()):
         first = next(iter(value.values()))
@@ -66,7 +67,8 @@ def _hint_times(rig, mesh, plan, clip, *, anchors=None):
         options = next(iter(plan["adaptive"].values()))
         if "neighbors" in options:
             # 初选前未知去重后的额外时刻数。单列上界，不把预留量当成最低费用。
-            offsets = 18 if any(p["neighbors"] == "PROTECT" for p in plan["adaptive"].values()) else 16
+            modes = {p["neighbors"] for p in plan["adaptive"].values()}
+            offsets = 26 if "SELECT" in modes else 18 if "PROTECT" in modes else 16
             info["neighbor_reserve"] = offsets*((clip["end"]-clip["start"])*8+options["max_keys"])
     return keys, frames, dict(info, minimum_samples=minimum)
 
@@ -74,7 +76,8 @@ def _hint_times(rig, mesh, plan, clip, *, anchors=None):
 def review_budget(rig, mesh, plan):
     """预检只看键时刻，不切帧。三点曲率可能使最终开销高于下限。"""
     for clip in plan["clips"]:
-        anchors = {} if any(p.get("neighbors") == "PROTECT" for p in plan.get("adaptive", {}).values()) else None
+        anchors = {} if any(p.get("neighbors") in _source_neighbors.GUARDED
+                            for p in plan.get("adaptive", {}).values()) else None
         _, hints, info = _hint_times(rig, mesh, plan, clip, anchors=anchors)
         if anchors is not None:
             report = _platform_risk.preflight(clip, hints, anchors)
@@ -117,25 +120,30 @@ def _additional(frames, start, strides):
     return [t for t in checked(frames) if t*8*strides[int((t-start)*8)] % 1]
 
 
-def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, limit, protect):
+def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, detail, modes):
     args = (clip["start"], clip["end"], seed, [r["frame"] for r in probes], [r["frame"] for r in held])
     frames = _source_neighbors.grid(*args)
-    extra, holdout = set(), set()
-    if protect:
+    extra, holdout, search = set(), set(), set()
+    if modes.intersection(_source_neighbors.GUARDED):
         extra, holdout = _source_neighbors.partition(*args, frames)
         frames = sorted(frames+list(extra))
+        if "SELECT" in modes:
+            search = _source_neighbors.selection_grid(*args, frames, detail["keys"])
+            frames = sorted(frames+list(search))
     used = len(probes)+len(held)
+    limit = detail["limit"]
     if used+len(frames) > limit:
         raise QueryError("SOURCE_SAMPLE_LIMIT", "初选后邻键读数超过片段预算，未写文件",
                          clip=clip["name"], samples=used+len(frames), limit=limit)
     rows = capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, used, irregular=True) if frames else []
-    return [r for r in rows if r["frame"] not in extra], rows, holdout
+    full = [r for r in rows if r["frame"] not in search]
+    return [r for r in full if r["frame"] not in extra], full, rows, holdout, search
 
 
 def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
-    """在原时钟逐段求值。四档复用公共读数，保护档的额外邻点也计入同一总预算。"""
+    """在原时钟逐段求值。各档复用公共读数，额外邻点也计入同一总预算。"""
     outputs = {label: {} for label in plan["adaptive"]}
-    protect = any(p.get("neighbors") == "PROTECT" for p in plan["adaptive"].values())
+    modes = {p.get("neighbors") for p in plan["adaptive"].values()}
     count = 0
     for clip in checked(plan["clips"]):
         ref, samples = capture(bpy, scene, layer, rig, mesh, clip, _STRIDE)
@@ -161,14 +169,16 @@ def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
                 if "neighbors" in options:
                     if seed is None:
                         seed = [samples[i]["frame"] for i in indices]
-                        sides, full, holdout = _side_grid(bpy, scene, layer, rig, mesh, clip, ref, samples, held,
-                                                          seed, detail["limit"], protect)
-                        if not shape and any(row["shape"] for row in full):
+                        sides, full, extended, holdout, search = _side_grid(
+                            bpy, scene, layer, rig, mesh, clip, ref, samples, held, seed, detail, modes)
+                        if not shape and any(row["shape"] for row in extended):
                             raise QueryError("UNSUPPORTED_SOURCE", "邻键处存在未绑定的非零形态")
                     clock = clip["timing_risk"]
-                    guarded = options["neighbors"] == "PROTECT"
+                    mode = options["neighbors"]
+                    guarded = mode in _source_neighbors.GUARDED
+                    pool = extended if mode == "SELECT" else full if guarded else sides
                     comparison = None
-                    if guarded and platform_risks is not None:
+                    if guarded and platform_risks is not None and (mode == "PROTECT" or "PROTECT" not in modes):
                         if ordinary is None:
                             # 单独请求保护档时也要能比较普通修正。复用已采集读数，不输出对照动作。
                             alt = dict(options, neighbors="CORRECT")
@@ -177,9 +187,10 @@ def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
                             ordinary = [r["frame"] for r in alt_rows]
                         comparison = (ordinary, platform_risks.setdefault(clip["name"], {}))
                     rows, report, after, triggers = _source_neighbors.select(
-                        ref, samples, full if guarded else sides, detail, seed, clock["source_rate"],
+                        ref, samples, pool, detail, seed, clock["source_rate"],
                         clock["target_rate"], options, held=held if guarded else None, holdout=holdout,
-                        comparison=comparison)
+                        comparison=comparison, search=search if mode == "SELECT" else None,
+                        scale=clip.get("scale", 1.))
                     if options["neighbors"] == "CORRECT":
                         ordinary = [r["frame"] for r in rows]
                     kept = sorted([r for r in samples if r["frame"]*8 % 1 == 0]+rows, key=lambda r: r["frame"])

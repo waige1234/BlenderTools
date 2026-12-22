@@ -1,4 +1,4 @@
-"""同一份八倍采样交换文件，对照四档按源端实测选择的补采记录。"""
+"""同一份八倍采样交换文件，对照按源端实测选择的各档补采记录。"""
 
 from copy import deepcopy
 
@@ -14,18 +14,19 @@ PROFILES = dict(loose=_limits(.02, .0002, .0002, .02),
 LOCAL = {k: dict(PROFILES[k], max_keys=256) for k in ("medium", "fine")}
 SIDES = {k: dict(LOCAL["fine"], max_keys=40, neighbors=k.upper()) for k in ("audit", "prune", "correct")}
 SIDE_PROFILES = {"REDUCE": SIDES, "PROTECT": dict(SIDES, protect=dict(SIDES["correct"], neighbors="PROTECT"))}
+SIDE_PROFILES["SELECT"] = dict(SIDE_PROFILES["PROTECT"], select=dict(SIDES["correct"], neighbors="SELECT"))
 
 
 def prepare_sides(params, root, measure, before, *, case="REDUCE"):
     """旧最低预算足够覆盖提示与中点。额外邻键时刻超限时须在写文件前停止并恢复。"""
     import BlenderTools as bt
     from blender_clip_exchange import _error
-    from blender_hint_fixture import CASES, PLATFORMS, platform_rate
+    from blender_hint_fixture import CASES, PLATFORMS, platform_rate, side_profile
     from blender_phase_one import check, success
 
     depth, limit = CASES[case]
     minimum = CASES["GUIDED"][1]
-    profiles = SIDE_PROFILES["PROTECT" if case in PLATFORMS else case]
+    profiles = SIDE_PROFILES[side_profile(case)]
     rate = platform_rate(case, before["snapshot"]["fps_base"]) if case in PLATFORMS else (60, 1.)
     params.update(adaptive=profiles, local_depth=3, key_depth=depth, sample_limit=limit,
                   require_independent=False, receiver_fps=rate[0], receiver_fps_base=rate[1])
@@ -82,7 +83,8 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     handoffs = expected["adaptive_handoffs"]
     labels = {"fine"} if near else {"fine", "blind", "keys"} if hints else (LOCAL if local else PROFILES).keys()
     check(handoffs.keys() == (SIDE_PROFILES[sides].keys() if sides else labels), "profiles")
-    fine = dict(request, handoff=handoffs["protect" if sides == "PROTECT" else "correct" if sides else "fine"])
+    label = sides.lower() if sides in ("PROTECT", "SELECT") else "correct" if sides else "fine"
+    fine = dict(request, handoff=handoffs[label])
     _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
     invalid = deepcopy(fine)
     meta = invalid["handoff"]["meta"]
@@ -108,8 +110,10 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             meta["adaptive"]["stats"]["neighbors"]["seed"][0] = meta["start"]
             invalid["digest"] = digest(meta)
             _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
-    if sides == "PROTECT":
-        invalid = deepcopy(handoffs["protect"])
+    for profile in ("protect", "select"):
+        if profile not in handoffs:
+            continue
+        invalid = deepcopy(handoffs[profile])
         invalid["meta"]["adaptive"]["stats"]["neighbors"]["guard"]["holdout"]["count"] += 1
         invalid["digest"] = digest(invalid["meta"])
         _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")

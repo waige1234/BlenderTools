@@ -9,12 +9,14 @@ from ._core import QueryError, checked
 from ._keyframe_values import _EPS, _single
 
 
-MODES = ("AUDIT", "PRUNE", "CORRECT", "PROTECT")
+GUARDED = ("PROTECT", "SELECT")
+MODES = ("AUDIT", "PRUNE", "CORRECT", *GUARDED)
 _METRICS = model._METRICS
 _STEP = 1/32768
 # 固定八个距离。四分步靠近早帧的可插入下界，远点覆盖反向条带的平台外斜坡。
 # PROTECT 将旧中点改作保护集，另留距中心三步的独立读数。
 _OFFSETS = (1, 1.75, 3, 4, 5, 6, 8, 10)
+_EDGE_STEPS = (2.25, 3.25, 3.75, 4.25)
 
 
 def grid(start, end, seed, probes, midpoints):
@@ -40,6 +42,25 @@ def partition(start, end, seed, probes, midpoints, sides):
                 extra.add(t+.75*(m-t))
     extra.difference_update(probes, midpoints, sides)
     return extra, holdout.intersection(sides)
+
+
+def selection_grid(start, end, seed, probes, midpoints, sides, hints):
+    """在窄区间的原键或已入选源键两侧跨越平台边缘，避开原复核网格。"""
+    centers = [start+i/8 for i in range((end-start)*8+1)]
+    centers.extend(set(seed).intersection(hints))
+    result = set()
+    # 直接取键的经验半径约 3.28 步。过渡两侧及边缘内外各取一个四分步读数。
+    for t in checked(centers):
+        i = bisect_left(midpoints, t)
+        for m in midpoints[max(0, i-1):i+1]:
+            if abs(t-m) > _OFFSETS[-1]*_STEP:
+                continue
+            for j in _EDGE_STEPS:
+                x = t + (j if m > t else -j)*_STEP
+                if min(t, m) < x < max(t, m) and x == _single(x) and x*65536 % 2 != 1:
+                    result.add(x)
+    result.difference_update(probes, midpoints, sides)
+    return result
 
 
 def _blend(rest, root, rows, rotations, a, b, i, u):
@@ -266,19 +287,38 @@ class _Fit:
         return counts
 
 
-def select(ref, probes, sides, detail, seed, source, target, options, *, held=None, holdout=None, comparison=None):
+def select(ref, probes, sides, detail, seed, source, target, options, *, held=None, holdout=None,
+           comparison=None, search=None, scale=1.):
     """旧档不传中点。保护档将旧中点用于约束，留出点只在定稿后统计。"""
     mode = options["neighbors"]
-    fit = _Fit(ref, probes, sides+held if mode == "PROTECT" else sides, source, target, options)
+    fit = _Fit(ref, probes, sides+held if mode in GUARDED else sides, source, target, options)
     keys = sorted(fit.base+[fit.index[t] for t in seed])
-    if mode == "PROTECT":
+    if mode in GUARDED:
         fit.protect(keys, held, holdout)
+    if mode == "SELECT":
+        # 先隔离新增读数，完全复现保护档的删键和修正结果，随后在扩展网格上与它同点评分。
+        extra = {fit.index[t] for t in search}
+        fit.holdout.update(extra)
+        all_sides = fit.sides
+        fit.sides = [i for i in all_sides if i not in extra]
     if fit.score(keys) is None:
         raise QueryError("FRAME_PRECISION", "初选补采键无法在指定接收时钟上安全区分")
     if mode != "AUDIT":
         protected = set(fit.base) | {fit.index[t] for t in detail["keys"]}
         keys = fit.prune(keys, protected)
-        if mode in ("CORRECT", "PROTECT"):
+        if mode == "SELECT":
+            from ._source_selection import optimize
+            baseline = fit.correct(keys)
+            fit.holdout.difference_update(extra)
+            fit.sides = all_sides
+            fit.cache.clear()
+            # 条带压缩可能使全部追加读数都处在姿势平台外侧。同步补采会同时改写姿势与形态，
+            # 缺少平台内侧的新增观测时整段沿用保护档选点，仍在扩展网格上复核。
+            if NEAR*scale < _EDGE_STEPS[0]*_STEP:
+                keys = baseline
+            else:
+                keys = optimize(fit, keys, baseline, target/source, scale)
+        elif mode in ("CORRECT", "PROTECT"):
             keys = fit.correct(keys)
     base = set(fit.base)
     selected = [fit.rows[i] for i in keys if i not in base]
@@ -324,7 +364,7 @@ def validate(meta, active, hints):
     data = meta["adaptive"]
     options, stats = data["options"], data["stats"]
     r = stats["neighbors"]
-    guarded = options["neighbors"] == "PROTECT"
+    guarded = options["neighbors"] in GUARDED
     fields = {"mode", "target_rate", "seed", "count", "total", "added", "removed", "peak", "rms", "within"}
     if guarded:
         fields.add("guard")
@@ -352,9 +392,11 @@ def validate(meta, active, hints):
         if set(added).intersection(reserved) or not _valid_guard(r, options, len(held), reserved):
             return None
         sides.update(extra)
+        if r["mode"] == "SELECT":
+            sides.update(selection_grid(start, end, seed, probes, held, sides, stats["hints"]["keys"]))
     if (r["count"] != len(sides) or r["total"] != len(probes)+len(held)+len(sides)
             or r["total"] > stats["hints"]["limit"] or any(t != _single(t) for t in checked(sides))
-            or not set(added) <= sides or added and r["mode"] not in ("CORRECT", "PROTECT")):
+            or not set(added) <= sides or added and r["mode"] not in ("CORRECT", *GUARDED)):
         return None
     times = {row["frame"] for row in data["samples"]}
     removed = set(seed)-times

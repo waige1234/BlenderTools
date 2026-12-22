@@ -13,9 +13,17 @@ check = axes._check
 # 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
 PLATFORMS = {f"P{code}_{fps}": (scale, fps)
              for code, scale in (("H", .5), ("1", 1.), ("2", 2.)) for fps in (30, 60, 120, 240)}
+SELECT_CASES = {"Q"+case[1:]: timing for case, timing in PLATFORMS.items()}
+PLATFORMS.update(SELECT_CASES)
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
          "REDUCE": (3, 3456), "PROTECT": (3, 3456), **dict.fromkeys(PLATFORMS, (3, 3456))}
 WIDTH = 7/4096
+
+
+def side_profile(case):
+    if case in SELECT_CASES:
+        return "SELECT"
+    return "PROTECT" if case in PLATFORMS else case
 
 
 def platform_rate(case, source_base):
@@ -58,6 +66,10 @@ def side_times(start, end, handoffs):
         for m in midpoints[max(0, i-1):i+1]:
             if abs(m-t) <= 10/32768:
                 extra.add(t+(m-t)*.75)
+    if "select" in handoffs:
+        # 两端在新档所有实测候选上检查每一档，保留未入选的时刻作对照。
+        from exchange_side_residual import selection_times
+        extra.update(selection_times(start, end, handoffs["select"]["meta"]["adaptive"]))
     return sorted(set(times) | extra)
 
 
