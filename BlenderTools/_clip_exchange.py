@@ -5,6 +5,7 @@ from math import dist
 import os
 from pathlib import Path
 
+from . import _clip_timing
 from ._core import QueryError, check_time, checked, recovery_scope
 from ._dense_export import dense_blockers, dense_clock
 from ._exchange_bundle import Bundle, BundleError, restore_bundle
@@ -16,7 +17,7 @@ from ._mesh_data import snapshot as mesh_snapshot
 from ._plans import digest, stack
 from ._queries import _host, _invalid, _target, _uid
 from ._rig import matrix
-from . import _source_handoff
+from . import _handoff_timing, _source_handoff
 
 
 def _images(bpy, mesh):
@@ -91,7 +92,7 @@ def _receiver(bpy, fmt):
     return dict(_operator(bpy, name, options), options=options)
 
 
-def _sample_risks(action, handle, scene_range, action_range, divisions):
+def _sample_risks(action, handle, scene_range, action_range, divisions, timing=None):
     """检查已核准的线性时间映射。键是否落在网格上，与区间内运动是否线性分别统计。"""
     start, end = scene_range
     first, last = action_range
@@ -108,6 +109,9 @@ def _sample_risks(action, handle, scene_range, action_range, divisions):
             frame = point.co[0]
             # 两个键都在片段外也可能夹住整段。反向 NLA 仍使用动作时间左键的插值。
             if prev is not None and max(low, prev.co[0]) < min(high, frame):
+                # 等值贝塞尔端点之间仍可能出现变化。只排除已知平坦的段。
+                if timing is not None and (prev.co[1] != point.co[1] or prev.interpolation not in ("LINEAR", "CONSTANT")):
+                    timing.observe(path, curve.array_index, prev.co[0], frame, scene_time)
                 if prev.interpolation != "LINEAR":
                     nonlinear += 1
                     if len(segments) < 4:
@@ -159,13 +163,14 @@ def _review(rig, mesh, plan):
         else:
             action = anim.nla_tracks[clip["track_index"]].strips[clip["path"][0]].action
         span = clip["scene_range"]
-        pose, motion = _sample_risks(action, clip["slot"]["handle"], span, clip["action_range"], divisions)
+        pose_time, shape_time = _clip_timing.prepare(plan, clip, warnings)
+        pose, motion = _sample_risks(action, clip["slot"]["handle"], span, clip["action_range"], divisions, pose_time)
         shape = dict(count=0, examples=[])
         morph = dict(nonlinear_segments=0, examples=[], multi_axis_count=0, euler=[])
         if plan["shape"]["action"]:
             keys = mesh.data.shape_keys
             shape, morph = _sample_risks(keys.animation_data.action, plan["shape"]["slot"]["handle"],
-                                         span, span, divisions)
+                                         span, span, divisions, shape_time)
         clip["off_grid"] = dict(pose=pose, shape=shape)
         clip["sampling_risk"] = dict(pose=motion, shape=morph)
         if motion["multi_axis_count"]:
@@ -208,7 +213,7 @@ def _handoff(plan, clip, sealed):
 
 def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False,
                        subdivisions=None, adaptive=None, local_depth=0, require_independent=False,
-                       key_depth=0, sample_limit=32769):
+                       key_depth=0, sample_limit=32769, receiver_fps=None, receiver_fps_base=1.0):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
@@ -225,6 +230,10 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     开启局部探测后，key_depth=1 加入绑定槽在粗格外的源键时刻，2、3 再对这些键的邻段
     二等分、四等分。普通单次 NLA 按实际条带映射，形态按场景时钟。sample_limit 限制每片
     候选加独立中点的总时刻数。预检提供下限，局部曲率加密后的实际预算在写出前复核。
+    可设置 receiver_fps 及 receiver_fps_base 预估按秒校时后的 clips[].timing_risk。
+    分别检查骨架和形态原键。以源场景帧报告两端近键求值半径、投影舍入和单精度半间距。
+    半径按本机构建约 0.0001 动作帧估算，占键距至少 1% 时提示。舍入风险另计。
+    这些提示不会切帧、阻止导出或改变接收时钟。交接后仍需按实际接收设置复读形变。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
                    gltf_native_axes=gltf_native_axes)
@@ -247,6 +256,13 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
         _invalid("sample_limit", "自定义每段求值预算须在 1 至 32769 之间并开启局部探测")
     if key_depth or sample_limit != 32769:
         request.update(key_depth=key_depth, sample_limit=sample_limit)
+    if receiver_fps is None:
+        if type(receiver_fps_base) not in (int, float) or receiver_fps_base != 1.:
+            _invalid("receiver_fps_base", "自定义接收基数须指定接收帧率")
+    elif not _clip_timing.valid_clock(receiver_fps, receiver_fps_base):
+        _invalid("receiver_fps", "请指定有效的接收帧率和基数")
+    else:
+        request.update(receiver_fps=receiver_fps, receiver_fps_base=receiver_fps_base)
 
     def read():
         result = prepare()
@@ -402,6 +418,7 @@ def export_clips(*, plan, output, keep=False):
     将 handoffs 中对应片段的记录与文件一起交给接收端 plan_clip_conform。仅用于可信样本。
     开启源端补采时查看 adaptive 各档误差，保留时可改用 adaptive_handoffs[档名][片段名]。
     local_depth 非零时查看每档每段的 local.regions 与 independent.peak、frames、within。
+    同时指定 receiver_fps 时，handoff_risks 按档名和片段名提示实选补采的目标键距与舍入风险。
     补采不改变原文件的均匀采样。仅支持纯平移单根、一级旋转叶骨、线性蒙皮和至多一个相对形态。
     """
     if type(keep) is not bool or type(output) is not str or not output or not Path(output).is_absolute():
@@ -414,7 +431,7 @@ def export_clips(*, plan, output, keep=False):
             raise QueryError("ISOLATED_BACKGROUND_REQUIRED", "仅允许尚未保存的独立后台副本")
         layer.update()
         current = recheck()
-        extra = None
+        extra = risks = None
         if "adaptive" in current:
             rig, mesh = _objects(scene, layer, current)
             try:
@@ -425,6 +442,15 @@ def export_clips(*, plan, output, keep=False):
                         recheck()
                     except QueryError as exc:
                         raise QueryError("RESTORE_CONFLICT", "源探测后场景复核失败", reason=exc.code) from exc
+            if "receiver_fps" in current["request"]:
+                risks = {}
+                for label, records in checked(extra.items()):
+                    risks[label] = {}
+                    for clip in current["clips"]:
+                        clock = clip["timing_risk"]
+                        name = clip["name"]
+                        risks[label][name] = _handoff_timing.review(
+                            clip["start"], clock["source_rate"], clock["target_rate"], records[name]["samples"])
         check_time()
         try:
             bundle = Bundle(Path(output))
@@ -445,6 +471,8 @@ def export_clips(*, plan, output, keep=False):
                 enriched = _source_handoff.attach(handoffs, extra)
                 info["adaptive"] = {label: {k: v["stats"] for k, v in rows.items()}
                                     for label, rows in extra.items()}
+                if risks is not None:
+                    info["handoff_risks"] = risks
                 if keep:
                     info["adaptive_handoffs"] = enriched
                 check_time()

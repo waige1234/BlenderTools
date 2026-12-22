@@ -2,6 +2,7 @@
 
 from math import isfinite
 
+from ._clip_timing import grid_safe
 from ._core import QueryError, checked, recovery_scope
 from ._fcurves import _curves
 from ._keyframe_data import insert_points, patch_curve, points, snapshot
@@ -41,8 +42,7 @@ def _grid(rig, meta, rate):
     seconds = [t/source for t in (start, end)]
     count = (end-start)*n+1
     for clock in (received, rate):
-        last = seconds[1]*clock
-        if last > 1048574 or clock/(source*n) <= max(1e-4, last*2e-6):
+        if not grid_safe(end, source, clock, n):
             raise QueryError("FRAME_PRECISION", "帧号或采样间隔无法安全区分")
     return dict(source_range=[start, end], seconds=seconds, count=count, received_rate=received,
                 target_rate=rate, received_step=received/(source*n), target_step=rate/(source*n),

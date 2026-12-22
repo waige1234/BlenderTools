@@ -44,7 +44,7 @@ def verify_residual(params, root, measure, before):
     return details
 
 
-def compare(data, request, expected, rig, mesh, measure, conform, *, local=False, hints=False):
+def compare(data, request, expected, rig, mesh, measure, conform, *, local=False, hints=False, near=False):
     import BlenderTools as bt
     from BlenderTools._plans import digest
     from blender_clip_exchange import _error
@@ -53,7 +53,8 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
 
     original = _keys(rig, mesh)
     handoffs = expected["adaptive_handoffs"]
-    check(handoffs.keys() == ({"fine", "blind", "keys"} if hints else (LOCAL if local else PROFILES).keys()), "profiles")
+    labels = {"fine"} if near else {"fine", "blind", "keys"} if hints else (LOCAL if local else PROFILES).keys()
+    check(handoffs.keys() == labels, "profiles")
     fine = dict(request, handoff=handoffs["fine"])
     _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
     invalid = deepcopy(fine)
@@ -81,6 +82,9 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
 
     def inspect(plan, token):
         keys = _keys(rig, mesh)
+        if near and label == "fine":
+            from blender_near import direct
+            run["direct"] = direct(rig, mesh, run["corrected"]["snapshot"]["samples"])
         if plan["timing"].get("adaptive", {}).get("inserted"):
             path = rig.pose.bones["Tip"].path_from_id("rotation_quaternion")
 

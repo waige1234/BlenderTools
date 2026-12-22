@@ -137,7 +137,7 @@ def _reader(folder, src, reader, output, fps):
 def _corrected(data, source, output, name, clock, start, end, *, subdivisions=4, compare=None):
     plan = data["plan"]
     request = plan["request"]
-    fps, base = _CLOCKS[clock]
+    fps, base = _CLOCKS[clock] if isinstance(clock, str) else clock
     checks = ("stale", "conflict", "preview", "replay", "direction")
     require(data["restored"] and all(data["guards"][key] for key in checks),
             "接收端保护或恢复失败")

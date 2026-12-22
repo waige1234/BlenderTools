@@ -3,6 +3,7 @@
 from math import hypot
 
 from ._core import QueryError, checked
+from ._handoff_timing import review
 from ._keyframe_values import _EPS, _single
 from ._plans import digest
 from ._retarget_map import _basis, _dot, _vector
@@ -172,4 +173,5 @@ def source_plan(rig, mesh, meta, grid, groups):
             raise QueryError("ADAPTIVE_CHANNELS", "请检查形态通道、参考键、遮罩、锁定、静音及数值范围")
         _columns(rows, path, 1, grid["count"])
         add(additions, handle, path, [(p["shape"],) for p in samples], 1)
-    return dict(inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule))
+    risk = review(meta["start"], meta["fps"]/meta["fps_base"], grid["target_rate"], samples)
+    return dict(inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule), timing_risk=risk)

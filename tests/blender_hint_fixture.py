@@ -11,7 +11,7 @@ _spec.loader.exec_module(axes)
 check = axes._check
 
 # 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
-CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093)}
+CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093)}
 WIDTH = 7/4096
 
 

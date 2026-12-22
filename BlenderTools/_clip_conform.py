@@ -10,6 +10,7 @@ from . import _source_handoff
 from ._action_conform import ActionCopies, action_plan
 from ._changes import _exclusive
 from ._clip_exchange import _objects, _state
+from ._clip_timing import valid_clock
 from ._core import QueryError, checked, check_time, recovery_scope
 from ._dense_export import MIN_BASE
 from ._exchange_formats import _SUFFIX
@@ -178,6 +179,7 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
     以及各项最大值和骨名。夹角仅比较骨头到骨尾的方向，无法检测绕骨轴的旋转。
     rotation_tolerance 默认关闭。确认相邻姿势键应走匀速短弧后，传入 1e-6 至 π 弧度开启补偿。
     使用 adaptive_handoffs 中的补采记录时须关闭 rotation_tolerance，检查 timing.adaptive。
+    timing.adaptive.timing_risk 按本次接收时钟复核实际新增键附近的求值与舍入风险。
     仅在活动槽同步的线性四元数通道间插键。rotation_max_keys 为所有骨骼合计的新增四元数上限
     （0 至 4096，每个含四个标量键），rotation_max_depth 为每段二分深度上限（0 至 16）。
     timing.rotation 估算校时后局部旋转相对 SLERP 的插值误差，不保证源动画、世界骨尾或蒙皮误差。
@@ -185,7 +187,7 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
     """
     if (type(rig_uid) is not int or type(mesh_uid) is not int or min(rig_uid, mesh_uid) <= 0 or rig_uid == mesh_uid):
         _invalid("rig_uid", "请指定两个不同的对象 UID")
-    if (type(fps) is not int or not 1 <= fps <= 32767 or not _positive(fps_base) or not MIN_BASE <= fps_base <= 1e6):
+    if not valid_clock(fps, fps_base):
         _invalid("fps", "请指定有效的目标帧率和基数")
     if type(handoff) is not dict or type(filepath) is not str or not filepath:
         _invalid("handoff", "需要交接记录及对应的绝对路径")

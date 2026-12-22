@@ -19,8 +19,9 @@ from exchange_clip_timing import inspect_timing
 
 _CLOCKS = {"24": (24, 1.), "match": variants.rate("COMBINED"), "60": (60, 1.)}
 _GRIDS = {"x1": 1, "x2": 2, "x4": 4, "x8": 8}
-_PRECISE = ("PRECISION", "ADAPTIVE", "LOCAL", "HINT")
-_ADAPTIVE = ("ADAPTIVE", "LOCAL", "HINT")
+_HINTS = ("HINT", "NEAR")
+_ADAPTIVE = ("ADAPTIVE", "LOCAL", *_HINTS)
+_PRECISE = ("PRECISION", *_ADAPTIVE)
 
 
 def _ticks(start, end, intervals, rotation):
@@ -114,7 +115,7 @@ def _read(fmt, root, profile, name, clock, *, task):
         from exchange_local_metrics import times as local_times
         grid = expected["adaptive_handoffs"]["fine"]["meta"]["adaptive"]["stats"]["local"]
         times = local_times(start, end, **grid)
-    elif task == "HINT":
+    elif task in _HINTS:
         from blender_hint_fixture import audit_times
         times = audit_times(start, end)
 
@@ -130,7 +131,10 @@ def _read(fmt, root, profile, name, clock, *, task):
     if profile == "dense" or intervals:
         request = dict(rig_uid=rig.session_uid, mesh_uid=mesh.session_uid, handoff=expected["handoff"],
                        filepath=str(path), fps=rate[0], fps_base=rate[1])
-        if task in _ADAPTIVE:
+        if task == "NEAR":
+            from blender_near import compare_clocks
+            compare_clocks(data, request, expected, rig, mesh, measure, _conform)
+        elif task in _ADAPTIVE:
             from blender_adaptive import compare
             compare(data, request, expected, rig, mesh, measure, _conform, local=task == "LOCAL", hints=task == "HINT")
         elif rotation:
@@ -162,7 +166,7 @@ def _read(fmt, root, profile, name, clock, *, task):
 def _exercise(fmt, root, source, case, task):
     intervals, rotation = task != "FIDELITY", task == "ROTATION" or task in _PRECISE
     if task in _PRECISE:
-        if task == "HINT":
+        if task in _HINTS:
             import blender_hint_fixture as fixture
         else:
             import blender_precision as fixture
@@ -189,8 +193,11 @@ def _exercise(fmt, root, source, case, task):
         fixture.validate_source(case, before["snapshot"])
     params = dict(files.parameters(fmt, "AXES")["plan"], clips=CLIPS)
     del params["root_bone"]
-    if task == "HINT":
+    if task in _HINTS:
         refusal = fixture.prepare(params, case, root)
+        if task == "NEAR":
+            from blender_near import prepare_clocks
+            preflights = prepare_clocks(params, root, scene)
     elif task in ("ADAPTIVE", "LOCAL"):
         from blender_adaptive import LOCAL, PROFILES, verify_budget, verify_residual
         params["adaptive"] = LOCAL if task == "LOCAL" else PROFILES
@@ -217,17 +224,20 @@ def _exercise(fmt, root, source, case, task):
             output = outputs[profile] = dict(plan=plan, files=receipt["files"])
             stack.callback(cleanup, output, receipt)
             if task in _ADAPTIVE:
-                blocked = "SOURCE_SAMPLE_LIMIT" if task == "HINT" else "SOURCE_RESIDUAL" if refusal else "SOURCE_BUDGET"
+                blocked = "SOURCE_SAMPLE_LIMIT" if task in _HINTS else "SOURCE_RESIDUAL" if refusal else "SOURCE_BUDGET"
                 output.update(adaptive=result["adaptive"], adaptive_handoffs=result["adaptive_handoffs"], blocked=blocked)
-            if task in ("LOCAL", "HINT"):
+            if task == "NEAR":
+                check(plan == preflights["60"] and result["clips"] == plan["clips"], "clock review changed")
+                output.update(preflights=preflights, handoff_risks=result["handoff_risks"])
+            if task == "LOCAL" or task in _HINTS:
                 from exchange_local_metrics import times as local_times
                 output.update(refusal=refusal, measured={})
                 for clip in CLIPS:
                     grid = output["adaptive"]["fine"][clip["name"]]["local"]
-                    times = (fixture.audit_times(clip["start"], clip["end"]) if task == "HINT"
+                    times = (fixture.audit_times(clip["start"], clip["end"]) if task in _HINTS
                              else local_times(clip["start"], clip["end"], **grid))
                     reading = sample.measure(fmt, rig, mesh, times=times, all_bones=True, precision=True)
-                    if task == "HINT":
+                    if task in _HINTS:
                         fixture.validate_source(case, reading["snapshot"], sample_times=times)
                     output["measured"][clip["name"]] = reading["snapshot"]["samples"]
             if n:
@@ -268,7 +278,9 @@ def stage(mode, fmt, root, parts, *, task="FIDELITY"):
         if mode == "import":
             check(len(parts) == 3, "reader arguments")
             return _read(fmt, root, *parts, task=task)
-        if task == "HINT":
+        if task == "NEAR":
+            allowed = ("CLOCKS",)
+        elif task == "HINT":
             allowed = ("GUIDED",)
         elif task in _PRECISE:
             from blender_precision import CASES as allowed

@@ -689,6 +689,41 @@ if reply["ok"]:
 - 导出后查看 `adaptive[档名][片段名]` 的 `hints.keys`、`hints.frames` 和 `hints.limit`。前两项分别是映射后的格外源键和扣除已有局部候选后额外实测的候选。按最终候选之间的中点复核，旧中点可能成为新候选或被替换。
 - `require_independent=True` 约束源端实测中点。接收端在另一时钟上取样，快速变化的通道在键附近仍可能超差。见[四格式窄峰对照](../docs/PHASE_FIVE_HINTS.md)。
 
+### 交接前的时钟预警
+
+用 `receiver_fps` 和 `receiver_fps_base` 声明预期接收时钟。两者是整数帧率与基数，有效帧率是前者除以后者。基数默认为 1。省略接收时钟时，源端沿用原预检。预警只读，不切帧、不替接收端设置帧率。
+
+```python
+import BlenderTools as bt
+
+reply = bt.plan_clip_exchange(
+    format="GLB", clips=[dict(name="Return", start=11, end=19)],
+    subdivisions=8, receiver_fps=60, receiver_fps_base=1.0,
+    adaptive=dict(fine=dict(angle_rad=.0002, position_m=.000002,
+                            skin_m=.000002, shape=.0002, max_keys=256)),
+    local_depth=3, key_depth=3, sample_limit=4097, require_independent=True)
+if reply["ok"]:
+    plan = reply["data"]
+    print(plan["blockers"], plan["warnings"])
+    for clip in plan["clips"]:
+        print(clip["name"], clip.get("timing_risk"))
+```
+
+`clips[].timing_risk` 分列 `pose` 和 `shape`，无形态动画时后者为空。示例最多四条，优先列键距短的段。以下半径和偏移均换算到源场景帧。每条标量曲线分别计数，多个通道在同一时刻变化会计多次。
+
+| 警告 | 含义和核查方法 |
+| --- | --- |
+| `KEY_NEIGHBORHOOD` | 在本机构建上用约 0.0001 动作帧估计近键取值范围。`source_radius` 在 NLA 上乘条带缩放，形态用独立活动动作。`target_radius` 乘源与接收的有效帧率比。任一半径达到原键距的 1% 就计入 `narrow_segments`。复查示例的起点、终点及两侧。 |
+| `KEY_CLOCK_MISMATCH` | 短段中两端半径相对差超过 0.000001，计入 `mismatched_segments`。检查哪个通道使用条带时钟。 |
+| `FRAME_ROUNDING_RISK` | `max_rounding` 估计片内原键投影到目标单精度后的最大时间偏移。`max_half_ulp` 估算动作、场景、目标三种时间的最大半个浮点间距。某段半间距达到键距的 0.01% 或任一估算半径时计入 `rounding_segments`。即使原键时间精确，附近的请求也可能合并。 |
+| `RECEIVER_GRID_RISK` | `grid_safe` 为假。目标帧号或均匀网格间距超出配套接收工具的安全范围。另查导入器实际使用的时钟。 |
+
+开启 `adaptive` 且指定接收时钟后，`export_clips` 在选点后核对新增键及相邻保留键。查看返回数据的 `handoff_risks[档名][片段名]`。`plan_clip_conform` 对补采交接按本次真实请求重新计算 `timing.adaptive.timing_risk`。这里的 `scene_frame` 是源帧，`target_frame`、`gap` 和 `rounding` 均为目标帧，分别表示预期存键帧、距最近邻的间隔和存储偏移。
+
+- `INSERT_NEIGHBORHOOD` 和 `INSERT_ROUNDING_RISK` 分别标记相对间隔过小和单精度半间距过大。`narrow`、`rounding` 统计受影响的新增时刻。`examples` 最多展示四个键距最小的时刻。
+- `INSERT_PRECISION_RISK` 与 `precision` 提醒存储偏移超过 0.0001 目标帧或间隔不超过 0.0001 帧。接收端仍会检查实际网格和补采键，精度不足时以 `FRAME_PRECISION` 拒绝。
+- 源端的风险报告不会阻断导出。建议在交接前检查新增键和原键的两侧，按实际目标时钟复读骨尾、根位移、形态和蒙皮。加密会引入新的近键区间。阈值是本批筛查用的经验设置，[四格式实测](../docs/PHASE_FIVE_NEAR.md)给出适用范围。
+
 ### 四元数插值补偿
 
 先核实源动作在相邻采样时刻之间适合按匀角速度沿短弧运动。若原动作有缓入缓出、跨越半圈的转动或未采到的峰值，需先检查源曲线并提高导出采样。接收端只知道导入键，无法推断丢失的路径。

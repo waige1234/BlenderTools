@@ -218,6 +218,19 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --form
 - 用 `verify(folder, src)` 从原始导出及导入读数复算。每段的 `corrected.all` 都包含相同的 2,557 对读数。`legacy` 复查 1/256 帧网格，`probes` 与 `held_out` 复查各策略候选与中点。`unseen` 只含两者均未使用的额外时刻。`hinted` 和 `near_hints` 另列新增候选与相邻中点。各策略的独立中点集合不同，横向对照用相同的实际帧号。
 - [样本](blender_hint_fixture.py)用已知源运动独立复核两段骨架、形态及蒙皮。[实测及限制](../docs/PHASE_FIVE_HINTS.md)记录了窄峰附近的误差。
 
+## 第五阶段第十二批近键求值与时钟
+
+先运行[源端诊断](blender_near_sweep.py)，再用[独立复读](../tools/run_adaptive_test.py)测试 `CLOCKS`。命令从仓库根目录运行。每次传入新目录，四种格式分别指定 `FBX`、`GLTF`、`GLB` 或 `USD`。
+
+```sh
+python -B -X utf8 tests/blender_near_sweep.py --blender "/path/to/blender" --output ".local/reports/near-source"
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --format GLB --case CLOCKS --output ".local/reports/near-glb"
+```
+
+- 源诊断在工厂后台创建和清理合成对象及动作，复用交换运行器，不导出文件。读取 `export.json` 后用 `blender_near_sweep.verify` 复算，检查直接曲线、通道和最终变换。
+- 每种格式独立导出两段并分别在新进程导入。每段在同一份导入上逐次切换四种最终时钟。每个时钟各做仅校时和恢复叶骨的 `base`、另加三级补采的 `fine`。每次都验证预演、保留、恢复和冲突。每段使用相同的 2,557 个复读时刻。
+- `tools.run_adaptive_test.verify(folder, src)` 接受运行目录和读入的 `export.json`。结果 `validation[片段名].clocks[时钟]` 包含预警、实际插键和两组形变。`decomposition` 在同一组接收键值下分开比较时间、直接曲线和局部通道。[分解实现](exchange_near_metrics.py)与[实测解释](../docs/PHASE_FIVE_NEAR.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。
