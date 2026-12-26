@@ -18,6 +18,9 @@ SIDE_PROFILES["SELECT"] = dict(SIDE_PROFILES["PROTECT"], select=dict(SIDES["corr
 SIDE_PROFILES["EDGE"] = dict(SIDE_PROFILES["SELECT"], edge=dict(SIDES["correct"], neighbors="EDGE"))
 
 
+SIDE_PROFILES["WINDOW"] = dict(SIDE_PROFILES["EDGE"], window=dict(SIDES["correct"], neighbors="WINDOW"))
+
+
 def prepare_sides(params, root, measure, before, *, case="REDUCE"):
     """旧最低预算足够覆盖提示与中点。额外邻键时刻超限时须在写文件前停止并恢复。"""
     import BlenderTools as bt
@@ -111,7 +114,7 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     handoffs = expected["adaptive_handoffs"]
     labels = {"fine"} if near else {"fine", "blind", "keys"} if hints else (LOCAL if local else PROFILES).keys()
     check(handoffs.keys() == (SIDE_PROFILES[sides].keys() if sides else labels), "profiles")
-    label = sides.lower() if sides in ("PROTECT", "SELECT", "EDGE") else "correct" if sides else "fine"
+    label = sides.lower() if sides in ("PROTECT", "SELECT", "EDGE", "WINDOW") else "correct" if sides else "fine"
     fine = dict(request, handoff=handoffs[label])
     _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
     invalid = deepcopy(fine)
@@ -138,7 +141,7 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             meta["adaptive"]["stats"]["neighbors"]["seed"][0] = meta["start"]
             invalid["digest"] = digest(meta)
             _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
-    for profile in ("protect", "select", "edge"):
+    for profile in ("protect", "select", "edge", "window"):
         if profile not in handoffs:
             continue
         invalid = deepcopy(handoffs[profile])
@@ -150,6 +153,12 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
         for invalid in _invalid_edge(handoffs["edge"]):
             _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
         data["blocked_edge"] = True
+    if "window" in handoffs:
+        invalid = deepcopy(handoffs["window"])
+        invalid["meta"]["adaptive"]["stats"]["neighbors"]["windows"] = [[float(invalid["meta"]["start"]), 99.]]
+        invalid["digest"] = digest(invalid["meta"])
+        _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
+        data["blocked_window"] = True
     altered = success(bt.plan_clip_conform(**fine, timeout=60))
     altered["timing"]["adaptive"]["inserted"] += 1
     _error(bt.conform_clip(plan=altered, timeout=60), "STALE_PLAN")
@@ -170,6 +179,35 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
 
             _conflict(rig, token, min(frames(keys)-frames(data["variants"]["base"]["keys"])))
             run["guards_copy"] = True
+        if label == "window":
+            from BlenderTools._fcurves import _curves
+            spans = plan["timing"]["adaptive"]["windows"]
+            mods = []
+            for owner in (rig, mesh.data.shape_keys):
+                ad = owner.animation_data
+                for _, curve in _curves(ad.action, ad.action_slot_handle, None, None):
+                    if curve.modifiers:
+                        actual = [[m.frame_start, m.frame_end, m.min_x] for m in curve.modifiers]
+                        check(actual == spans and all(m.max_x == m.min_x and m.use_restricted_range
+                              and m.use_min_x and m.use_max_x and m.is_valid for m in curve.modifiers), "limits")
+                        mods.extend(curve.modifiers)
+            check(len(mods) == 12*len(spans), "modifier count")
+            if mods:
+                mod = mods[0]
+                try:
+                    mod.mute = True
+                    _error(bt.restore_clip(token=token, timeout=60), "RESTORE_CONFLICT")
+                    check(mod.mute, "modifier edit overwritten")
+                finally:
+                    mod.mute = False
+                name = mod.name
+                try:
+                    mod.name = "BT_Modified"
+                    _error(bt.restore_clip(token=token, timeout=60), "RESTORE_CONFLICT")
+                finally:
+                    mod.name = name
+                check(mod.name == name, "modifier name was not restored")
+            run["limits"] = len(mods)
         return keys
 
     for label, handoff in (("base", request["handoff"]), *handoffs.items()):

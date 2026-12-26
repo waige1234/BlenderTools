@@ -138,11 +138,20 @@ def source_plan(rig, mesh, meta, grid, groups):
 
     schedule = []
 
+    info = adaptive.get("stats", {}).get("neighbors", {})
+    spans = []
+    if info.get("mode") == "WINDOW":
+        from ._source_window import schedule as window_schedule
+        spans = window_schedule(info, meta["fps"]/meta["fps_base"], grid["target_rate"])
+
     def add(dest, slot, path, values, size):
         for i in range(size):
             extra = {t: _stored(v[i]) for (t, _), v in checked(zip(times, values, strict=True))}
             if any(value is None for value in extra.values()):
                 raise QueryError("ADAPTIVE_SAMPLES", "补采值无法以单精度存储", path=path)
+            if spans:
+                group = next(g for g in groups.values() if g["additions"] is dest)
+                group.setdefault("windows", {})[slot, path, i] = spans
             if extra:
                 schedule.append((slot, path, i, list(extra.items())))
                 dest[slot, path, i] = extra
@@ -179,4 +188,5 @@ def source_plan(rig, mesh, meta, grid, groups):
         _columns(rows, path, 1, grid["count"])
         add(additions, handle, path, [(p["shape"],) for p in samples], 1)
     risk = review(meta["start"], meta["fps"]/meta["fps_base"], grid["target_rate"], samples)
-    return dict(inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule), timing_risk=risk)
+    limits = dict(windows=spans) if info.get("mode") == "WINDOW" else {}
+    return dict(**limits, inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule), timing_risk=risk)

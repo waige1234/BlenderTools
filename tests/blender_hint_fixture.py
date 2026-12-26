@@ -15,14 +15,17 @@ PROTECT_CASES = {f"P{code}_{fps}": (scale, fps)
                  for code, scale in (("H", .5), ("1", 1.), ("2", 2.)) for fps in (30, 60, 120, 240)}
 SELECT_CASES = {"Q"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 EDGE_CASES = {"R"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
-PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES}
+WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
          "REDUCE": (3, 3456), "PROTECT": (3, 3456),
-         **{case: (3, 3584 if case in EDGE_CASES else 3456) for case in PLATFORMS}}
+         **{case: (3, 3584 if case in EDGE_CASES or case in WINDOW_CASES else 3456) for case in PLATFORMS}}
 WIDTH = 7/4096
 
 
 def side_profile(case):
+    if case in WINDOW_CASES:
+        return "WINDOW"
     if case in EDGE_CASES:
         return "EDGE"
     if case in SELECT_CASES:
@@ -52,6 +55,12 @@ def audit_times(start, end):
 def edge_audit(start):
     """双峰的六个固定拐点各错开八分步复读 64 次，独立于补采中心与接收时钟。"""
     return {left+n*WIDTH+j/262144 for left in windows(start) for n in range(3) for j in range(-63, 64, 2)}
+
+
+def window_audit(start):
+    """在三种平台半径附近双向错开 1/32 步，独立于选点和原验收时刻。"""
+    return {left+n*WIDTH+sign*(base+j)/1048576 for left in windows(start) for n in range(3)
+            for sign in (-1, 1) for base in (52, 104, 208) for j in range(-7, 8, 2)}
 
 
 def side_times(start, end, handoffs):
@@ -86,6 +95,10 @@ def side_times(start, end, handoffs):
         check(len(unseen) == 384 and unseen.isdisjoint(centers | extra | probes)
               and not any(t*65536 % 2 == 1 for t in probes), "edge probes overlap independent grid")
         extra.update(probes, unseen)
+    if "window" in handoffs:
+        fine = window_audit(start)
+        check(len(fine) == 288 and fine.isdisjoint(set(times) | extra), "window holdout overlaps")
+        extra.update(fine)
     return sorted(set(times) | extra)
 
 

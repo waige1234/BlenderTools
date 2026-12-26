@@ -223,7 +223,7 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     即使所有原键落在网格内也需检查键间。receiver 提供 Blender 复读选项。完整 data 传给 export_clips，
     subdivisions 默认为 None，保持原方案。显式指定 1、2、4 或 8 时按秒校正导出时间，
     每帧采样指定次数，另传递叶骨米制长度。写入限独立后台副本。
-    仅 8 倍可指定 adaptive，按名称提供 1 至 4 档或完整五档、六档邻键对照。各档包含 angle_rad、position_m、skin_m、shape 和
+    仅 8 倍可指定 adaptive，按名称提供 1 至 4 档或完整五档、六档、七档邻键对照。各档包含 angle_rad、position_m、skin_m、shape 和
     max_keys。导出时按 1/128 帧实测姿势与形变，额外时刻通过交接记录应用于接收动作副本。
     配合 adaptive 设置 local_depth=1 至 3，在高曲率区间增加 2、4 或 8 倍候选，并独立复核
     相邻候选的中点。require_independent=True 时任一档复核超限均拒绝导出。默认关闭。
@@ -235,12 +235,13 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     半径按本机构建约 0.0001 动作帧估算，占键距至少 1% 时提示。舍入风险另计。
     这些提示不会切帧、阻止导出或改变接收时钟。交接后仍需按实际接收设置复读形变。
     同时启用 key_depth 和 receiver_fps 时，各 adaptive 档可用相同容限和键数预算指定
-    neighbors 为 AUDIT、PRUNE、CORRECT、PROTECT、SELECT 或 EDGE。前四档分别仅检查、削减冗余补采、按接收
+    neighbors 为 AUDIT、PRUNE、CORRECT、PROTECT、SELECT、EDGE 或 WINDOW。前四档分别仅检查、削减冗余补采、按接收
     时钟局部修正、保护原中点再修正。SELECT 在保护档基础上补读平台边缘，按峰值和累计误差组合局部方案。
     EDGE 在 SELECT 实际键数内收窄过渡，长平台可让新增键提前采用相邻探测键的实测值。
-    PROTECT、SELECT 和 EDGE 逐点约束原中点在连续和目标时钟模型下的误差，
+    WINDOW 在 EDGE 用键数内，用接收动作副本上的局部 LIMITS 时间限制复现短平台。
+    PROTECT、SELECT、EDGE 和 WINDOW 逐点约束原中点在连续和目标时钟模型下的误差，
     单独留出三步邻点复核。共用读数和保护档在中点前的额外读数均计入 sample_limit。
-    这三档的 clips[].timing_risk.platform 用初始候选网格定位近键平台与中点冲突区间。
+    这四档的 clips[].timing_risk.platform 用初始候选网格定位近键平台与中点冲突区间。
     只读预警 PLATFORM_MIDPOINT_RISK 不切帧，后续加密和实测可能改变结论。
     """
     request = dict(format=format, clips=deepcopy(clips), axis_forward=axis_forward, axis_up=axis_up,
@@ -430,14 +431,16 @@ def export_clips(*, plan, output, keep=False):
     local_depth 非零时查看每档每段的 local.regions 与 independent.peak、frames、within。
     同时指定 receiver_fps 时，handoff_risks 按档名和片段名提示实选补采的目标键距与舍入风险。
     启用 neighbors 后查看 adaptive 各档的 neighbors，含初选、削减数、局部新增时刻、实际预算、
-    按目标时钟估算的峰值和均方根。PROTECT、SELECT 和 EDGE 的 guard.before、after 和 holdout 分别给出
+    按目标时钟估算的峰值和均方根。PROTECT、SELECT、EDGE 和 WINDOW 的 guard.before、after 和 holdout 分别给出
     原中点初选与修正结果、独立邻点结果。此档 independent 仅表示原中点的连续插值误差。
     require_independent 开启时以上修正后两类中点及独立邻点都须达标。接收形变需要另测。
     SELECT 不超过保护档实际键数，额外候选计入 sample_limit，独立复核点不参与选择。
     EDGE 的 limit 为 SELECT 实际键数，shifts 按 [写入时刻, 实测时刻] 记录新增键提前取值，
     写入时刻本身也计入邻域偏差。交接后仍需独立复读奇半步及更细时刻。
     条带缩短使姿势平台半径不足 2.25/32768 源帧时，保留保护档选点并在扩展网格复核。
-    三档另查 platform_risks[片段名]，按 PROTECT、SELECT、EDGE 的顺序取首个已请求档作对照。在写文件前比较普通修正和保护档的目标时钟模型，
+    WINDOW 的 limit 为 EDGE 实际补采数，windows 按 [中心源帧, 带方向的半径倍率] 记录，
+    接收副本会增加限时生效的曲线修改器，原交换文件保持不变。
+    四档另查 platform_risks[片段名]，按 PROTECT、SELECT、EDGE、WINDOW 的顺序取首个已请求档作对照。在写文件前比较普通修正和保护档的目标时钟模型，
     定位普通修正引入或加重超差的中点。CORRECTION_MIDPOINT_RISK 只作预警。
     补采不改变原文件的均匀采样。仅支持纯平移单根、一级旋转叶骨、线性蒙皮和至多一个相对形态。
     """

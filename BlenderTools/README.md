@@ -726,7 +726,7 @@ if reply["ok"]:
 
 ### 固定预算的邻键修正
 
-在开启源键提示并知道目标时钟后，可用 `neighbors` 选择是否削减补采和修正残差。省略该项时沿用原选键逻辑。可请求一至四档、前五档完整对照或全部六档。
+在开启源键提示并知道目标时钟后，可用 `neighbors` 选择是否削减补采和修正残差。省略该项时沿用原选键逻辑。可请求一至四档、前五档或前六档完整对照，也可同时请求全部七档。
 
 ```python
 import BlenderTools as bt
@@ -734,7 +734,7 @@ import BlenderTools as bt
 limits = dict(angle_rad=.0002, position_m=.000002, skin_m=.000002,
               shape=.0002, max_keys=40)
 profiles = {mode.lower(): dict(limits, neighbors=mode)
-            for mode in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT", "EDGE")}
+            for mode in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT", "EDGE", "WINDOW")}
 reply = bt.plan_clip_exchange(
     format="GLB", clips=[dict(name="First", start=1, end=9)],
     subdivisions=8, adaptive=profiles, local_depth=3, key_depth=3,
@@ -752,6 +752,7 @@ if reply["ok"]:
 | `PROTECT` | 逐个保护旧中点，额外检查接收时钟误差。在近键斜坡补读，留出独立邻点后试删和局部修正。 |
 | `SELECT` | 在保护档键数内比较多组局部选点，按接收时钟检查平台边缘和区间峰值。 |
 | `EDGE` | 在 `SELECT` 实际补采键数内收窄过渡，长平台可将外侧探测值用于新增的对称键。 |
+| `WINDOW` | 限定在 `EDGE` 实际键数内，用接收动作副本上的局部时间限制恢复平台，试删区间内的辅助键。 |
 
 - 需要 `subdivisions=8`、`local_depth`、`key_depth` 和 `receiver_fps`。同次请求中的各档都要给出 `neighbors`，四项容限和 `max_keys` 须一致。初选和最终的补采时刻都不能超过 `max_keys`。修正可以使用剩余额度，最终键数可能超过初选。
 - `sample_limit` 计每段不同的源求值时刻。`key_hints.minimum_samples` 是候选与中点的最低开销。`neighbor_reserve` 是额外邻点开销上界，曲率加密另计。实际读数去重后超限时返回 `SOURCE_SAMPLE_LIMIT`，不会截掉部分邻域继续写文件。
@@ -811,6 +812,25 @@ if reply["ok"]:
 2. 一个步长为 1/32768 源帧。接收直接取键半径短于半步且姿势平台未经压缩时，尝试用两点收窄过渡。若姿势平台接近原中点，尝试在中点两侧等距补键，外侧键采用相邻原探测点的实测值，并保留该探测点为伴随键。必要时移除代价较小的其他邻键。键距、预算、原候选、中点或邻域峰值不符合要求时回退。
 3. `shifts` 按写入时刻列出 `[写入源帧, 取值源帧]`。仅对新补的外侧键换值，三个同步量为根位置、叶骨旋转和形态。接收时按原时刻写入动作副本，换值位置的误差仍与该位置的原始形变比较。需要所有新增键与同一时刻的源读数完全对应时，使用 `SELECT`。
 4. 单独请求 `EDGE` 时，`platform_risks` 对照最终选点。多档时优先取 `PROTECT`，其次取 `SELECT`。`require_independent=True` 仍可因残差拒绝导出。另在接收动作上复读奇半步和错位细分点，两组只用于验收。有限探测无法保证全区间达标。见[四格式实测与限制](../docs/PHASE_FIVE_EDGE.md)。
+
+### 接收端局部时间限制
+
+针对反向条带把取值平台拉长、接收时钟直接取键范围缩小等情况，可显式请求 `WINDOW`。这个选项会在接收动作副本上创建 F 曲线修改器。只允许原本无修改器的受支持动作。需要保留纯线性键曲线时可选 `EDGE`。以下预检沿用上文的 `limits`，在独立后台样本上选中角色后使用。
+
+```python
+profiles = {m.lower(): dict(limits, neighbors=m) for m in ("EDGE", "WINDOW")}
+reply = bt.plan_clip_exchange(
+    format="GLB", clips=[dict(name="Return", start=11, end=19)],
+    subdivisions=8, local_depth=3, key_depth=3, adaptive=profiles,
+    receiver_fps=60, receiver_fps_base=1., sample_limit=3584,
+    require_independent=True, timeout=60)
+if reply["ok"]:
+    print(reply["data"]["blockers"], reply["data"]["warnings"])
+```
+
+- 单独传 `window` 也会先复现 `EDGE`。导出后查 `adaptive.window[片段名].neighbors`。其中 `limit` 为上档的实际补采时刻数，`total` 沿用上档的源读数预算，`windows` 是 `[源中心帧, 带方向的半径倍率]`。负数表示中心左侧，绝对值限 0.5、1、2。每片至多 16 个单侧区间。原中点按初选和上一档分别保护。
+- 接收端将 `adaptive_handoffs.window[片段名]` 交给 `plan_clip_conform`，核对 `timing.adaptive.windows` 的 `[起始帧, 结束帧, 锁定帧]`。仅在限定范围将求值时间固定到保留键。每个区间会在根平移、叶骨四元数及已绑定的形态值通道各添加一个 `LIMITS` 修改器。它们是接收端的附加开销，原交换文件不包含这些限制。
+- `conform_clip` 默认预演并恢复。`keep=True` 时保留动作副本，须在同一进程模块用 `restore_clip` 及原令牌恢复。外部改动副本上的键或修改器后会拒绝覆盖。源端文件清理仍使用 `restore_exchange`。严格复核可因平台外的残差而拦截交接。详见[实测与限制](../docs/PHASE_FIVE_WINDOW.md)。
 
 ### 交接前定位平台与原中点冲突
 

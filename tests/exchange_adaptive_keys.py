@@ -157,7 +157,7 @@ def verify(original, base, run, handoff):
                stats["inserted"] == len(frames) and stats["scalar_keys"] == added == 12*len(frames)
                and stats["digest"] == _digest(schedule), "新增时刻、标量键数或实际键值摘要与计划不符")
         meta = handoff["meta"]
-        edge = meta["adaptive"]["options"].get("neighbors") == "EDGE"
+        edge = meta["adaptive"]["options"].get("neighbors") in ("EDGE", "WINDOW")
         _measured(run["corrected"]["snapshot"], current, meta["adaptive"], frames,
                   source_rate=meta["fps"]/meta["fps_base"] if edge else None)
         return dict(original=total, inserted=len(frames), scalar_keys=added)

@@ -32,7 +32,7 @@ def profiles(value, subdivisions):
             or not all(valid_name(name) and _options(row) for name, row in value.items())
             or len(value) > 4 and {p.get("neighbors") for p in value.values()} != set(modes[:len(value)])
             or len({name.lower() for name in value}) != len(value)):
-        _invalid("adaptive", "须配合 subdivisions=8 提供 1 至 4 档或完整五档、六档邻键对照，逐档指定 angle_rad、position_m、"
+        _invalid("adaptive", "须配合 subdivisions=8 提供 1 至 4 档或完整五档、六档或七档邻键对照，逐档指定 angle_rad、position_m、"
                  "skin_m、shape 的正容限及 0 至 256 的整数 max_keys")
     if any("neighbors" in row for row in value.values()):
         first = next(iter(value.values()))
@@ -70,7 +70,7 @@ def _hint_times(rig, mesh, plan, clip, *, anchors=None):
             # 初选前未知去重后的额外时刻数。单列上界，不把预留量当成最低费用。
             modes = {p["neighbors"] for p in plan["adaptive"].values()}
             offsets = 26 if "SELECT" in modes else 18 if "PROTECT" in modes else 16
-            if "EDGE" in modes:
+            if modes.intersection(("EDGE", "WINDOW")):
                 from ._source_edge import RESERVE
                 offsets = RESERVE
             info["neighbor_reserve"] = offsets*((clip["end"]-clip["start"])*8+options["max_keys"])
@@ -131,10 +131,10 @@ def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, deta
     if modes.intersection(_source_neighbors.GUARDED):
         extra, holdout = _source_neighbors.partition(*args, frames)
         frames = sorted(frames+list(extra))
-        if modes.intersection(("SELECT", "EDGE")):
+        if modes.intersection(("SELECT", "EDGE", "WINDOW")):
             search = _source_neighbors.selection_grid(*args, frames, detail["keys"])
             frames = sorted(frames+list(search))
-        if "EDGE" in modes:
+        if modes.intersection(("EDGE", "WINDOW")):
             from ._source_edge import edge_grid
             edge = edge_grid(*args, frames, detail["keys"])
             frames = sorted(frames+list(edge))
@@ -185,7 +185,7 @@ def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
                     clock = clip["timing_risk"]
                     mode = options["neighbors"]
                     guarded = mode in _source_neighbors.GUARDED
-                    pool = {"EDGE": complete, "SELECT": extended, "PROTECT": full}.get(mode, sides)
+                    pool = {"WINDOW": complete, "EDGE": complete, "SELECT": extended, "PROTECT": full}.get(mode, sides)
                     comparison = None
                     if (guarded and platform_risks is not None
                             and mode == next(k for k in _source_neighbors.GUARDED if k in modes)):

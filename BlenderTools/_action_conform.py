@@ -207,6 +207,40 @@ def _find(collection, identity):
     return item
 
 
+def _window_state(copy, group, *, create=False):
+    """只核准本次新建的局部时间限制。外部编辑或附加修改器均阻止恢复。"""
+    wanted = group["windows"]
+    seen, settings = set(), []
+    for identity, curve in _curves(copy, None, None, None):
+        key = identity["slot_handle"], curve.data_path, curve.array_index
+        spans = wanted.get(key, ())
+        if spans:
+            seen.add(key)
+            if create:
+                _require(not curve.modifiers)
+                for number, (left, right, center) in enumerate(spans, 1):
+                    mod = curve.modifiers.new("LIMITS")
+                    # new 默认可产生同名修改器，稍后恢复重名会被宿主自动加后缀。
+                    mod.name = f"BT Window {number:02d}"
+                    mod.use_restricted_range = True
+                    mod.frame_end = right
+                    mod.frame_start = left
+                    mod.use_min_x = mod.use_max_x = True
+                    mod.min_x = mod.max_x = center
+        _require(len(curve.modifiers) == len(spans))
+        for mod, (left, right, center) in zip(curve.modifiers, spans):
+            _require(mod.type == "LIMITS" and mod.is_valid and not mod.mute and mod.use_restricted_range
+                     and not mod.use_influence and mod.use_min_x and mod.use_max_x
+                     and not mod.use_min_y and not mod.use_max_y and mod.min_x == mod.max_x == center
+                     and (mod.frame_start, mod.frame_end, mod.blend_in, mod.blend_out) == (left, right, 0., 0.))
+            # 未启用的限制和显示属性也属于副本，外部改动后不能静默丢弃。
+            settings.append((key, mod.name, mod.active, mod.show_expanded, mod.influence, mod.min_y, mod.max_y))
+    _require(seen == wanted.keys())
+    signature, blockers = snapshot(copy)
+    _require(blockers == ["FCURVE_MODIFIERS"])
+    return digest((signature, settings))
+
+
 def _prepare(bpy, src, group):
     changes = group["changes"]
     copy = src.copy()
@@ -236,8 +270,11 @@ def _prepare(bpy, src, group):
         key = identity["slot_handle"], curve.data_path, curve.array_index
         if key in written:
             _require(digest(points(curve)) == written[key])
-    group["copy_signature"], blockers = snapshot(copy)
-    _require(not blockers)
+    if group.get("windows"):
+        group["copy_signature"] = _window_state(copy, group, create=True)
+    else:
+        group["copy_signature"], blockers = snapshot(copy)
+        _require(not blockers)
     return copy
 
 
@@ -287,7 +324,10 @@ class ActionCopies:
             if copy is not None:
                 _require(action_id(copy) == group["copy_id"])
                 if "copy_signature" in group:
-                    _require(snapshot(copy) == (group["copy_signature"], []))
+                    if group.get("windows"):
+                        _require(_window_state(copy, group) == group["copy_signature"])
+                    else:
+                        _require(snapshot(copy) == (group["copy_signature"], []))
                 owners = sorted(_identity(o) for o, key, _, _ in bindings
                                 if key == uid and o.animation_data.action == copy)
                 _require(_users(self.bpy, copy) == (len(owners), owners))

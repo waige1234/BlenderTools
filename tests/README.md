@@ -285,6 +285,17 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case
 - 在 `variants.edge` 内，`model.neighbors.shifts` 给出换值来源。核对 `transition` 的姿势、形态四个斜坡方向与 6.5、7 步等固定位置。`corrected.select_grid`、`select_odd` 保留旧网格，`odd_eighth` 为 384 个错位时刻，`edge_extra` 为新增候选。原中点和独立三步留出仍各自统计。
 - 两片段独立导入，逐档核对原曲线、写入值及恢复。接收前重算摘要后仍拒绝非法复核点、键数和配对。完整口径见[实机对照](../docs/PHASE_FIVE_EDGE.md)。
 
+## 第五阶段第十八批接收端局部时间限制
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case S2_60 --format GLB --output ".local/reports/window-glb-s2-60"
+```
+
+使用本机可执行文件和全新目录。S 系列沿用 R 系列时钟与条带设置，`S2_30` 匹配源帧率与基数。`S2_60` 可分别选 FBX、GLTF、GLB 和 USD。每组独立导入两片，先做校时与叶骨基线，再对照七档补采。
+
+- 在 `receipt.json` 的 `validation[片段].window` 查看 `vs_edge`、`review` 和 `limits`。逐片确认键数未增、原中点无新增或加重超差，修改器数量与窗口和目标通道数相符。保留动作时模拟外部修改，核对阻断和恢复。
+- 查看 `variants.window.corrected`。其中 `edge_grid` 复现第十七批网格，`odd_eighth` 是每片 384 个固定错位点，`window_audit` 是另留的 288 个边界点，`all` 包含新增位置。另查 `transition` 的 6.5 和 7 步实际读数。各指标分别看峰值大小和位置。见[验收记录](../docs/PHASE_FIVE_WINDOW.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

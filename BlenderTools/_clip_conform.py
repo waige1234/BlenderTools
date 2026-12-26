@@ -180,6 +180,7 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
     rotation_tolerance 默认关闭。确认相邻姿势键应走匀速短弧后，传入 1e-6 至 π 弧度开启补偿。
     使用 adaptive_handoffs 中的补采记录时须关闭 rotation_tolerance，检查 timing.adaptive。
     timing.adaptive.timing_risk 按本次接收时钟复核实际新增键附近的求值与舍入风险。
+    WINDOW 的 timing.adaptive.windows 列出接收帧 [起点, 终点, 锁定时刻]，仅在动作副本中生效。
     仅在活动槽同步的线性四元数通道间插键。rotation_max_keys 为所有骨骼合计的新增四元数上限
     （0 至 4096，每个含四个标量键），rotation_max_depth 为每段二分深度上限（0 至 16）。
     timing.rotation 估算校时后局部旋转相对 SLERP 的插值误差，不保证源动画、世界骨尾或蒙皮误差。
@@ -294,6 +295,7 @@ class _Transaction:
 def conform_clip(*, plan, keep=False):
     """在未保存的独立后台副本内校时并恢复叶骨长度。重新核对完整计划。默认试写后恢复。
 
+    WINDOW 会在补采目标通道的副本上添加局部时间限制，恢复时随副本移除。修改器被编辑时拒绝覆盖。
     开启 rotation_tolerance 时一并在动作副本上补偿四元数插值。原始文件和导入动作保持不变。
     keep=True 保留独立动作、必要的骨架数据副本及场景帧率，返回同一进程使用的 token。
     """

@@ -26,7 +26,7 @@ def _plateau(t):
 
 class EdgeTests(unittest.TestCase):
     def test_standalone_matches_six_with_no_reuse_of_odd_grids(self):
-        modes = neighbors.MODES
+        modes = neighbors.MODES[:6]
         full, seen = _records(modes=modes, rate=240.)
         one, single = _records(modes=("EDGE",), rate=240.)
         old, prior = _records(modes=modes[:-1], rate=240.)

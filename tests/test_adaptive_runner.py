@@ -16,11 +16,13 @@ class AdaptiveRunnerTests(unittest.TestCase):
                  for scale, code in ((.5, "H"), (1, "1"), (2, "2")) for fps in (30, 60, 120, 240)}
         selected = {"Q"+k[1:]: v for k, v in cases.items()}
         edge = {"R"+k[1:]: v for k, v in cases.items()}
+        window = {"S"+k[1:]: v for k, v in cases.items()}
+        self.assertEqual(runner.hint_fixture.WINDOW_CASES, window)
         self.assertEqual(runner.hint_fixture.SELECT_CASES, selected)
         self.assertEqual(runner.hint_fixture.EDGE_CASES, edge)
-        self.assertEqual(runner.hint_fixture.PLATFORMS, {**cases, **selected, **edge})
+        self.assertEqual(runner.hint_fixture.PLATFORMS, {**cases, **selected, **edge, **window})
         self.assertEqual({k for k, v in runner._TASKS.items() if v == "PLATFORM"},
-                         cases.keys() | selected.keys() | edge.keys())
+                         cases.keys() | selected.keys() | edge.keys() | window.keys())
         for start in (1, 11):
             times = runner.hint_fixture.audit_times(start, start+8)
             for scale, count in ((.5, 5), (1, 15), (2, 30)):

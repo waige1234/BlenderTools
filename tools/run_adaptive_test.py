@@ -1,6 +1,6 @@
 """比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，
 PROTECT 复核原中点，P{H|1|2}_{30|60|120|240} 组合反向 NLA 缩放与接收时钟。
-将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核。
+将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核，S 增加 WINDOW 与独立边界读数。
 """
 
 import argparse
@@ -63,7 +63,7 @@ def _samples(handoff, expected, stats, options, source, grid=None):
     if sides:
         review = _helper("exchange_side_residual")
         review.check_model(source, adaptive)
-        if options["neighbors"] == "EDGE":
+        if options["neighbors"] in ("EDGE", "WINDOW"):
             values = review.value_times(adaptive)
     require(base._digest(handoff["meta"]) == handoff["digest"] and meta == expected["meta"]
             and adaptive["root"] == "Root" and adaptive["shape"] is True
@@ -167,6 +167,12 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
                                         odd_eighth=fixed)
                         if extra:
                             sections["edge_extra"] = extra
+                        if "window" in declared:
+                            prior_grid = set(_side_grid(output, name, start, end, settings.SIDE_PROFILES["EDGE"]))
+                            extra_grid = hint_fixture.window_audit(start)
+                            require(data.get("blocked_window") is True and len(extra_grid) == 288
+                                    and not prior_grid.intersection(extra_grid), "独立边界点或窗口负例无效")
+                            sections.update(edge_grid=prior_grid, window_audit=extra_grid)
     require(output["plan"]["adaptive"] == declared and (grid or output["blocked"] == "SOURCE_BUDGET")
             and runs.keys() == limits.keys() | {"base"}
             and data["blocked"] == ["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"]
@@ -292,6 +298,8 @@ def _side_grid(output, name, start, end, labels):
         adaptive = output["adaptive_handoffs"]["edge"][name]["meta"]["adaptive"]
         grid.update(_helper("exchange_side_residual").edge_times(start, end, adaptive),
                     hint_fixture.edge_audit(start))
+    if "window" in labels:
+        grid.update(hint_fixture.window_audit(start))
     return sorted(grid)
 
 
@@ -331,7 +339,7 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
             "缺少削减、补采或跨档一致性")
     groups = dict(original=[start+i/8 for i in range(65)], seed=seed, removed=seed-kept, kept=kept,
                   added=corrected-kept, final=corrected)
-    for mode in ("protect", "select", "edge"):
+    for mode in ("protect", "select", "edge", "window"):
         if mode in times:
             selected = times[mode]
             groups.update({mode+"_removed": seed-selected, mode+"_kept": seed & selected,
@@ -347,8 +355,8 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
             stats = result["model"]
             info = stats["neighbors"]
             used = reference["neighbors"]["total"]
-            guarded = label in ("protect", "select", "edge")
-            limit = 3584 if label == "edge" else 3456
+            guarded = label in ("protect", "select", "edge", "window")
+            limit = 3584 if label in ("edge", "window") else 3456
             require(info["seed"] == sorted(seed)
                     and (used <= info["total"] <= limit if guarded else info["total"] == used)
                     and all(stats[k] == reference[k] for k in ("hints", "local", "before", "probes"))
@@ -358,9 +366,9 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
                 guard = info["guard"]
                 actual = result["corrected"]
                 extra = 0
-                if label in ("select", "edge") and "selection_extra" in actual:
+                if label in ("select", "edge", "window") and "selection_extra" in actual:
                     extra += actual["selection_extra"]["frames"]
-                if label == "edge" and "edge_extra" in actual:
+                if label in ("edge", "window") and "edge_extra" in actual:
                     extra += actual["edge_extra"]["frames"]
                 require(actual["held_out"]["frames"] == guard["before"]["count"] == guard["after"]["count"] == 1046
                         and actual["protect_holdout"]["frames"] == guard["holdout"]["count"]
@@ -384,6 +392,23 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
         prior = side_metrics.midpoint_changes(paired["select"], paired["edge"], middle, adaptive["options"])
         require(prior["count"] == 1046 and not prior["violations"], "平台过渡使选择档的原中点新增或加重超差")
         results["edge"]["edge"] = _edge(results)
+    if "window" in results:
+        old, new = results["edge"], results["window"]
+        info = new["model"]["neighbors"]
+        reviewed = side_metrics.midpoint_changes(paired["edge"], paired["window"], middle, adaptive["options"])
+        run = data["variants"]["window"]
+        sample = output["adaptive_handoffs"]["window"][name]["meta"]["adaptive"]
+        src = source["snapshot"]
+        spans = _helper("exchange_side_residual").window_ranges(sample, src["fps"]/src["fps_base"])
+        require(new["keys"]["inserted"] <= info["limit"] == old["keys"]["inserted"]
+                and new["keys"]["original"] == old["keys"]["original"]
+                and old["model"]["neighbors"]["total"] == info["total"]
+                and not reviewed["violations"] and not new["midpoint_changes"]["violations"]
+                and run["plan"]["timing"]["adaptive"]["windows"] == spans
+                and run["limits"] == len(spans)*12 and new["restored"],
+                "时间窗、实际补采上限、原键、中点或恢复不符")
+        new["window"] = dict(vs_edge=_difference(old, new, ("all", "edge_grid", "odd", "odd_eighth",
+                              "window_audit", "protect_holdout", "held_out")), limits=run["limits"], review=reviewed)
     if platform:
         clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
         risk = output["platform_risks"][name]
@@ -547,6 +572,8 @@ def verify(folder, src):
                     validation[name]["selection"] = results["select"].pop("selection")
                 if "edge" in results:
                     validation[name]["edge"] = results["edge"].pop("edge")
+                if "window" in results:
+                    validation[name]["window"] = results["window"].pop("window")
     return dict(format=src["format"], case=src["case"], build=src["build"], processes=pids,
                 validation=validation, removed=removed)
 
@@ -595,6 +622,8 @@ if __name__ == "__main__":
                 variants["selection"] = group["selection"]
             if "edge" in group:
                 variants["edge_vs_select"] = group["edge"]["vs_select"]
+            if "window" in group:
+                variants["window_vs_edge"] = group["window"]["vs_edge"]
             return variants
         return {k: dict(inserted=v["keys"]["inserted"], held_out=v["within"]["held_out"],
                         skin=v["corrected"]["all"]["skin_max"]) for k, v in group["variants"].items()}

@@ -9,7 +9,7 @@ from ._core import QueryError, checked
 from ._keyframe_values import _EPS, _single
 
 
-GUARDED = ("PROTECT", "SELECT", "EDGE")
+GUARDED = ("PROTECT", "SELECT", "EDGE", "WINDOW")
 MODES = ("AUDIT", "PRUNE", "CORRECT", *GUARDED)
 _METRICS = model._METRICS
 _STEP = 1/32768
@@ -99,6 +99,7 @@ class _Fit:
         self.bounds = {}
         self.holdout = set()
         self.shifts = {}
+        self.windows = {}
 
     def _error(self, a, b, i, *, continuous=False):
         if i == a or i == b:
@@ -112,7 +113,11 @@ class _Fit:
         else:
             left, right = self.stored[a], self.stored[b]
             x = self.evaluated[i]
-            if min(x-left, right-x) <= NEAR:
+            if (a, 1) in self.windows and x <= self.windows[a, 1][1]:
+                u = 0.
+            elif (b, -1) in self.windows and x >= self.windows[b, -1][0]:
+                u = 1.
+            elif min(x-left, right-x) <= NEAR:
                 u = float(x-left > right-x)
             else:
                 u = (x-left)/(right-left)
@@ -306,10 +311,10 @@ def select(ref, probes, sides, detail, seed, source, target, options, *, held=No
     keys = sorted(fit.base+[fit.index[t] for t in seed])
     if mode in GUARDED:
         fit.protect(keys, held, holdout)
-    if mode in ("SELECT", "EDGE"):
+    if mode in ("SELECT", "EDGE", "WINDOW"):
         # 先隔离新增读数，完全复现保护档的删键和修正结果，随后在扩展网格上与它同点评分。
         extra = {fit.index[t] for t in search}
-        later = {fit.index[t] for t in edge} if mode == "EDGE" else set()
+        later = {fit.index[t] for t in edge} if mode in ("EDGE", "WINDOW") else set()
         fit.holdout.update(extra | later)
         all_sides = fit.sides
         fit.sides = [i for i in all_sides if i not in fit.holdout]
@@ -318,7 +323,7 @@ def select(ref, probes, sides, detail, seed, source, target, options, *, held=No
     if mode != "AUDIT":
         protected = set(fit.base) | {fit.index[t] for t in detail["keys"]}
         keys = fit.prune(keys, protected)
-        if mode in ("SELECT", "EDGE"):
+        if mode in ("SELECT", "EDGE", "WINDOW"):
             from ._source_selection import optimize
             baseline = fit.correct(keys)
             fit.holdout.difference_update(extra)
@@ -331,13 +336,17 @@ def select(ref, probes, sides, detail, seed, source, target, options, *, held=No
                 keys = baseline
             else:
                 keys = optimize(fit, keys, baseline, target/source, scale)
-            if mode == "EDGE":
+            if mode in ("EDGE", "WINDOW"):
                 from ._source_edge import refine
                 limit = len(keys)-len(fit.base)
                 fit.holdout.difference_update(later)
                 fit.sides = all_sides
                 fit.cache.clear()
                 keys = refine(fit, anchors, keys, detail["keys"], target/source, scale)
+                if mode == "WINDOW":
+                    from ._source_window import refine as clamp
+                    limit = len(keys)-len(fit.base)
+                    keys, windows = clamp(fit, keys, detail["keys"], target/source, scale)
         elif mode in ("CORRECT", "PROTECT"):
             keys = fit.correct(keys)
     base = set(fit.base)
@@ -345,8 +354,10 @@ def select(ref, probes, sides, detail, seed, source, target, options, *, held=No
                 for i in keys if i not in base]
     times = {row["frame"] for row in selected}
     after, report = fit.summary(keys)
-    if mode == "EDGE":
+    if mode in ("EDGE", "WINDOW"):
         report.update(limit=limit, shifts=[[fit.frames[i], fit.frames[j]] for i, j in sorted(fit.shifts.items())])
+    if mode == "WINDOW":
+        report["windows"] = windows
     if comparison is not None:
         from ._platform_risk import compare
         ordinary, output = comparison
@@ -391,7 +402,9 @@ def validate(meta, active, hints):
     fields = {"mode", "target_rate", "seed", "count", "total", "added", "removed", "peak", "rms", "within"}
     if guarded:
         fields.add("guard")
-    if options["neighbors"] == "EDGE":
+    if options["neighbors"] == "WINDOW":
+        fields.add("windows")
+    if options["neighbors"] in ("EDGE", "WINDOW"):
         fields.update(("shifts", "limit"))
     if (hints is None or "hints" not in stats or type(r) is not dict or r.keys() != fields
             or r["mode"] != options["neighbors"] or not model._finite(r["target_rate"])
@@ -417,9 +430,9 @@ def validate(meta, active, hints):
         if set(added).intersection(reserved) or not _valid_guard(r, options, len(held), reserved):
             return None
         sides.update(extra)
-        if r["mode"] in ("SELECT", "EDGE"):
+        if r["mode"] in ("SELECT", "EDGE", "WINDOW"):
             sides.update(selection_grid(start, end, seed, probes, held, sides, stats["hints"]["keys"]))
-        if r["mode"] == "EDGE":
+        if r["mode"] in ("EDGE", "WINDOW"):
             from ._source_edge import edge_grid, validate
             sides.update(edge_grid(start, end, seed, probes, held, sides, stats["hints"]["keys"]))
             if not validate(data, start, end, probes, held, sides):
@@ -429,6 +442,12 @@ def validate(meta, active, hints):
             or added and r["mode"] not in ("CORRECT", *GUARDED)):
         return None
     companions = {b for _, b in r.get("shifts", [])}
+    if r["mode"] == "WINDOW":
+        from ._source_window import validate as windows
+        permitted = windows(meta, held, set(probes))
+        if permitted is None:
+            return None
+        companions.update(permitted)
     if not set(added) <= sides | companions:
         return None
     times = {row["frame"] for row in data["samples"]}

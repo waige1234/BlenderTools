@@ -19,7 +19,7 @@ def _single(t):
 def value_times(adaptive):
     """只返回换值键的写入位置与实测来源。其余位置的键值取自该位置本身。"""
     info = adaptive["stats"]["neighbors"]
-    if info["mode"] != "EDGE":
+    if info["mode"] not in ("EDGE", "WINDOW"):
         if "shifts" in info or "limit" in info:
             raise ValueError("旧档不能带换值回执")
         return {}
@@ -80,7 +80,7 @@ def _schedule(start, end, adaptive):
                  for j in (4, 7, 12, 16, 20, 24, 32, 40)
                  if start < t+sign*j/131072 < end} - set(grid)
     mode = info["mode"]
-    guarded = mode in ("PROTECT", "SELECT", "EDGE")
+    guarded = mode in ("PROTECT", "SELECT", "EDGE", "WINDOW")
     reserved, bridges, extra = set(), set(), set()
     edges, pairs = set(), {}
     if guarded:
@@ -91,7 +91,7 @@ def _schedule(start, end, adaptive):
                  for t in (a, b) if t in centers and abs(mid-t) <= 10/32768]
         bridges = {t+.75*(mid-t) for t, mid in spans} - set(grid) - neighbors
         neighbors.update(bridges)
-        if mode in ("SELECT", "EDGE"):
+        if mode in ("SELECT", "EDGE", "WINDOW"):
             # 从八倍键或初选保留的源动作键出发，严格止于中点之前，绝对奇半步留给复读。
             eligible = original | set(seed).intersection(detail["keys"])
             for t, mid in spans:
@@ -103,7 +103,7 @@ def _schedule(start, end, adaptive):
                         extra.add(x)
             extra.difference_update(grid, neighbors)
             neighbors.update(extra)
-            if mode == "EDGE":
+            if mode in ("EDGE", "WINDOW"):
                 edges, pairs = _edges(spans, eligible, probes, set(grid) | neighbors)
                 neighbors.update(edges)
     total = len(grid)+len(neighbors)
@@ -114,14 +114,33 @@ def _schedule(start, end, adaptive):
     added = sorted(set(selected)-set(seed))
     removed = len(set(seed)-set(selected))
     shifts = value_times(adaptive)
+    companions = set(shifts.values())
+    if mode == "WINDOW":
+        windows = info["windows"]
+        if len(windows) > 16 or windows != sorted(windows):
+            raise ValueError("窗口数量或顺序无效")
+        directions = set()
+        for c, factor in windows:
+            sign = 1 if factor > 0 else -1
+            if (abs(factor) not in (.5, 1., 2.) or c not in eligible or c not in original.union(selected)
+                    or (c, sign) in directions):
+                raise ValueError("平台中心或宽度无效")
+            directions.add((c, sign))
+            candidates = [m for t, m in spans if t == c and sign*(m-c) > .0001*abs(factor)]
+            if len(candidates) != 1:
+                raise ValueError("平台跨越中点")
+            end = 2*candidates[0]-c
+            if any(min(c, end) < t < max(c, end) for t in selected):
+                raise ValueError("平台内仍有补采键")
+            companions.add(end)
     for v, origin in shifts.items():
         if (v, origin) not in pairs or v not in added or origin not in selected:
             raise ValueError("换值键、实测来源或伴随键不符")
         u, c = pairs[v, origin]
         if u not in added or u in shifts or c not in original.union(selected):
             raise ValueError("换值键缺少对称保护键或原中心")
-    if (mode not in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT", "EDGE") or mode != options["neighbors"]
-            or selected != sorted(set(selected)) or not set(added) <= neighbors.union(shifts.values())
+    if (mode not in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT", "EDGE", "WINDOW") or mode != options["neighbors"]
+            or selected != sorted(set(selected)) or not set(added) <= neighbors.union(companions)
             or not set(seed).intersection(detail["keys"]) <= set(selected)
             or info["added"] != added or (mode in ("AUDIT", "PRUNE") and added) or (mode == "AUDIT" and removed)
             or type(options["max_keys"]) is not int or not max(len(seed), len(selected)) <= options["max_keys"] <= 256):
@@ -172,7 +191,24 @@ def _timed(keys, source, target):
     return stored
 
 
-def _evaluate(snapshot, rest, rows, keys, frames, times, ratio=None, *, key_rows=None):
+def window_ranges(adaptive, source):
+    """在本批源场景的浮点时钟中寻找平台最后一个可表示时刻。"""
+    result = []
+    info = adaptive["stats"]["neighbors"]
+    ratio = info["target_rate"]/source
+    for c, factor in info.get("windows", []):
+        tick = 2.**(int(c).bit_length()-24)
+        edge = c+int(.0001*factor/tick)*tick
+        q = edge*ratio
+        last = _single(int(q)+_single(q-int(q)))
+        center = _single(c/source*info["target_rate"])
+        if abs(last-center) <= .0001:
+            raise ValueError("窗口未超出接收直接取键范围")
+        result.append([min(last, center), max(last, center), center])
+    return sorted(result)
+
+
+def _evaluate(snapshot, rest, rows, keys, frames, times, ratio=None, *, key_rows=None, windows=()):
     # 只替换插值端点。即使在换值键本身，真值也须取自原位置的实测姿势与顶点。
     readings = rows if key_rows is None else key_rows
     endpoints = [dict(readings[key], frame=t) for key, t in zip(keys, frames, strict=True)]
@@ -183,6 +219,9 @@ def _evaluate(snapshot, rest, rows, keys, frames, times, ratio=None, *, key_rows
             requested = t*ratio
             whole = floor(requested)
             x = _single(whole+_single(requested-whole))
+            for low, high, anchor in windows:
+                if low <= x <= high:
+                    x = anchor
         i = max(1, min(len(frames)-1, bisect_left(frames, x)))
         if ratio is not None:
             closest = min((frames[i-1], frames[i]), key=lambda y: abs(y-x))
@@ -283,7 +322,8 @@ def check_model(snapshot, adaptive):
                 if any(_finite(jump[k]) > _finite(options[k])+eps for k, eps in _local._EPS.items()):
                     raise ValueError("修正键与邻键取值范围重叠，平台形变差超过容限")
         held = _evaluate(snapshot, rest, rows, keys, keys, grid[1::2], key_rows=key_rows)
-        near = _evaluate(snapshot, rest, rows, keys, stored, neighbors, target/source, key_rows=key_rows)
+        near = _evaluate(snapshot, rest, rows, keys, stored, neighbors, target/source,
+                         key_rows=key_rows, windows=window_ranges(adaptive, source))
         probes = _evaluate(snapshot, rest, rows, keys, keys, grid[::2], key_rows=key_rows)
         for k, eps in _local._EPS.items():
             peak = max(_finite(e[k]) for e in probes.values())
