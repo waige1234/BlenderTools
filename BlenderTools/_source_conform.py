@@ -218,6 +218,9 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                                 for span in vectors:
                                     active.append([span[0][0], span[-1][0], [[t, v[i]] for t, v in span]])
                                 active = compact(active)
+                                if "quaternion" in coupled:
+                                    from ._envelope_ranges import schedule as envelope_schedule
+                                    active = envelope_schedule(active, shape=bone is None)
                     if active:
                         full.append((slot, path, i, active))
                     if pulses[1]:

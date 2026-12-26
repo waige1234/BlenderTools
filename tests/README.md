@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段第二十五批高曲率姿势与源四元数
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case B2_60 --format GLB --output ".local/reports/bend-glb"
+python -B -X utf8 tools/review_ramps.py ".local/reports/bend-glb"
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case K2_60 --format GLB --output ".local/reports/bend-control"
+python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --source ".local/reports/bend-control" --baseline ".local/reports/xyz-glb" --output ".local/reports/bend-play" --copies 1
+```
+
+B 用非均匀时间手柄分别弯曲 Tip 的 XYZ 和 Side 的 WXYZ。另用 FBX、GLTF、USD 和独立输出目录复核。K 沿用下节 Z 的动作，先生成 Z 的 GLB 基线。分别以 1 和 24 个角色运行两次，保留默认线程，每次用新目录。播放器复测后交替交换先后次序，另计 22 对子帧和直接曲线耗时。详见[验收结果](../docs/PHASE_FIVE_CURVATURE.md)。
+
 ## 第五阶段第二十四批姿势贝塞尔与静止轴换基
 
 ```sh

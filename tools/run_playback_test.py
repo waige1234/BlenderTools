@@ -1,4 +1,4 @@
-"""在另一个工厂窗口用 Blender 播放器复测 U2_60、V2_60、W2_60、X2_60、Y2_60、J2_60、Z2_60 或 M2_60 合成样本。只接受本项目的测试读数。"""
+"""在另一个工厂窗口用 Blender 播放器复测 U2_60、V2_60、W2_60、X2_60、Y2_60、J2_60、Z2_60、M2_60、K2_60 或 B2_60 合成样本。只接受本项目的测试读数。"""
 
 import argparse
 import json
@@ -16,11 +16,11 @@ else:
 def inputs(folder, baseline=None):
     receipt = json.loads((folder/"receipt.json").read_bytes())
     data = json.loads((folder/"read-x8-Return-60"/"import.json").read_bytes())
-    require(receipt["format"] == "GLB" and data["case"] == receipt["case"] in ("U2_60", "V2_60", "W2_60", "X2_60", "Y2_60", "J2_60", "Z2_60", "M2_60")
-            and data["pid"] in receipt["processes"][1:] and data["name"] == "Return", "需要 U2_60、V2_60、W2_60、X2_60、Y2_60、J2_60、Z2_60 或 M2_60 的 GLB 记录")
+    require(receipt["format"] == "GLB" and data["case"] == receipt["case"] in ("U2_60", "V2_60", "W2_60", "X2_60", "Y2_60", "J2_60", "Z2_60", "M2_60", "K2_60", "B2_60")
+            and data["pid"] in receipt["processes"][1:] and data["name"] == "Return", "需要 U2_60、V2_60、W2_60、X2_60、Y2_60、J2_60、Z2_60、M2_60、K2_60 或 B2_60 的 GLB 记录")
     runs = data["variants"]
     old, full = ("clock", "corners") if data["case"] == "V2_60" else ("ramp", "clock")
-    if data["case"] in ("W2_60", "X2_60", "Y2_60", "J2_60", "Z2_60", "M2_60"):
+    if data["case"] in ("W2_60", "X2_60", "Y2_60", "J2_60", "Z2_60", "M2_60", "K2_60", "B2_60"):
         old, full = "corners", "owned"
     stats = receipt["validation"]["Return"]["ownership" if full == "owned" else full]
     records = {}
@@ -38,9 +38,9 @@ def inputs(folder, baseline=None):
     if baseline is not None:
         prior = inputs(baseline)
         require((data["case"], json.loads((baseline/"receipt.json").read_bytes())["case"])
-                in (("X2_60", "W2_60"), ("J2_60", "Y2_60"))
+                in (("X2_60", "W2_60"), ("J2_60", "Y2_60"), ("K2_60", "Z2_60"))
                 and prior["ratio"] == ratio and prior["build"] == receipt["build"] and prior["curves"] == curves,
-                "跨批对照需要同构建、同时钟且动作键完全一致的 W/X 或 Y/J")
+                "跨批对照需要同构建、同时钟且动作键完全一致的 W/X、Y/J 或 Z/K")
         records = dict(baseline=prior["schedules"]["owned"], owned=records["owned"], preview=records["preview"])
     return dict(curves=curves, schedules=records, build=receipt["build"], ratio=ratio)
 
@@ -85,6 +85,6 @@ if __name__ == "__main__":
         parser.add_argument("--"+arg, type=Path, required=True)
     parser.add_argument("--copies", type=int, default=1)
     parser.add_argument("--threads", type=int, help="可选，仅固定独立测试窗口的线程数")
-    parser.add_argument("--baseline", type=Path, help="X2_60 或 J2_60，可选对应 W2_60 或 Y2_60 输出目录作包络对照")
+    parser.add_argument("--baseline", type=Path, help="X2_60、J2_60 或 K2_60，可选对应 W2_60、Y2_60 或 Z2_60 输出目录作包络对照")
     args = parser.parse_args()
     print(json.dumps(run(args.blender, args.source, args.output, args.copies, threads=args.threads, baseline=args.baseline)["summary"], indent=2))

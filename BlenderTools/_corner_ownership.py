@@ -91,7 +91,7 @@ def _classify(channels, start, end):
     return dict(pulse_centers=pulses, corner_frames=entries, conflicts=conflicts, focus=focus)
 
 
-def inspect(rig, mesh, plan, clip, *, components=False, coupled=False):
+def inspect(rig, mesh, plan, clip, *, components=False, coupled=False, curvature=False):
     ad = rig.animation_data
     strip = _strip(ad, clip)
     a, b = clip["scene_range"]
@@ -138,7 +138,7 @@ def inspect(rig, mesh, plan, clip, *, components=False, coupled=False):
                                     entries=entries, bezier=segments, separated=detail["conflicts"])
         if coupled:
             from ._coupled_corners import capture
-            detail["components"]["coupled"] = capture(rig, pose["channels"], detail, a, b)
+            detail["components"]["coupled"] = capture(rig, pose["channels"], detail, a, b, curvature=curvature)
         detail["conflicts"] = []
     return dict(name=clip["name"], scene_range=[a, b], kind=clip["kind"], reverse=clip.get("reverse", False),
                 scale=clip.get("scale", 1.), action_range=clip["action_range"], pose=pose, shape=shape,

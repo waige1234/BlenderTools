@@ -8,6 +8,9 @@ from pathlib import Path
 _spec = spec_from_file_location("hint_axes", Path(__file__).with_name("blender_interval_axes.py"))
 axes = module_from_spec(_spec)
 _spec.loader.exec_module(axes)
+_spec = spec_from_file_location("hint_curvature", Path(__file__).with_name("blender_curvature.py"))
+curvature = module_from_spec(_spec)
+_spec.loader.exec_module(curvature)
 check = axes._check
 
 # 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
@@ -19,7 +22,8 @@ WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 CLOCK_CASES = {"U"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 COMPONENT_CASES = {p+case[1:]: timing for p in "XY" for case, timing in PROTECT_CASES.items()}
-COUPLED_CASES = {p+"2_60": (2., 60) for p in "JZM"}
+CURVE_CASES = {"K2_60", "B2_60"}
+COUPLED_CASES = {p+"2_60": (2., 60) for p in "JZMKB"}
 COMPONENT_CASES.update(COUPLED_CASES)
 OWNERSHIP_CASES = {"W"+case[1:]: timing for case, timing in PROTECT_CASES.items()} | COMPONENT_CASES
 # 每片上限为 W 系列相同接收时钟和倍率的实测值，独立复核点不参与选键。
@@ -178,11 +182,11 @@ def setup(source, case):
                 gain = curve.evaluate(5)/sign
                 extra = {4+WIDTH: curve.evaluate(4+WIDTH)+(.5 if not i else -.5)*gain,
                          4+2*WIDTH: curve.evaluate(4+2*WIDTH)}
-            if case[0] in "YJZM" and curve.data_path.endswith(".location") and curve.array_index == 0:
+            if case[0] in "YJZMKB" and curve.data_path.endswith(".location") and curve.array_index == 0:
                 center = 4.875 if i else 4.125
                 extra[center] = curve.evaluate(center)
             _rewrite(curve, extra, scale if i else None)
-        if case[0] in "ZM":
+        if case[0] in "ZMKB":
             from blender_animation import add_curve
             bag = action.layers[0].strips[0].channelbags[0]
             path = rig.pose.bones["Tip"].path_from_id("rotation_euler")
@@ -198,13 +202,15 @@ def setup(source, case):
             u.handle_right = ((2*u.co.x+v.co.x)/3, (2*u.co.y+v.co.y)/3+.00012)
             v.handle_left = ((u.co.x+2*v.co.x)/3, (u.co.y+2*v.co.y)/3+.00012)
             check(abs(x.evaluate((u.co.x+v.co.x)/2)-.00129) < 2e-7, "XYZ controls")
+            if case == "B2_60":
+                curvature.setup(bag, rig, (u, v), bool(i), scale)
         action.update_tag()
         left = windows(1+10*i)[1]
         for j in range(3):
             t = left+j*WIDTH
             morph_keys[t] = morph.evaluate(t)-(.4 if j == 1 else 0.)
     _rewrite(morph, morph_keys)
-    if case[0] in "YJZM":
+    if case[0] in "YJZMKB":
         keys = {p.co.x: p for p in morph.keyframe_points}
         for t in (4., 14.75):
             a, b = keys[t], keys[t+.25]
@@ -313,7 +319,7 @@ def validate_source(case, snapshot, *, sample_times=None):
     scale = PLATFORMS[case][0] if case in PLATFORMS else 2.
     def motion(t):
         factor, shape, angles = _motion(t, scale)
-        if case[0] in "YJZM":
+        if case[0] in "YJZMKB":
             u = (t-(4. if t < 10 else 14.75))*4
             if 0 < u < 1:
                 shape += .00072*3*u*(1-u)
@@ -330,6 +336,8 @@ def validate_source(case, snapshot, *, sample_times=None):
         elif u >= 1:
             x = .0024*max(0., (int(a)+2-t)/(int(a)+2-a-.125))
         angles["Tip"] = x, angles["Tip"]
+        if case == "B2_60":
+            curvature.expected(t, angles, scale)
         return factor, shape, angles
 
     def rotate(case, name, vector, angle):
@@ -340,7 +348,7 @@ def validate_source(case, snapshot, *, sample_times=None):
             vector = (x, cos(tilt)*y-sin(tilt)*z, sin(tilt)*y+cos(tilt)*z)
         return axes._rotate(case, name, vector, angle)
 
-    args = dict(motion=coupled_motion, rotate=rotate) if case[0] in "ZM" else dict(motion=motion)
+    args = dict(motion=coupled_motion, rotate=rotate) if case[0] in "ZMKB" else dict(motion=motion)
     axes.validate_source("TILTED", snapshot, ticks=256, sample_times=sample_times, **args)
 
 

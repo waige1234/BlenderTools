@@ -195,6 +195,7 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
     ramp_scale 可为 0.5、1 或 2，须与源姿势条带缩放一致，活动动作填 1。仅限 WINDOW 窄峰。
     pulse_centers 可指定 1 至 4 个八倍网格源峰顶，恢复两侧各 1/8 帧斜坡并补偿窄峰时间舍入。
     source_corners 接受同一 WINDOW 片段的 corner_reports 单项，自动使用源时钟及拐点并合并包络。
+    CURVATURE 交接在动作副本中细分弯曲的 XYZ 及源四元数段，并精简完整子帧包络。
     COUPLED 交接将 XYZ 叶骨姿势转换到接收静止基，按向量处理异步拐点。
     COMPONENTS 交接按静止轴分配根平移平台，并在副本上重建短段形态贝塞尔及单精度平台边界。
     不能同时指定手动 ramp_scale、pulse_centers 或 corner_frames。

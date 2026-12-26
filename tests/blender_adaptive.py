@@ -309,8 +309,11 @@ def _generators(run, rig, mesh, token, plan):
         for m in curve.modifiers:
             if m.type == "ENVELOPE":
                 check(m.use_restricted_range and m.is_valid and not m.mute and not m.use_influence
-                      and all(p.min == p.max for p in m.control_points), "envelope")
-                values.append([m.frame_start, m.frame_end, [[p.frame, p.min] for p in m.control_points]])
+                      and all(p.min == p.max or (m.default_min, p.min, p.max) == (0., 0., 1.)
+                              for p in m.control_points), "envelope")
+                values.append([m.frame_start, m.frame_end, [
+                    [p.frame, p.min, p.max] if m.default_min == 0. else [p.frame, p.min]
+                    for p in m.control_points]])
                 mods.append(m)
                 continue
             check(m.type == "GENERATOR" and m.use_restricted_range and m.is_valid and not m.mute

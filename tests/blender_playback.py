@@ -155,6 +155,26 @@ def main():
             bpy.context.preferences.view.use_save_prompt = False
             play(bpy.ops.wm.quit_blender)
 
+    def bind(mode):
+        for rig, mesh in pairs:
+            for owner, (act, slot) in zip((rig, mesh.data.shape_keys), bindings[mode], strict=True):
+                ad = owner.animation_data_create()
+                ad.action, ad.action_slot = act, slot
+                check(ad.action == act and ad.action_slot == slot, "binding")
+
+    def paired():
+        # 同一窗口中交替 AB、BA。两种完整方案逐次调用宿主，轮次间不复用求值读数。
+        modes = ["baseline", "owned"]
+        results = []
+        for j in range(22):
+            pair = {}
+            for mode in modes:
+                bind(mode)
+                pair[mode] = subframes(scene, bindings[mode], spec["ratio"])
+            results.append(pair)
+            modes.reverse()
+        report["paired"] = results
+
     def advance():
         check(monotonic() < state["deadline"] and not bpy.data.filepath and scene.session_uid == uid, "session changed")
         if state["active"]:
@@ -168,16 +188,14 @@ def main():
                 fps=47e9/(samples[-1][1]-samples[0][1]), eval_us=median(v[2] for v in samples)/1000))
             return .04
         if not queue:
+            if "baseline" in bindings:
+                paired()
             report["summary"] = {m: {k: median(r[k] for r in report["runs"][3:] if r["mode"] == m)
                                      for k in ("fps", "eval_us")} for m in order}
             stop()
             return None
         mode = queue.pop(0)
-        for rig, mesh in pairs:
-            for owner, (act, slot) in zip((rig, mesh.data.shape_keys), bindings[mode], strict=True):
-                ad = owner.animation_data_create()
-                ad.action, ad.action_slot = act, slot
-                check(ad.action == act and ad.action_slot == slot, "binding")
+        bind(mode)
         # 在播放计时之外核对每个实例的动作绑定确实驱动姿势、形态及最终网格。
         if mode not in poses:
             poses[mode] = []

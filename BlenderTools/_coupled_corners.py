@@ -58,18 +58,25 @@ def _regions(channels, info, start, end):
     return result
 
 
-def capture(rig, channels, detail, start, end):
+def capture(rig, channels, detail, start, end, *, curvature=False):
     from ._source_conform import _rest
     info = detail["components"]
     regions = _regions(channels, info, start, end)
     bases = {}
+    quaternion = []
     for name in regions:
         p = rig.pose.bones[name]
         root = name == info["root"]
         path = p.path_from_id("location" if root else "rotation_euler")
         parts = [c for c in channels if c["bone"] == name]
         used = {c["index"] for c in parts}
-        if (any(c["path"] != path or c["index"] not in range(3) for c in parts)
+        if curvature and not root and p.rotation_mode == "QUATERNION":
+            from ._curve_refinement import quaternion_channels
+            if (p.parent != rig.pose.bones[info["root"]] or not quaternion_channels(parts)
+                    or any(c["path"] != p.path_from_id("rotation_quaternion") for c in parts)):
+                raise QueryError("UNSUPPORTED_SOURCE", "源四元数须为同步的完整 WXYZ，键值非零且符号连续", bone=name)
+            quaternion.append(name)
+        elif (any(c["path"] != path or c["index"] not in range(3) for c in parts)
                 or not root and (p.rotation_mode != "XYZ" or p.parent != rig.pose.bones[info["root"]]
                                  or any(p.rotation_euler[i] != 0 for i in range(3) if i not in used))):
             raise QueryError("UNSUPPORTED_SOURCE", "只支持根平移及未动画轴为零的一级 XYZ 旋转", bone=name)
@@ -80,7 +87,8 @@ def capture(rig, channels, detail, start, end):
                 raise QueryError("UNSUPPORTED_SOURCE", "联合区间须有两侧源键且远离峰段", bone=name)
         axes, _, _ = _rest(rig, p)
         bases[name] = [list(v) for v in axes]
-    return dict(regions=regions, bases=bases, unit=rig.users_scene[0].unit_settings.scale_length*
+    extra = dict(quaternion=sorted(quaternion)) if curvature else {}
+    return dict(**extra, regions=regions, bases=bases, unit=rig.users_scene[0].unit_settings.scale_length*
                 _rest(rig, rig.pose.bones[info["root"]])[1])
 
 
@@ -108,15 +116,22 @@ def validate(report, meta):
         return False
     if regions != data["regions"] or regions.keys() != data["bases"].keys():
         return False
+    quaternion = data.get("quaternion", [])
+    if type(quaternion) is not list or quaternion != sorted(set(quaternion)) or not set(quaternion) <= regions.keys():
+        return False
     for name, axes in data["bases"].items():
         if (len(axes) != 3 or any(len(v) != 3 for v in axes)
                 or not _basis([list(row)+[0] for row in zip(*axes)]+[[0, 0, 0, 1]])):
             return False
         parts = [c for c in channels if c["bone"] == name]
         ids = {c["index"] for c in parts}
-        if (not parts or len(parts) != len(ids) or not ids <= {0, 1, 2}
+        if (not parts or len(parts) != len(ids) or not ids <= ({0, 1, 2, 3} if name in quaternion else {0, 1, 2})
                 or name == info["root"] and axes != info["axes"]):
             return False
+        if name in quaternion:
+            from ._curve_refinement import quaternion_channels
+            if name == info["root"] or not quaternion_channels(parts):
+                return False
         for a, b in regions[name]:
             if any(not c["keys"][0][0] < a-.001 < b+.001 < c["keys"][-1][0] or
                    any(a-.001 <= t <= b+.001 and t*8 % 1 for t, _ in c["keys"]) for c in parts):
@@ -161,6 +176,8 @@ def build(info, name, axes, unit, columns, context, clock, width, ratio):
     parts = [c for c in info["channels"] if c["bone"] == name]
     factor = data["unit"]/unit if name == info["root"] else None
     narrow, anchors, samples, _ = context
+    adaptive = "quaternion" in data
+    quaternion = name in data.get("quaternion", ())
     spans = []
     for a, b in checked(data["regions"][name]):
         pad = max(2*width*NEAR, 2*NEAR/ratio)
@@ -171,6 +188,9 @@ def build(info, name, axes, unit, columns, context, clock, width, ratio):
         sign = 1
 
         def value(t):
+            if quaternion:
+                from ._curve_refinement import rotation
+                return [sign*v for v in rotation(parts, t, width, basis)]
             return [sign*v for v in _local(parts, t, width, basis, factor)]
 
         for n in range(round((b-a)*8)+1):
@@ -202,8 +222,14 @@ def build(info, name, axes, unit, columns, context, clock, width, ratio):
                 emit(_next(edge, s))
         emit(a-pad)
         emit(b+pad)
-        for n in range(1, round((b-a)*128)):
-            emit(a+n/128)
+        if adaptive:
+            from ._curve_refinement import refine, uniform_xyz
+        if adaptive and factor is None and (quaternion or not uniform_xyz(parts, a, b)):
+            for n in range(round((b-a)*8)):
+                refine(a+n/8, a+(n+1)/8, width, value, emit)
+        else:
+            for n in range(1, round((b-a)*128)):
+                emit(a+n/128)
         for x, group in controls.items():
             if x not in locked:
                 locked[x] = [_single(sum(v)/len(v)) for v in zip(*group.values())]

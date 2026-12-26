@@ -909,6 +909,24 @@ if planned["ok"]:
 - 自动检查针对窄峰之外的短段。候选为间距大于 1/8 且不超过 1/4 源帧的相邻键所覆盖的片内八倍网格点。排除窄峰端点和宽峰，宽峰根据前后各 1/8 帧且斜率反号识别。完整源键列表仍包含候选外的键。自动应用沿用前两节的窗口、宽峰和键距限制。同骨分量冲突、缺少适用峰或拐点、摘要或片段不符均拒绝接收。请勿同时传入手动参数。
 - 接收端用限定区间的包络保存原斜坡结点与平台，控制点独立于动作键。仅使用集合批写，避免 Blender 5.1.2 单点属性写入可能触发的宿主崩溃。不要单独编辑这些点。用未保存的后台副本运行 `conform_clip`，需要留存测量时用 `keep=True`，在同一进程用 `restore_clip` 恢复。包络发生外部变化会阻止恢复。整数预览仍不可用于子帧。参见[实机验证](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+### 高曲率姿势与源四元数
+
+在 WINDOW 源端方案中选择 `inspect_corners="CURVATURE"`，接收端沿用同片导出回执的 `source_corners`。下例上限来自两倍反向 NLA 和 60 fps 接收时钟的对照。请按自己的原方案显式指定各片预算。查看[四格式复核](../docs/PHASE_FIVE_CURVATURE.md)。
+
+```python
+options = dict(source_options, inspect_corners="CURVATURE",
+               component_limits={"First": 26, "Return": 19})
+review = bt.plan_clip_exchange(**options)
+if review["ok"] and not review["data"]["blockers"]:
+    for clip in review["data"]["clips"]:
+        joint = clip["corner_ownership"]["components"]["coupled"]
+        print(clip["name"], joint["quaternion"], joint["regions"])
+```
+
+- 延续下节 COUPLED 的短段与静止轴要求。新增一级叶骨完整同步 WXYZ 通道。源键需非零、符号连续。四个标量分量先按各自线性或时间单调的贝塞尔曲线取值，再统一归一化和换基。拒绝缺分量、错时、退化和近半圈跳变。
+- 高曲率 XYZ 或四元数短段在平台外对照归一化弦插值，每个八分之一帧最多细分 10 层、增加 63 个内部控制点。无法满足局部阈值时拒绝生成方案。平缓等距 XYZ 保留原网格。补采上限只计算写入动作的同步时刻，包络控制点另计。
+- 接收副本按平台处理形态包络中段。姿势通道只合并没有动态段重叠的单点恒值包络，间隙保留原曲线。长空档、区间重叠或控制点超限会分开处理或沿用原结构。完整方案需验证子帧，整数预览只用于整数播放。收发时钟重合仍可能留下偏差，局部曲率阈值不能代替独立复核。
+
 ### 姿势贝塞尔与静止轴换基
 
 在上面的 WINDOW 交接流程中，使用 `inspect_corners="COUPLED"`，并传入同片同接收时钟已有的逐片上限。接收仍用导出回执中绑定同一份交接的 `source_corners`。详细复核见[第二十四批](../docs/PHASE_FIVE_COUPLED.md)。

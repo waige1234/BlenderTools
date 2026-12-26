@@ -1,4 +1,4 @@
-"""只读复核 T、V、W、X 或 Y 系列既有回执。按源帧分开检查斜坡、拐点和修改器开销。"""
+"""只读复核 斜坡、拐点和曲率系列既有回执。按源帧分开检查斜坡、拐点和修改器开销。"""
 
 import argparse
 import json
@@ -66,7 +66,7 @@ def _corners(record, data, metrics, source, times, start, end):
         result[label] = dict(channels=counts, modifiers=sum(counts.values()),
                              groups={k: metrics._stats(errors, points) for k, points in groups.items()})
     if data["case"] in runner.hint_fixture.COMPONENT_CASES:
-        result["components"] = _components(data, paired, metrics, middle, start)
+        result["components"] = _components(data, paired, metrics, middle, start, source)
     if owned:
         for a, b in (("clock", "corners"), ("clock", "owned"), ("corners", "owned")):
             key = b+"_vs_"+a
@@ -81,15 +81,15 @@ def _corners(record, data, metrics, source, times, start, end):
     return result
 
 
-def _components(data, paired, metrics, middle, start):
+def _components(data, paired, metrics, middle, start, source):
     """独立逐帧核对存键处的完整几何，不以全片最大值相等替代。"""
     runs = data["variants"]
     current = runs["owned"]
     report = current["plan"]["request"]["source_corners"]["report"]
     components = report["components"]
     clock = current["plan"]["timing"]["adaptive"]["clock"]
-    nonlinear = data["case"][0] in "YJZM"
-    pose = data["case"][0] in "ZM"
+    nonlinear = data["case"][0] in "YJZMKB"
+    pose = data["case"][0] in "ZMKB"
     mixed = data["case"][0] == "M"
     mid = 4.125 if start == 1 else 14.875
     original = {start+i/8 for i in range(65)}
@@ -110,11 +110,19 @@ def _components(data, paired, metrics, middle, start):
         if start != 1:
             expected.append(dict(bone="Tip", frame=14.75))
         spans = components["coupled"]["regions"]["Tip"]
-        curves = [s for c in report["pose"]["channels"] for s in c.get("bezier", [])]
+        curves = [s for c in report["pose"]["channels"] if c["bone"] == "Tip" for s in c.get("bezier", [])]
         if (len(curves) != 1 or [mid, mid+.125] not in spans or
                 (curves[0][0][0], curves[0][-1][0]) != (mid, mid+.125)
                 or "Tip" not in clock["basis_changes"]):
             raise ValueError("未复核 XYZ 短段与动作时钟")
+    if data["case"] == "B2_60":
+        joint = components["coupled"]
+        side = [c for c in report["pose"]["channels"] if c["bone"] == "Side"]
+        if (joint["quaternion"] != ["Side"] or joint["regions"]["Side"] != [[mid+.125, mid+.25]]
+                or {c["index"] for c in side} != {0, 1, 2, 3}
+                or [c["index"] for c in side if c.get("bezier")] != [3]
+                or "Side" not in clock["basis_changes"]):
+            raise ValueError("未核准四元数来源或手柄")
     if mixed:
         if (clock["root_indices"] is not None or data["roll"]["max_m"] >= 1e-6
                 or any(max(map(abs, clock["basis_changes"][n][0])) > .9 for n in ("Root", "Tip"))):
@@ -141,6 +149,19 @@ def _components(data, paired, metrics, middle, start):
                 raise ValueError("贝塞尔内部或曲段中点覆盖不足")
             report[k]["pose"] = metrics._stats(errors, interior)
             report[k]["center"] = errors[mid+.0625]
+            if data["case"] in runner.hint_fixture.CURVE_CASES:
+                _source = metrics._source
+                before = source["snapshot"]["samples"]
+                now = runs[k]["corrected"]["snapshot"]["samples"]
+                for name, left in (("Tip", mid), ("Side", mid+.125)):
+                    angles = {a["frame"]: 2*_source._arc(_source._quat(a["pose"][name]),
+                              _source._quat(b["pose"][name]))[1] for a, b in zip(before, now, strict=True)
+                              if left+.001 < a["frame"] < left+.124}
+                    if len(angles) < 16 or left+.0625 not in angles:
+                        raise ValueError("独立逐骨角度复读点不足")
+                    t = max(angles, key=angles.get)
+                    report[k][name] = dict(count=len(angles), peak=angles[t], frame=t,
+                                           center=angles[left+.0625])
     return report
 
 
@@ -153,7 +174,7 @@ def review(folder):
     if (not (corners or case in runner.hint_fixture.RAMP_CASES)
             or src["case"] != case or src["pid"] != receipt["processes"][0]
             or not src["restored"] or src["format"] != receipt["format"]):
-        raise ValueError("需要同一组已恢复的 T、V、W、X 或 Y 系列源与接收记录")
+        raise ValueError("需要同一组已恢复的 斜坡、拐点和曲率系列源与接收记录")
     output = src["outputs"]["x8"]
     metrics = runner._helper("exchange_side_metrics")
     clips = {}
@@ -191,5 +212,5 @@ def review(folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folder", type=Path, help="run_adaptive_test 的 T、V、W、X 或 Y 系列输出目录")
+    parser.add_argument("folder", type=Path, help="run_adaptive_test 的 斜坡、拐点和曲率系列输出目录")
     print(json.dumps(review(parser.parse_args().folder), ensure_ascii=False, allow_nan=False, indent=2))
