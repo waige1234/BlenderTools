@@ -124,7 +124,7 @@ def _rotations(samples, times, name, axes, columns):
     return result
 
 
-def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None):
+def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
     """在已校时的活动槽内规划同一批时刻，原键与非目标槽保持不动。"""
     adaptive = meta["adaptive"]
     root, samples = adaptive["root"], adaptive["samples"]
@@ -144,11 +144,14 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None):
         from ._source_window import schedule as window_schedule
         spans = window_schedule(info, meta["fps"]/meta["fps_base"], grid["target_rate"])
 
-    ramps = []
+    ramps, full = [], []
     if ramp_scale is not None:
         from . import _clip_ramps
         context = _clip_ramps.intervals(meta, grid, times, ramp_scale)
         ratio = grid["target_rate"]/(meta["fps"]/meta["fps_base"])
+        if pulses:
+            from . import _pulse_clock
+            clock = _pulse_clock.prepare(context, pulses[0], ratio)
 
     def add(dest, slot, path, values, size, *, width, metric, factor=1.):
         for i in range(size):
@@ -158,7 +161,14 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None):
             active = spans
             if ramp_scale is not None:
                 threshold = 5*adaptive["options"][metric]/factor
-                active = _clip_ramps.schedule(context, rows[path, i], extra, ratio, width, threshold)
+                if pulses:
+                    active = _pulse_clock.schedule(context, clock, rows[path, i], extra, ratio, width, threshold)
+                    if active:
+                        full.append((slot, path, i, active))
+                    if pulses[1]:
+                        active = _pulse_clock.integer_spans(active)
+                else:
+                    active = _clip_ramps.schedule(context, rows[path, i], extra, ratio, width, threshold)
                 if active:
                     ramps.append((slot, path, i, active))
             if active:
@@ -206,8 +216,16 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None):
     limits = dict(windows=spans) if info.get("mode") == "WINDOW" else {}
     if ramp_scale is not None:
         count = sum(len(r[-1]) for r in ramps)
-        if not 0 < count <= 256:
+        if pulses:
+            total = sum(len(r[-1]) for r in full)
+            if not 0 < total <= 384:
+                raise QueryError("ADAPTIVE_CHANNELS", "时钟修正的完整修改器数量须为 1 至 384", count=total)
+        elif not 0 < count <= 256:
             raise QueryError("ADAPTIVE_CHANNELS", "有效斜坡修改器数量须为 1 至 256", count=count)
         limits = dict(ramp=dict(modifiers=count, channels=len(ramps), digest=digest(ramps),
                                 intervals=context[0], window_modifiers=len(spans)*len(schedule)))
+        if pulses:
+            limits["clock"] = dict(intervals=clock[0], transitions=sum(map(len, clock[1].values())),
+                                   collisions=clock[2], integer_preview=pulses[1], full_modifiers=total,
+                                   full_digest=digest(full))
     return dict(**limits, inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule), timing_risk=risk)

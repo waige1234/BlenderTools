@@ -165,8 +165,9 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     check(original == _keys(rig, mesh), "negative preflight affected keys")
     data.update(original_keys=original, variants={}, blocked=["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"])
 
-    from blender_hint_fixture import RAMP_CASES
-    ramp = data.get("case") in RAMP_CASES
+    from blender_hint_fixture import RAMP_CASES, CLOCK_CASES, PLATFORMS
+    clock = data.get("case") in CLOCK_CASES
+    ramp = clock or data.get("case") in RAMP_CASES
 
     def inspect(plan, token):
         keys = _keys(rig, mesh)
@@ -184,8 +185,13 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             run["guards_copy"] = True
         if ramp and label in ("window", "ramp"):
             _benchmark(run, rig, mesh, plan)
-        if label == "ramp":
+        if label in ("ramp", "clock", "preview"):
             _generators(run, rig, mesh, token, plan)
+            if clock:
+                run["frames"] = _frame_test(rig, mesh, plan)
+                if label == "preview":
+                    check(run["frames"]["digest"] == data["variants"]["clock"]["frames"]["digest"],
+                          "preview changed evaluated animation")
         if label == "window":
             from BlenderTools._fcurves import _curves
             spans = plan["timing"]["adaptive"]["windows"]
@@ -221,15 +227,24 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     if ramp:
         variants.append(("ramp", handoffs["window"]))
         _error(bt.plan_clip_conform(**request, ramp_scale=1.), "INVALID_ARGUMENT")
+    if clock:
+        variants.extend((label, handoffs["window"]) for label in ("clock", "preview"))
     for label, handoff in variants:
         run = dict(initial=data["initial"])
         params = dict(request, handoff=handoff)
-        if label == "ramp":
-            params["ramp_scale"] = RAMP_CASES[data["case"]][0] if data["name"] == "Return" else 1.
+        if label in ("ramp", "clock", "preview"):
+            params["ramp_scale"] = PLATFORMS[data["case"]][0] if data["name"] == "Return" else 1.
+        if label in ("clock", "preview"):
+            params.update(pulse_centers=[handoff["meta"]["start"]+5.125], integer_preview=label == "preview")
         conform(run, params, rig, measure, inspect=inspect)
         del run["initial"]
         check(original == _keys(rig, mesh) and not bt._clip_conform._pending, "key or receipt recovery")
-        data["variants"][label] = run
+        if label == "preview":
+            check(run.pop("keys") == data["variants"]["clock"]["keys"], "preview changed keys")
+            del run["corrected"]
+            data["preview"] = run
+        else:
+            data["variants"][label] = run
 
 
 def _curves(rig, mesh):
@@ -279,10 +294,15 @@ def _generators(run, rig, mesh, token, plan):
             mods.append(m)
         actual.append((slot, curve.data_path, curve.array_index, values))
     stats = plan["timing"]["adaptive"]["ramp"]
-    check(len(mods) == stats["modifiers"] and len(actual) == stats["channels"] and mods, "generator count")
+    check(len(mods) == stats["modifiers"] and len(actual) == stats["channels"], "generator count")
     # 曲线遍历顺序可因格式而异，按计划的骨名和通道顺序核对。
     actual.sort(key=lambda row: (not row[1].startswith("pose."), row[1], row[2]))
     check(digest(actual) == stats["digest"], "ramp plan differs from curves")
+    run["generators"] = len(mods)
+    run["schedule"] = actual
+    if not mods:
+        check(plan["request"].get("integer_preview"), "missing generators")
+        return
     m = mods[0]
     value = m.coefficients[0]
     try:
@@ -291,4 +311,31 @@ def _generators(run, rig, mesh, token, plan):
         check(m.coefficients[0] != value, "generator conflict overwritten")
     finally:
         m.coefficients[0] = value
-    run["generators"] = len(mods)
+
+
+def _frame_test(rig, mesh, plan):
+    import bpy
+    from math import ceil, floor
+    from time import perf_counter_ns
+    from BlenderTools._plans import digest
+    scene = bpy.context.scene
+    original = scene.frame_current, scene.frame_subframe
+    a, b = plan["timing"]["target_range"]
+    frames = range(ceil(a), floor(b)+1)
+    values, elapsed = [], []
+    try:
+        for t in frames:
+            scene.frame_set(t)
+            deps = bpy.context.evaluated_depsgraph_get()
+            bones = rig.evaluated_get(deps).pose.bones
+            obj = mesh.evaluated_get(deps)
+            values.append(([list(p.tail) for p in bones], [list(obj.matrix_world @ v.co) for v in obj.data.vertices],
+                           mesh.data.shape_keys.key_blocks[1].value))
+        for _ in range(5):
+            start = perf_counter_ns()
+            for t in frames:
+                scene.frame_set(t)
+            elapsed.append(perf_counter_ns()-start)
+    finally:
+        scene.frame_set(original[0], subframe=original[1])
+    return dict(count=len(frames), ns=elapsed, digest=digest(values))

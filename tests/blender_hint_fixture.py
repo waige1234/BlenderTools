@@ -17,15 +17,16 @@ SELECT_CASES = {"Q"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 EDGE_CASES = {"R"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
-PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES, **RAMP_CASES}
+CLOCK_CASES = {"U"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES, **RAMP_CASES, **CLOCK_CASES}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
          "REDUCE": (3, 3456), "PROTECT": (3, 3456),
-         **{case: (3, 3584 if case in EDGE_CASES or case in (WINDOW_CASES | RAMP_CASES) else 3456) for case in PLATFORMS}}
+         **{case: (3, 3584 if case in EDGE_CASES or case in (WINDOW_CASES | RAMP_CASES | CLOCK_CASES) else 3456) for case in PLATFORMS}}
 WIDTH = 7/4096
 
 
 def side_profile(case):
-    if case in (WINDOW_CASES | RAMP_CASES):
+    if case in (WINDOW_CASES | RAMP_CASES | CLOCK_CASES):
         return "WINDOW"
     if case in EDGE_CASES:
         return "EDGE"
@@ -64,7 +65,12 @@ def window_audit(start):
             for sign in (-1, 1) for base in (52, 104, 208) for j in range(-7, 8, 2)}
 
 
-def side_times(start, end, handoffs):
+def clock_audit(start):
+    """宽峰的三处边界两侧各留 64 个独立点，最晚一段也能用场景浮点帧表示。"""
+    return {start+5+i/8+j/524288 for i in range(3) for j in range(-127, 128, 2)}
+
+
+def side_times(start, end, handoffs, *, clock=False):
     """所有方案在同一组原键和新增键附近复读，删掉的旧补采键仍保留作比较。"""
     from exchange_side_metrics import audit_times as side_audit
 
@@ -100,6 +106,10 @@ def side_times(start, end, handoffs):
         fine = window_audit(start)
         check(len(fine) == 288 and fine.isdisjoint(set(times) | extra), "window holdout overlaps")
         extra.update(fine)
+    if clock:
+        points = clock_audit(start)
+        check(len(points) == 384 and points.isdisjoint(set(times) | extra), "clock grid overlap")
+        extra.update(points)
     return sorted(set(times) | extra)
 
 

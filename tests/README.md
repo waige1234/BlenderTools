@@ -305,6 +305,17 @@ python -B -X utf8 tools/review_ramps.py ".local/reports/ramp-glb-th-60"
 
 使用全新目录。T 系列复用 S 系列导出与全部验收时刻，在同一次导入额外执行一次接收修正和恢复。GLB 覆盖 TH_60、T1_60 及 T2_30、T2_60、T2_120、T2_240。其余三格式复测 T2_60。核对 `validation[片段].ramp` 的实际修改器数、系数摘要、原中点对照、相同网格峰值差和计时。另查两档 `variants` 中的 `keys`、`transition` 及 `corrected`。第二条命令只读现有记录，按源峰位与缩放重建姿势斜坡、形态斜坡、平台和区间外四组。详见[实机验收](../docs/PHASE_FIVE_RAMP.md)。
 
+## 第五阶段第二十批宽峰与浮点时钟
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case U2_60 --format GLB --output ".local/reports/clock-glb-u2-60"
+python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --source ".local/reports/clock-glb-u2-60" --output ".local/reports/playback-glb" --copies 1
+```
+
+U 系列逐项对应上一批 T 系列。每次使用新输出目录，保留 U2_60 的 GLB 原始回执供播放测试读取。比较 `ramp`、`clock` 的 `ramp_grid`、`wide`、`narrow` 和独立 `clock_audit`。每片另执行整数预览与恢复，核对 `validation[片段].clock.frames` 的完整与预览逐帧摘要。预览不参与子帧成绩。
+
+第二条命令需要图形桌面。只用本机生成的可信回执，在独立工厂窗口以合成骨架、蒙皮与形态重放 12 条测试曲线。可指定 1 至 32 个角色。执行时不要操作测试窗口。新进程使用独立临时目录和偏好设置，移除计时回调后退出。若超时，先检查该目录日志和测试进程。见[实机验收](../docs/PHASE_FIVE_CLOCK.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

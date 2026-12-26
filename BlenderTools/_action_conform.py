@@ -152,7 +152,7 @@ def _rotation_plan(rig, handle, group, rotation):
                 digest=digest(schedule))
 
 
-def _analyze(rig, mesh, meta, rate, rotation=None, ramp_scale=None):
+def _analyze(rig, mesh, meta, rate, rotation=None, ramp_scale=None, pulses=None):
     if "adaptive" in meta and rotation is not None:
         raise QueryError("INVALID_ARGUMENT", "源端补采与匀速短弧旋转补偿不能同时使用")
     grid = _grid(rig, meta, rate)
@@ -187,14 +187,14 @@ def _analyze(rig, mesh, meta, rate, rotation=None, ramp_scale=None):
         owners.append(dict(owner_uid=owner.session_uid, action_uid=uid, slot_handle=handle,
                            curves=curves, keys=keys, full_curves=full, received_range=[min(spans), max(spans)]))
     if "adaptive" in meta:
-        grid["adaptive"] = source_plan(rig, mesh, meta, grid, groups, ramp_scale)
+        grid["adaptive"] = source_plan(rig, mesh, meta, grid, groups, ramp_scale, pulses)
     return dict(grid, owners=owners, curves=sum(o["curves"] for o in owners), actions=len(groups),
                 keys=sum(o["keys"] for o in owners)), bindings, groups
 
 
-def action_plan(rig, mesh, meta, rate, rotation=None, ramp_scale=None):
+def action_plan(rig, mesh, meta, rate, rotation=None, ramp_scale=None, pulses=None):
     """读取活动绑定并核验文件时间网格，不创建副本或改变时钟。"""
-    return _analyze(rig, mesh, meta, rate, rotation, ramp_scale)[0]
+    return _analyze(rig, mesh, meta, rate, rotation, ramp_scale, pulses)[0]
 
 
 def _users(bpy, action):
@@ -286,10 +286,10 @@ def _prepare(bpy, src, group):
 class ActionCopies:
     """覆盖骨架与形态键两个活动槽，按动作 UID 只复制一次。"""
 
-    def __init__(self, bpy, rig, mesh, meta, rate, rotation=None, ramp_scale=None):
+    def __init__(self, bpy, rig, mesh, meta, rate, rotation=None, ramp_scale=None, pulses=None):
         self.bpy = bpy
         self.mesh = _identity(mesh)
-        self.plan, self.bindings, self.groups = _analyze(rig, mesh, meta, rate, rotation, ramp_scale)
+        self.plan, self.bindings, self.groups = _analyze(rig, mesh, meta, rate, rotation, ramp_scale, pulses)
         self.applied = False
         for group in self.groups.values():
             group["users"] = _users(bpy, _find(bpy.data.actions, group["original"][0]))

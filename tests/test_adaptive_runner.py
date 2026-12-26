@@ -18,13 +18,15 @@ class AdaptiveRunnerTests(unittest.TestCase):
         edge = {"R"+k[1:]: v for k, v in cases.items()}
         window = {"S"+k[1:]: v for k, v in cases.items()}
         ramp = {"T"+k[1:]: v for k, v in cases.items()}
+        clock = {"U"+k[1:]: v for k, v in cases.items()}
+        self.assertEqual(runner.hint_fixture.CLOCK_CASES, clock)
         self.assertEqual(runner.hint_fixture.RAMP_CASES, ramp)
         self.assertEqual(runner.hint_fixture.WINDOW_CASES, window)
         self.assertEqual(runner.hint_fixture.SELECT_CASES, selected)
         self.assertEqual(runner.hint_fixture.EDGE_CASES, edge)
-        self.assertEqual(runner.hint_fixture.PLATFORMS, {**cases, **selected, **edge, **window, **ramp})
+        self.assertEqual(runner.hint_fixture.PLATFORMS, {**cases, **selected, **edge, **window, **ramp, **clock})
         self.assertEqual({k for k, v in runner._TASKS.items() if v == "PLATFORM"},
-                         cases.keys() | selected.keys() | edge.keys() | window.keys() | ramp.keys())
+                         cases.keys() | selected.keys() | edge.keys() | window.keys() | ramp.keys() | clock.keys())
         for start in (1, 11):
             times = runner.hint_fixture.audit_times(start, start+8)
             for scale, count in ((.5, 5), (1, 15), (2, 30)):

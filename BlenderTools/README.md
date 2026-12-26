@@ -851,6 +851,23 @@ if standard["ok"] and adjusted["ok"]:
 - 查 `timing.adaptive.ramp` 的源区间 `intervals`、通道数 `channels`、新旧数量 `modifiers` 和 `window_modifiers` 及安排摘要 `digest`。上层 `timing.adaptive.digest` 仍只标识写入键。源模型和 `timing_risk` 沿用原交接，修正效果需在接收端重读。
 - `conform_clip` 默认预演恢复。需要测量时用独立未保存后台副本及 `keep=True`，在同一进程以 `restore_clip` 恢复。外部修改系数会阻止恢复。生成器仅存在于副本上，原文件无须改写。见[验收数据及开销](../docs/PHASE_FIVE_RAMP.md)。
 
+### 宽峰与浮点时钟
+
+在上面的 `request` 已确认为两倍反向条带、宽峰顶为源场景第 16.125 帧时，可分别预检完整方案和整数预览。
+
+```python
+options = dict(ramp_scale=2, pulse_centers=[16.125])
+full = bt.plan_clip_conform(**request, **options)
+preview = bt.plan_clip_conform(**request, **options, integer_preview=True)
+if full["ok"] and preview["ok"]:
+    a, b = [p["data"]["timing"]["adaptive"] for p in (full, preview)]
+    print(a["digest"] == b["digest"], a["clock"], b["ramp"]["modifiers"])
+```
+
+- 仅在源动作已确认相邻两段为线性斜坡、拐点有近键平台时启用。用**源场景帧**指定 1 至 4 个严格递增的峰顶，间隔大于 0.25 帧。每个峰顶及前后 1/8 帧必须落在片内八倍原键上，区间内已有补采，且与窄峰分离。不要把条带动作帧或接收帧当成源场景帧。
+- 同步处理原窄峰的时间舍入。`clock.intervals` 是附加的宽峰段，`transitions` 为窄峰时钟分段点数，`collisions` 为合并的源时间步数。时钟重合时只能折中。完整安排见 `clock.full_modifiers` 和 `clock.full_digest`，实际安排见 `ramp`。新增分段由修改器实现，不计入补采键数，完整方案上限 384 个修改器。
+- 缺省使用完整方案。`integer_preview=True` 从同一方案剔除完全不含整数帧的修改器，仅用于接收端逐整数帧查看。子帧、动态模糊、变速或再导出均须恢复后重新规划完整方案。不要把预览结果用作交付验收。两档均沿用 `conform_clip` 与 `restore_clip` 的同进程恢复，见[四格式与播放器复测](../docs/PHASE_FIVE_CLOCK.md)。
+
 ### 交接前定位平台与原中点冲突
 
 启用 `PROTECT` 和目标时钟后，两处报告回答不同问题。两者都以源场景帧定位。查询时请标明接收有效帧率。改变接收帧率、动作、槽或条带映射后要重新规划。

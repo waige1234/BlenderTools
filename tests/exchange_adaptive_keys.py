@@ -38,6 +38,8 @@ def _plan(base, run, handoff):
     timing = base["timing"]
     stats = run["timing"]["adaptive"]
     request = dict(base["request"], handoff=handoff)
+    if "clock" in stats:
+        request.update(pulse_centers=[meta["start"]+5.125], integer_preview=False)
     if "ramp" in stats:
         request["ramp_scale"] = run["request"]["ramp_scale"]
     _check(_digest(run) == _digest(dict(base, request=request, timing=dict(timing, adaptive=stats))),
