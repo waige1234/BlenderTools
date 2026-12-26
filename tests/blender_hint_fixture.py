@@ -18,15 +18,16 @@ EDGE_CASES = {"R"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 CLOCK_CASES = {"U"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
-PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES, **RAMP_CASES, **CLOCK_CASES}
+CORNER_CASES = {"V"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES, **RAMP_CASES, **CLOCK_CASES, **CORNER_CASES}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
          "REDUCE": (3, 3456), "PROTECT": (3, 3456),
-         **{case: (3, 3584 if case in EDGE_CASES or case in (WINDOW_CASES | RAMP_CASES | CLOCK_CASES) else 3456) for case in PLATFORMS}}
+         **{case: (3, 3584 if case in EDGE_CASES or case in (WINDOW_CASES | RAMP_CASES | CLOCK_CASES | CORNER_CASES) else 3456) for case in PLATFORMS}}
 WIDTH = 7/4096
 
 
 def side_profile(case):
-    if case in (WINDOW_CASES | RAMP_CASES | CLOCK_CASES):
+    if case in (WINDOW_CASES | RAMP_CASES | CLOCK_CASES | CORNER_CASES):
         return "WINDOW"
     if case in EDGE_CASES:
         return "EDGE"
@@ -70,7 +71,17 @@ def clock_audit(start):
     return {start+5+i/8+j/524288 for i in range(3) for j in range(-127, 128, 2)}
 
 
-def side_times(start, end, handoffs, *, clock=False):
+def corner_frames(name):
+    holds, linear = ([4.25], [4.125]) if name == "First" else ([14.75, 15.], [14.875])
+    return [dict(bone=bone, holds=holds, linear=linear) for bone in ("Root", "Tip", None)]
+
+
+def corner_audit(start):
+    centers = (4.125, 4.25, 5.) if start == 1 else (14.75, 14.875, 15.)
+    return {t+j/524288 for t in centers for j in range(-127, 128, 2)}
+
+
+def side_times(start, end, handoffs, *, clock=False, corners=False):
     """所有方案在同一组原键和新增键附近复读，删掉的旧补采键仍保留作比较。"""
     from exchange_side_metrics import audit_times as side_audit
 
@@ -106,9 +117,13 @@ def side_times(start, end, handoffs, *, clock=False):
         fine = window_audit(start)
         check(len(fine) == 288 and fine.isdisjoint(set(times) | extra), "window holdout overlaps")
         extra.update(fine)
-    if clock:
+    if clock or corners:
         points = clock_audit(start)
         check(len(points) == 384 and points.isdisjoint(set(times) | extra), "clock grid overlap")
+        extra.update(points)
+    if corners:
+        points = corner_audit(start)
+        check(len(points) == 384 and points.isdisjoint(set(times) | extra), "corner grid overlap")
         extra.update(points)
     return sorted(set(times) | extra)
 

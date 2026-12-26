@@ -76,7 +76,7 @@ def _append(blends, points):
             blends.append((start, end, x-start, v))
 
 
-def schedule(context, clock, rows, extras, ratio, width, threshold):
+def schedule(context, clock, rows, extras, ratio, width, threshold, *, compact=False, sample_limit=1e-6):
     narrow, anchors, samples, protected = context
     wide, breaks, _ = clock
     blends, holds = [], {}
@@ -112,7 +112,11 @@ def schedule(context, clock, rows, extras, ratio, width, threshold):
                 y, z = point(u)[1], point(v)[1]
                 if x not in knots and left < x < right:
                     knots[x] = _single(y+(z-y)*((t-u)/(v-u)))
-        _append(blends, sorted(knots.items()))
+        points = sorted(knots.items())
+        if compact:
+            from ._clip_corners import simplify
+            points = simplify(points, extras, threshold, sample_limit)
+        _append(blends, points)
         for t, edge in ((a, low), (b, high)):
             x, value = point(t)
             lo, hi, _, _ = holds.get(x, (x, x, 0., value))

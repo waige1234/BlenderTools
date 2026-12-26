@@ -63,6 +63,29 @@ def build(spec):
     return pairs, bindings
 
 
+def subframes(scene, bindings, ratio):
+    # 两个窄峰、三个近键窗口和宽峰等量取点。计时与播放器回调完全分离。
+    ranges = [(14., 14.+14/4096), (14.5, 14.5+14/4096)]
+    ranges += [(t-.00025, t+.00025) for t in (14.75, 14.875, 15.)]
+    ranges.append((16., 16.25))
+    times = [(a+(b-a)*(i+.5)/24)*ratio for a, b in ranges for i in range(24)]
+    frames = [(int(t), t-int(t)) for t in times]
+    curves = [curve for action, _ in bindings
+              for curve in action.layers[0].strips[0].channelbags[0].fcurves]
+    check(len(curves) == 12, "test curve count")
+    scene.frame_set(23)
+    begin = perf_counter_ns()
+    for f, sub in frames:
+        scene.frame_set(f, subframe=sub)
+    elapsed = perf_counter_ns()-begin
+    begin = perf_counter_ns()
+    for curve in curves:
+        evaluate = curve.evaluate
+        for t in times:
+            evaluate(t)
+    return dict(count=len(times), scene_ns=elapsed, curves_ns=perf_counter_ns()-begin)
+
+
 def main():
     split = sys.argv.index("--")
     flags = sys.argv[1:split]
@@ -82,7 +105,8 @@ def main():
     scene.render.fps, scene.render.fps_base = 60, 1.
     scene.frame_start, scene.frame_end = 23, 38
     scene.sync_mode = "NONE"
-    order = ["ramp", "clock", "preview"]
+    order = list(bindings)
+    check(order in (["ramp", "clock", "preview"], ["clock", "corners", "preview"]), "profiles")
     queue = [mode for j in range(10) for mode in order[j % 3:]+order[:j % 3]]
     report = dict(pid=os.getpid(), build=spec["build"], copies=len(pairs), runs=[])
     state = dict(active=False, pre=None, samples=[], deadline=monotonic()+180)
@@ -162,8 +186,11 @@ def main():
                 poses[mode].append(readings[0])
             check(all(len(set(field)) > 1 for field in zip(*poses[mode])), "static playback")
             if mode == "preview":
-                check(poses["clock"] == poses["preview"], "preview altered pose or deformation")
-                report["matched_frames"] = len(poses["clock"])
+                check(poses[order[1]] == poses["preview"], "preview altered pose or deformation")
+                report["matched_frames"] = len(poses[order[1]])
+        if mode != "preview" and "corners" in bindings:
+            report.setdefault("subframes", {}).setdefault(mode, []).append(
+                subframes(scene, bindings[mode], spec["ratio"]))
         scene.frame_set(23)
         state.update(samples=[], mode=mode, active=True, pre=None)
         play(bpy.ops.screen.animation_play, sync=False)

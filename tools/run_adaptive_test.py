@@ -1,6 +1,6 @@
 """比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，
 PROTECT 复核原中点，P{H|1|2}_{30|60|120|240} 组合反向 NLA 缩放与接收时钟。
-将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核，S 增加 WINDOW 与独立边界读数，T 复用 WINDOW 检查局部斜坡，U 核对浮点时钟、宽峰与整数预览。
+将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核，S 增加 WINDOW 与独立边界读数，T 复用 WINDOW 检查局部斜坡，U 核对浮点时钟、宽峰与整数预览，V 对照原拐点与连续段并压缩子帧修改器。
 """
 
 import argparse
@@ -176,11 +176,22 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
     variants = {"base"}
     if data.get("case") in hint_fixture.RAMP_CASES:
         variants.add("ramp")
-    if data.get("case") in hint_fixture.CLOCK_CASES:
+    corners = data.get("case") in hint_fixture.CORNER_CASES
+    if corners or data.get("case") in hint_fixture.CLOCK_CASES:
         variants.update(("ramp", "clock"))
         old = set(_side_grid(output, name, start, end, declared))
         extra = hint_fixture.clock_audit(start)
-        require(len(extra) == 384 and extra.isdisjoint(old) and old | extra == set(audit), "宽峰复核网格异常")
+        grid20 = old | extra
+        more = set()
+        if corners:
+            variants.add("corners")
+            more = hint_fixture.corner_audit(start)
+            require(len(more) == 384 and more.isdisjoint(grid20), "拐点独立网格异常")
+            sections.update(clock_grid=grid20, corner_audit=more)
+            points = hint_fixture.corner_frames(name)[0]
+            for label in ("holds", "linear"):
+                sections[label] = {t for t in audit if any(abs(t-x) < .00025 for x in points[label])}
+        require(len(extra) == 384 and extra.isdisjoint(old) and grid20 | more == set(audit), "宽峰复核网格异常")
         sections.update(ramp_grid=old, clock_audit=extra,
                         wide={t for t in old if start+5 <= t <= start+5.25},
                         narrow={t for t in old if start+3 <= t <= start+3.5+2*hint_fixture.WIDTH})
@@ -191,7 +202,7 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
             "补采档位、交接输入或保护用例不符")
     original, control = data["original_keys"], runs["base"]
     for variant, run in runs.items():
-        label = "window" if variant in ("ramp", "clock") else variant
+        label = "window" if variant in ("ramp", "clock", "corners") else variant
         handoffs, stats = output["handoffs"], None
         if audit is not None:
             control_grid = "audit" if sides else "fine" if clock else "blind"
@@ -336,7 +347,9 @@ def _side_source(output, name, original, start, end, case):
             "两侧复读改变原网格")
     hint_fixture.validate_source(case, dict(original["snapshot"], samples=legacy), sample_times=sorted(prior))
     audit = _side_grid(output, name, start, end, profiles)
-    if case in hint_fixture.CLOCK_CASES:
+    if case in hint_fixture.CORNER_CASES:
+        audit = sorted(set(audit) | hint_fixture.corner_audit(start))
+    if case in (hint_fixture.CLOCK_CASES | hint_fixture.CORNER_CASES):
         audit = sorted(set(audit) | hint_fixture.clock_audit(start))
     require([r["frame"] for r in rows] == audit, "未复读各组完整邻域")
     return dict(original, snapshot=dict(original["snapshot"], samples=rows)), audit
@@ -365,7 +378,7 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
         middle = _helper("exchange_side_residual")._schedule(start, end, adaptive)[1][1::2]
     for label, result in results.items():
         run = data["variants"][label]
-        profile = "window" if label in ("ramp", "clock") else label
+        profile = "window" if label in ("ramp", "clock", "corners") else label
         if label != "base":
             stats = result["model"]
             info = stats["neighbors"]
@@ -442,26 +455,33 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
         new["ramp"] = dict(stats, review=review, bench=bench, vs_window=_difference(old, new,
             ("all", "odd", "odd_eighth", "window_audit", "held_out", "protect_holdout")))
     if "clock" in results:
-        old, new = results["ramp"], results["clock"]
-        run = runs["clock"]
+        before, after = ("clock", "corners") if "corners" in results else ("ramp", "clock")
+        old, new = results[before], results[after]
+        run = runs[after]
         preview = data["preview"]
         full = run["plan"]["timing"]["adaptive"]["clock"]
         compact = preview["plan"]["timing"]["adaptive"]["clock"]
-        review = side_metrics.midpoint_changes(paired["ramp"], paired["clock"], middle, adaptive["options"])
+        review = side_metrics.midpoint_changes(paired[before], paired[after], middle, adaptive["options"])
         frames = {label: entry["frames"] for label, entry in (
-            ("ramp", runs["ramp"]), ("clock", run), ("preview", preview))}
+            (before, runs[before]), (after, run), ("preview", preview))}
         require(run["plan"]["request"]["ramp_scale"] == scale and old["keys"] == new["keys"]
-                and run["keys"] == runs["ramp"]["keys"] and preview["restored"]
+                and run["keys"] == runs[before]["keys"] and preview["restored"]
                 and full["full_modifiers"] == run["generators"] >= preview["generators"]
                 and not full["integer_preview"] and compact == dict(full, integer_preview=True)
-                and frames["preview"]["digest"] == frames["clock"]["digest"]
+                and frames["preview"]["digest"] == frames[after]["digest"]
                 and all(v["count"] == frames["clock"]["count"] > 0 and len(v["ns"]) == 5
                         and min(v["ns"]) > 0 for v in frames.values())
                 and review["count"] == 1046 and not review["violations"] and not new["midpoint_changes"]["violations"],
                 "宽峰修正或整数预览改变存键、中点保护、播放效果或恢复")
-        new["clock"] = dict(full, review=review, frames=frames, preview_modifiers=preview["generators"],
-                            vs_ramp=_difference(old, new, ("all", "odd", "odd_eighth", "window_audit",
-                                                "held_out", "protect_holdout", "ramp_grid", "clock_audit", "wide", "narrow")))
+        fields = ("all", "odd", "odd_eighth", "window_audit", "held_out", "protect_holdout",
+                  "ramp_grid", "clock_audit", "wide", "narrow")
+        if after == "corners":
+            fields += ("clock_grid", "corner_audit", "holds", "linear")
+            require(full["corner_modifiers"] > 0 and new["corrected"]["on_grid"] == old["corrected"]["on_grid"]
+                    and run["plan"]["request"]["corner_frames"] == hint_fixture.corner_frames(name),
+                    "原键精度或拐点通道不符")
+        new[after] = dict(full, review=review, frames=frames, preview_modifiers=preview["generators"])
+        new[after]["vs_"+before] = _difference(old, new, fields)
     if platform:
         clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
         risk = output["platform_risks"][name]
@@ -630,7 +650,8 @@ def verify(folder, src):
                 if "ramp" in results:
                     validation[name]["ramp"] = results["ramp"].pop("ramp")
                 if "clock" in results:
-                    validation[name]["clock"] = results["clock"].pop("clock")
+                    after = "corners" if "corners" in results else "clock"
+                    validation[name][after] = results[after].pop(after)
     return dict(format=src["format"], case=src["case"], build=src["build"], processes=pids,
                 validation=validation, removed=removed)
 

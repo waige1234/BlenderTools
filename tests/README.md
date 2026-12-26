@@ -316,6 +316,16 @@ U 系列逐项对应上一批 T 系列。每次使用新输出目录，保留 U2
 
 第二条命令需要图形桌面。只用本机生成的可信回执，在独立工厂窗口以合成骨架、蒙皮与形态重放 12 条测试曲线。可指定 1 至 32 个角色。执行时不要操作测试窗口。新进程使用独立临时目录和偏好设置，移除计时回调后退出。若超时，先检查该目录日志和测试进程。见[实机验收](../docs/PHASE_FIVE_CLOCK.md)。
 
+## 第五阶段第二十一批源拐点与连续采样键
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case V2_60 --format GLB --output ".local/reports/corners-glb-v2-60"
+python -B -X utf8 tools/review_ramps.py ".local/reports/corners-glb-v2-60"
+python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --source ".local/reports/corners-glb-v2-60" --output ".local/reports/corners-playback" --copies 24
+```
+
+V 系列对应 U 系列的同一组时钟和条带。每轮用新目录。比较 `clock` 和 `corners` 两档的 `clock_grid`、`holds`、`linear` 和 `corner_audit`。检查 `validation[片段].corners` 的中点保护、修改器数量、整数预览读数和恢复。第二条命令从原始读数分开复核各处峰值和逐中点最大增量。保留 GLB V2_60 回执，按上一节的窗口约束复测 1 和 24 个角色。两档完整曲线另做 144 个子帧的整场景与逐曲线计时，预览仅测整数播放。见[实机验收](../docs/PHASE_FIVE_CORNERS.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

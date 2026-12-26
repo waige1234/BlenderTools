@@ -145,6 +145,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
         spans = window_schedule(info, meta["fps"]/meta["fps_base"], grid["target_rate"])
 
     ramps, full = [], []
+    corners, local_count = {}, 0
     if ramp_scale is not None:
         from . import _clip_ramps
         context = _clip_ramps.intervals(meta, grid, times, ramp_scale)
@@ -152,8 +153,15 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
         if pulses:
             from . import _pulse_clock
             clock = _pulse_clock.prepare(context, pulses[0], ratio)
+            if pulses[2]:
+                from . import _clip_corners
+                channels = set(bones)
+                if adaptive["shape"]:
+                    channels.add(None)
+                corners = _clip_corners.prepare(pulses[2], context, clock, channels)
 
-    def add(dest, slot, path, values, size, *, width, metric, factor=1.):
+    def add(dest, slot, path, values, size, *, width, metric, factor=1., bone=None):
+        nonlocal local_count
         for i in range(size):
             extra = {t: _stored(v[i]) for (t, _), v in checked(zip(times, values, strict=True))}
             if any(value is None for value in extra.values()):
@@ -162,7 +170,13 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
             if ramp_scale is not None:
                 threshold = 5*adaptive["options"][metric]/factor
                 if pulses:
-                    active = _pulse_clock.schedule(context, clock, rows[path, i], extra, ratio, width, threshold)
+                    active = _pulse_clock.schedule(context, clock, rows[path, i], extra, ratio, width, threshold,
+                                                   compact=bool(corners),
+                                                   sample_limit=1e-5 if metric == "position_m" else 1e-6)
+                    if corners:
+                        local = _clip_corners.local(corners.get(bone), rows[path, i], extra, ratio, width, context[1], threshold)
+                        active.extend(local)
+                        local_count += len(local)
                     if active:
                         full.append((slot, path, i, active))
                     if pulses[1]:
@@ -192,7 +206,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                 values.append([_dot(axis, delta)/scale for axis in axes])
         else:
             values = _rotations(samples, times, name, axes, columns)
-        add(additions, handle, path, values, size, width=ramp_scale,
+        add(additions, handle, path, values, size, width=ramp_scale, bone=name,
             metric="position_m" if name == root else "angle_rad", factor=unit*scale if name == root else 1.)
 
     if adaptive["shape"] != meta["shape_animated"]:
@@ -228,4 +242,6 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
             limits["clock"] = dict(intervals=clock[0], transitions=sum(map(len, clock[1].values())),
                                    collisions=clock[2], integer_preview=pulses[1], full_modifiers=total,
                                    full_digest=digest(full))
+            if corners:
+                limits["clock"]["corner_modifiers"] = local_count
     return dict(**limits, inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule), timing_risk=risk)

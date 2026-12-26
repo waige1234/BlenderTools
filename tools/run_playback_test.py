@@ -1,4 +1,4 @@
-"""在另一个工厂窗口用 Blender 播放器复测 U2_60 合成样本。只接受本项目的测试读数。"""
+"""在另一个工厂窗口用 Blender 播放器复测 U2_60 或 V2_60 合成样本。只接受本项目的测试读数。"""
 
 import argparse
 import json
@@ -16,12 +16,13 @@ else:
 def inputs(folder):
     receipt = json.loads((folder/"receipt.json").read_bytes())
     data = json.loads((folder/"read-x8-Return-60"/"import.json").read_bytes())
-    require(receipt["format"] == "GLB" and data["case"] == receipt["case"] == "U2_60"
-            and data["pid"] in receipt["processes"][1:] and data["name"] == "Return", "需要 U2_60 的 GLB 记录")
+    require(receipt["format"] == "GLB" and data["case"] == receipt["case"] in ("U2_60", "V2_60")
+            and data["pid"] in receipt["processes"][1:] and data["name"] == "Return", "需要 U2_60 或 V2_60 的 GLB 记录")
     runs = data["variants"]
-    stats = receipt["validation"]["Return"]["clock"]
+    old, full = ("clock", "corners") if data["case"] == "V2_60" else ("ramp", "clock")
+    stats = receipt["validation"]["Return"][full]
     records = {}
-    for k, run in (("ramp", runs["ramp"]), ("clock", runs["clock"]), ("preview", data["preview"])):
+    for k, run in ((old, runs[old]), (full, runs[full]), ("preview", data["preview"])):
         require(run["restored"] and run["frames"] == stats["frames"][k], "未确认接收恢复及逐帧效果")
         records[k] = [[path, i, values] for _, path, i, values in run["schedule"]]
     curves = []
@@ -29,8 +30,10 @@ def inputs(folder):
         if row["path"] in ('pose.bones["Root"].location', 'pose.bones["Tip"].rotation_quaternion',
                           'pose.bones["Side"].rotation_quaternion', 'key_blocks["Rise"].value'):
             curves.append([row["path"], row["index"], row["keys"]])
-    require(len(curves) == 12 and runs["clock"]["keys"] == runs["ramp"]["keys"], "测试曲线不完整")
-    return dict(curves=curves, schedules=records, build=receipt["build"])
+    require(len(curves) == 12 and runs[old]["keys"] == runs[full]["keys"], "测试曲线不完整")
+    meta = runs[full]["plan"]["request"]["handoff"]["meta"]
+    return dict(curves=curves, schedules=records, build=receipt["build"],
+                ratio=60/(meta["fps"]/meta["fps_base"]))
 
 
 def run(blender, source, output, copies=1):

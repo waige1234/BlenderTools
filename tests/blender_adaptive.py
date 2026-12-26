@@ -165,8 +165,10 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     check(original == _keys(rig, mesh), "negative preflight affected keys")
     data.update(original_keys=original, variants={}, blocked=["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"])
 
-    from blender_hint_fixture import RAMP_CASES, CLOCK_CASES, PLATFORMS
-    clock = data.get("case") in CLOCK_CASES
+    from blender_hint_fixture import RAMP_CASES, CLOCK_CASES, PLATFORMS, CORNER_CASES, corner_frames
+    corners = data.get("case") in CORNER_CASES
+    full = "corners" if corners else "clock"
+    clock = corners or data.get("case") in CLOCK_CASES
     ramp = clock or data.get("case") in RAMP_CASES
 
     def inspect(plan, token):
@@ -185,12 +187,12 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             run["guards_copy"] = True
         if ramp and label in ("window", "ramp"):
             _benchmark(run, rig, mesh, plan)
-        if label in ("ramp", "clock", "preview"):
+        if label in ("ramp", "clock", "corners", "preview"):
             _generators(run, rig, mesh, token, plan)
             if clock:
                 run["frames"] = _frame_test(rig, mesh, plan)
                 if label == "preview":
-                    check(run["frames"]["digest"] == data["variants"]["clock"]["frames"]["digest"],
+                    check(run["frames"]["digest"] == data["variants"][full]["frames"]["digest"],
                           "preview changed evaluated animation")
         if label == "window":
             from BlenderTools._fcurves import _curves
@@ -228,19 +230,24 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
         variants.append(("ramp", handoffs["window"]))
         _error(bt.plan_clip_conform(**request, ramp_scale=1.), "INVALID_ARGUMENT")
     if clock:
-        variants.extend((label, handoffs["window"]) for label in ("clock", "preview"))
+        variants.append(("clock", handoffs["window"]))
+        if corners:
+            variants.append(("corners", handoffs["window"]))
+        variants.append(("preview", handoffs["window"]))
     for label, handoff in variants:
         run = dict(initial=data["initial"])
         params = dict(request, handoff=handoff)
-        if label in ("ramp", "clock", "preview"):
+        if label in ("ramp", "clock", "corners", "preview"):
             params["ramp_scale"] = PLATFORMS[data["case"]][0] if data["name"] == "Return" else 1.
-        if label in ("clock", "preview"):
+        if corners and label in ("corners", "preview"):
+            params["corner_frames"] = corner_frames(data["name"])
+        if label in ("clock", "corners", "preview"):
             params.update(pulse_centers=[handoff["meta"]["start"]+5.125], integer_preview=label == "preview")
         conform(run, params, rig, measure, inspect=inspect)
         del run["initial"]
         check(original == _keys(rig, mesh) and not bt._clip_conform._pending, "key or receipt recovery")
         if label == "preview":
-            check(run.pop("keys") == data["variants"]["clock"]["keys"], "preview changed keys")
+            check(run.pop("keys") == data["variants"][full]["keys"], "preview changed keys")
             del run["corrected"]
             data["preview"] = run
         else:

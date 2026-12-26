@@ -868,6 +868,27 @@ if full["ok"] and preview["ok"]:
 - 同步处理原窄峰的时间舍入。`clock.intervals` 是附加的宽峰段，`transitions` 为窄峰时钟分段点数，`collisions` 为合并的源时间步数。时钟重合时只能折中。完整安排见 `clock.full_modifiers` 和 `clock.full_digest`，实际安排见 `ramp`。新增分段由修改器实现，不计入补采键数，完整方案上限 384 个修改器。
 - 缺省使用完整方案。`integer_preview=True` 从同一方案剔除完全不含整数帧的修改器，仅用于接收端逐整数帧查看。子帧、动态模糊、变速或再导出均须恢复后重新规划完整方案。不要把预览结果用作交付验收。两档均沿用 `conform_clip` 与 `restore_clip` 的同进程恢复，见[四格式与播放器复测](../docs/PHASE_FIVE_CLOCK.md)。
 
+### 源拐点与连续采样键
+
+当导出网格在连续运动段内产生额外平台时，先核实源动作键及条带映射。仅知道导入键的位置，无法判断那里是否应该保持原值。用 `corner_frames` 逐骨指定已知拐点和连续段采样键，同时压缩完整子帧方案中的修改器。省略该参数沿用上一节的完整方案。
+
+例如，活动动作在第 4.25 帧有真实拐点，在第 4.125 帧连续运动。下面的 `request` 与上文一样，须指向已核准的对应片段。样例只有根平移、Tip 旋转和单个相对形态符合这些条件，Side 沿用原曲线。
+
+```python
+options = dict(ramp_scale=1, pulse_centers=[6.125])
+entries = [dict(bone=name, holds=[4.25], linear=[4.125]) for name in ("Root", "Tip", None)]
+baseline = bt.plan_clip_conform(**request, **options)
+adjusted = bt.plan_clip_conform(**request, **options, corner_frames=entries)
+if baseline["ok"] and adjusted["ok"]:
+    a, b = [p["data"]["timing"]["adaptive"] for p in (baseline, adjusted)]
+    print(a["digest"] == b["digest"], a["clock"]["full_modifiers"],
+          b["clock"]["full_modifiers"], b["clock"]["corner_modifiers"])
+```
+
+- 每项的 `bone` 是补采目标骨名，`None` 指唯一相对形态。每个目标只出现一次，最多 16 项。`holds` 与 `linear` 均按源场景帧升序提供，各最多 16 个，不能重复、相交或同时为空。只允许峰段以外的片内八倍网格原键。反向条带仍用场景时间。
+- `holds` 仅适合源端真实近键平台。姿势半径随 `ramp_scale` 变化，形态保持场景时钟。目标有效帧率与源帧率之比乘以该通道缩放小于 1 时拒绝。`linear` 仅适合原曲线连续的线性区间，用当前键及相邻存键恢复两侧局部斜率。不要把持续运动的侧枝、约束或复合缓动当作同一组拐点。
+- 同时在本片原有峰段内简化各补采通道的分段，保留存键。简化阈值约束的是标量插值，仍须测量实际姿势与世界蒙皮。对比 `clock.full_modifiers` 和最终误差确认收益。原键摘要、修改器摘要及恢复方式沿用上节。见[实机复核及播放开销](../docs/PHASE_FIVE_CORNERS.md)。
+
 ### 交接前定位平台与原中点冲突
 
 启用 `PROTECT` 和目标时钟后，两处报告回答不同问题。两者都以源场景帧定位。查询时请标明接收有效帧率。改变接收帧率、动作、槽或条带映射后要重新规划。
