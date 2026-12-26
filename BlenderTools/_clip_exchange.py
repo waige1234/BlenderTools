@@ -213,7 +213,8 @@ def _handoff(plan, clip, sealed):
 
 def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False,
                        subdivisions=None, adaptive=None, local_depth=0, require_independent=False,
-                       key_depth=0, sample_limit=32769, receiver_fps=None, receiver_fps_base=1.0):
+                       key_depth=0, sample_limit=32769, receiver_fps=None, receiver_fps_base=1.0,
+                       inspect_corners=False):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
@@ -227,6 +228,7 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     max_keys。导出时按 1/128 帧实测姿势与形变，额外时刻通过交接记录应用于接收动作副本。
     配合 adaptive 设置 local_depth=1 至 3，在高曲率区间增加 2、4 或 8 倍候选，并独立复核
     相邻候选的中点。require_independent=True 时任一档复核超限均拒绝导出。默认关闭。
+    inspect_corners=True 在 WINDOW 方案中按实际绑定槽和简单 NLA 时间映射生成各片 corner_ownership。
     开启局部探测后，key_depth=1 加入绑定槽在粗格外的源键时刻，2、3 再对这些键的邻段
     二等分、四等分。普通单次 NLA 按实际条带映射，形态按场景时钟。sample_limit 限制每片
     候选加独立中点的总时刻数。预检提供下限，局部曲率加密后的实际预算在写出前复核。
@@ -275,6 +277,12 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     if any("neighbors" in p for p in request.get("adaptive", {}).values()) and (not key_depth or receiver_fps is None):
         _invalid("adaptive", "邻键复核须同时启用 key_depth 并指定 receiver_fps")
 
+    if type(inspect_corners) is not bool or inspect_corners and not any(
+            p.get("neighbors") == "WINDOW" for p in request.get("adaptive", {}).values()):
+        _invalid("inspect_corners", "逐通道拐点检查须配合 WINDOW 交接")
+    if inspect_corners:
+        request["inspect_corners"] = True
+
     def read():
         result = prepare()
         bpy, scene, layer = _host()
@@ -308,6 +316,10 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
                 if result["blockers"]:
                     result["status"] = "BLOCKED"
                     return result
+            if inspect_corners:
+                from . import _corner_ownership
+                for clip in result["clips"]:
+                    clip["corner_ownership"] = _corner_ownership.inspect(rig, mesh, result, clip)
             result["guard"] = _state(bpy, scene, layer, rig, mesh)
         return result
     return read
@@ -427,6 +439,7 @@ def export_clips(*, plan, output, keep=False):
     操作会临时改变范围、时间、根对象位置与比例及场景单位，随后还原并复查。默认核验后清理文件。
     keep=True 才保留，使用同一进程的 restore_exchange(receipt=...) 清理。启用 subdivisions 时，
     将 handoffs 中对应片段的记录与文件一起交给接收端 plan_clip_conform。仅用于可信样本。
+    启用 inspect_corners 时，keep=True 另返回与 WINDOW 逐片绑定的 corner_reports[档名][片段名]。
     开启源端补采时查看 adaptive 各档误差，保留时可改用 adaptive_handoffs[档名][片段名]。
     local_depth 非零时查看每档每段的 local.regions 与 independent.peak、frames、within。
     同时指定 receiver_fps 时，handoff_risks 按档名和片段名提示实选补采的目标键距与舍入风险。
@@ -501,6 +514,12 @@ def export_clips(*, plan, output, keep=False):
                     info["platform_risks"] = platform_risks
                 if keep:
                     info["adaptive_handoffs"] = enriched
+                    if current["request"].get("inspect_corners"):
+                        from ._corner_ownership import bind
+                        info["corner_reports"] = {
+                            key: {c["name"]: bind(c["corner_ownership"], enriched[key][c["name"]])
+                                  for c in current["clips"]}
+                            for key, opts in current["adaptive"].items() if opts.get("neighbors") == "WINDOW"}
                 check_time()
             if keep:
                 info["receipt"] = bundle.finish()

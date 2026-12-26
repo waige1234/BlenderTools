@@ -54,6 +54,10 @@ def _conform(data, request, rig, measure, *, inspect=None):
     ref = flipped["handoff"]["meta"]
     ref["tails"]["Tip"] = [2*h-t for h, t in zip(ref["heads"]["Tip"], ref["tails"]["Tip"], strict=True)]
     flipped["handoff"]["digest"] = digest(ref)
+    if "source_corners" in flipped:
+        from BlenderTools._corner_ownership import bind
+        _error(bt.plan_clip_conform(**flipped), "INVALID_HANDOFF")
+        flipped["source_corners"] = bind(flipped["source_corners"]["report"], flipped["handoff"])
     _error(bt.plan_clip_conform(**flipped), "CLIP_RIG")
     scene.frame_set(5)
     _error(bt.conform_clip(plan=plan, timeout=60), "STALE_PLAN")
@@ -207,6 +211,8 @@ def _exercise(fmt, root, source, case, task):
     del params["root_bone"]
     if task in _SIDES:
         from blender_adaptive import prepare_sides
+        if case in fixture.OWNERSHIP_CASES:
+            params["inspect_corners"] = True
         refusal = prepare_sides(params, root, measure, before, case=case)
     elif task in _HINTS:
         refusal = fixture.prepare(params, case, root)
@@ -249,6 +255,22 @@ def _exercise(fmt, root, source, case, task):
                 output["handoff_risks"] = result["handoff_risks"]
             if task == "PLATFORM":
                 output["platform_risks"] = result["platform_risks"]
+                if case in fixture.OWNERSHIP_CASES:
+                    output["corner_reports"] = result["corner_reports"]
+                    for c in plan["clips"]:
+                        r = output["corner_reports"]["window"][c["name"]]["report"]
+                        first = c["name"] == "First"
+                        check(r == c["corner_ownership"] and r["pose"]["slot"] == c["slot"]
+                              and r["shape"]["slot"] == plan["shape"]["slot"] and not r["conflicts"]
+                              and r["pulse_centers"] == [6.125 if first else 16.125], "source ownership")
+                        for channel in r["pose"]["channels"] + r["shape"]["channels"]:
+                            side = channel["bone"] == "Side"
+                            holds = ([] if first else [15.]) if side else ([4.25] if first else [14.75, 15.])
+                            check(channel["holds"] == holds and (4.125 if first else 14.875) in channel["linear"],
+                                  "source channel mismatch")
+                            for t, key in channel["keys"]:
+                                check(t == (19-(key-1)*c["scale"] if not first and channel["bone"] else key),
+                                      "incorrect strip clock")
                 clip, = [c for c in plan["clips"] if c["name"] == "Return"]
                 scale, _ = fixture.PLATFORMS[case]
                 check(clip["reverse"] and clip["scale"] == scale
@@ -313,6 +335,8 @@ def _exercise(fmt, root, source, case, task):
                         expected["adaptive_handoffs"] = {k: v[name] for k, v in output["adaptive_handoffs"].items()}
                     if task == "PLATFORM":
                         expected["case"] = case
+                        if case in fixture.OWNERSHIP_CASES:
+                            expected["source_corners"] = output["corner_reports"]["window"][name]
                     files._write(reader/"expected.json", expected)
                     timeout = 900 if task == "PLATFORM" else 480 if rotation else 240
                     data, ms = _stage(Path(bpy.app.binary_path), reader, "import", fmt, 1, timeout,

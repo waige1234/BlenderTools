@@ -38,12 +38,15 @@ def _plan(base, run, handoff):
     timing = base["timing"]
     stats = run["timing"]["adaptive"]
     request = dict(base["request"], handoff=handoff)
-    if "clock" in stats:
+    owned = stats.get("clock", {}).get("envelope")
+    if owned:
+        request.update(source_corners=run["request"]["source_corners"], integer_preview=False)
+    elif "clock" in stats:
         request.update(pulse_centers=[meta["start"]+5.125], integer_preview=False)
     if "corner_modifiers" in stats.get("clock", {}):
         holds, linear = ([4.25], [4.125]) if meta["start"] == 1 else ([14.75, 15.], [14.875])
         request["corner_frames"] = [dict(bone=b, holds=holds, linear=linear) for b in ("Root", "Tip", None)]
-    if "ramp" in stats:
+    if "ramp" in stats and not owned:
         request["ramp_scale"] = run["request"]["ramp_scale"]
     _check(_digest(run) == _digest(dict(base, request=request, timing=dict(timing, adaptive=stats))),
            "补采计划额外修改了校时、文件、绑定或其他设置")

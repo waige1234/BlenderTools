@@ -889,6 +889,26 @@ if baseline["ok"] and adjusted["ok"]:
 - `holds` 仅适合源端真实近键平台。姿势半径随 `ramp_scale` 变化，形态保持场景时钟。目标有效帧率与源帧率之比乘以该通道缩放小于 1 时拒绝。`linear` 仅适合原曲线连续的线性区间，用当前键及相邻存键恢复两侧局部斜率。不要把持续运动的侧枝、约束或复合缓动当作同一组拐点。
 - 同时在本片原有峰段内简化各补采通道的分段，保留存键。简化阈值约束的是标量插值，仍须测量实际姿势与世界蒙皮。对比 `clock.full_modifiers` 和最终误差确认收益。原键摘要、修改器摘要及恢复方式沿用上节。见[实机复核及播放开销](../docs/PHASE_FIVE_CORNERS.md)。
 
+### 自动核对源通道拐点
+
+在八倍 WINDOW 方案上给 `plan_clip_exchange` 增加 `inspect_corners=True`。只读结果在 `clips[].corner_ownership`，包括姿势和形态各自的动作、槽、图层、条带索引、路径及分量。`keys` 每对数字为场景帧和动作帧。检查 `focus` 中哪些点是源键（`holds`），哪些有前后线性键但自身没有源键（`linear`）。没有两侧依据的点不作连续段处理。对照 `conflicts` 检查同一骨骼各分量的归属差异。
+
+沿用上文源端预检参数和独立后台导出流程。保存 `export_clips(..., keep=True)` 返回的两份同档同片记录。下面的 `exported` 为成功结果的 `data`，`request` 含接收端角色、文件绝对路径和时钟。源文件包应保持到复读结束，再用原回执恢复。
+
+```python
+profile, clip = "window", "Return"
+pair = dict(request, handoff=exported["adaptive_handoffs"][profile][clip],
+            source_corners=exported["corner_reports"][profile][clip])
+planned = bt.plan_clip_conform(**pair)
+if planned["ok"]:
+    stats = planned["data"]["timing"]["adaptive"]
+    print(stats["inserted"], stats["clock"]["full_modifiers"], stats["clock"]["control_points"])
+```
+
+- 仅检查实际绑定槽。支持活动动作和无动画时间、单次、顶层动作条带。姿势按半倍、等倍或两倍映射，形态独立。每片最长 128 帧，每个绑定最多 64 条有效线性曲线，每条最多 256 个片内键。带修改器、已采样、静音、重复或非线性源曲线会被拒绝。
+- 自动检查针对窄峰之外的短段。候选为间距大于 1/8 且不超过 1/4 源帧的相邻键所覆盖的片内八倍网格点。排除窄峰端点和宽峰，宽峰根据前后各 1/8 帧且斜率反号识别。完整源键列表仍包含候选外的键。自动应用沿用前两节的窗口、宽峰和键距限制。同骨分量冲突、缺少适用峰或拐点、摘要或片段不符均拒绝接收。请勿同时传入手动参数。
+- 接收端用限定区间的包络保存原斜坡结点与平台，控制点独立于动作键。仅使用集合批写，避免 Blender 5.1.2 单点属性写入可能触发的宿主崩溃。不要单独编辑这些点。用未保存的后台副本运行 `conform_clip`，需要留存测量时用 `keep=True`，在同一进程用 `restore_clip` 恢复。包络发生外部变化会阻止恢复。整数预览仍不可用于子帧。参见[实机验证](../docs/PHASE_FIVE_OWNERSHIP.md)。
+
 ### 交接前定位平台与原中点冲突
 
 启用 `PROTECT` 和目标时钟后，两处报告回答不同问题。两者都以源场景帧定位。查询时请标明接收有效帧率。改变接收帧率、动作、槽或条带映射后要重新规划。

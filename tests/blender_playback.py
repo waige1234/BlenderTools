@@ -13,7 +13,7 @@ import bpy
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from blender_phase_one import check
-from BlenderTools import _clip_ramps
+from BlenderTools import _clip_ramps, _clip_envelopes
 import exchange_fixture as fixture
 import blender_clip_variants as variants
 
@@ -41,6 +41,7 @@ def build(spec):
         pairs.append((r, m))
     bindings = {}
     for mode, rows in spec["schedules"].items():
+        impl = _clip_envelopes if "owned" in spec["schedules"] and mode != "corners" else _clip_ramps
         lookup = {(path, i): spans for path, i, spans in rows}
         bindings[mode] = []
         for shape in (False, True):
@@ -57,7 +58,7 @@ def build(spec):
                     p.interpolation = interp
                 curve.keyframe_points.sort()
                 check([[p.co.x, p.co.y, p.interpolation] for p in curve.keyframe_points] == points, "stored keys")
-                _clip_ramps.state(curve, lookup.pop((path, index), ()), True, lambda ok: check(ok, "modifier"))
+                impl.state(curve, lookup.pop((path, index), ()), True, lambda ok: check(ok, "modifier"))
             bindings[mode].append((action, slot))
         check(not lookup, "unknown channel")
     return pairs, bindings
@@ -106,9 +107,13 @@ def main():
     scene.frame_start, scene.frame_end = 23, 38
     scene.sync_mode = "NONE"
     order = list(bindings)
-    check(order in (["ramp", "clock", "preview"], ["clock", "corners", "preview"]), "profiles")
+    check(order in (["ramp", "clock", "preview"], ["clock", "corners", "preview"],
+                    ["corners", "owned", "preview"]), "profiles")
     queue = [mode for j in range(10) for mode in order[j % 3:]+order[:j % 3]]
     report = dict(pid=os.getpid(), build=spec["build"], copies=len(pairs), runs=[])
+    if "--threads" in flags:
+        report["threads"] = int(flags[flags.index("--threads")+1])
+        check(scene.render.threads == report["threads"], "fixed thread count")
     state = dict(active=False, pre=None, samples=[], deadline=monotonic()+180)
     handlers = bpy.app.handlers
     poses = {}

@@ -1,4 +1,4 @@
-"""在另一个工厂窗口用 Blender 播放器复测 U2_60 或 V2_60 合成样本。只接受本项目的测试读数。"""
+"""在另一个工厂窗口用 Blender 播放器复测 U2_60、V2_60 或 W2_60 合成样本。只接受本项目的测试读数。"""
 
 import argparse
 import json
@@ -16,11 +16,13 @@ else:
 def inputs(folder):
     receipt = json.loads((folder/"receipt.json").read_bytes())
     data = json.loads((folder/"read-x8-Return-60"/"import.json").read_bytes())
-    require(receipt["format"] == "GLB" and data["case"] == receipt["case"] in ("U2_60", "V2_60")
-            and data["pid"] in receipt["processes"][1:] and data["name"] == "Return", "需要 U2_60 或 V2_60 的 GLB 记录")
+    require(receipt["format"] == "GLB" and data["case"] == receipt["case"] in ("U2_60", "V2_60", "W2_60")
+            and data["pid"] in receipt["processes"][1:] and data["name"] == "Return", "需要 U2_60、V2_60 或 W2_60 的 GLB 记录")
     runs = data["variants"]
     old, full = ("clock", "corners") if data["case"] == "V2_60" else ("ramp", "clock")
-    stats = receipt["validation"]["Return"][full]
+    if data["case"] == "W2_60":
+        old, full = "corners", "owned"
+    stats = receipt["validation"]["Return"]["ownership" if full == "owned" else full]
     records = {}
     for k, run in ((old, runs[old]), (full, runs[full]), ("preview", data["preview"])):
         require(run["restored"] and run["frames"] == stats["frames"][k], "未确认接收恢复及逐帧效果")
@@ -36,9 +38,10 @@ def inputs(folder):
                 ratio=60/(meta["fps"]/meta["fps_base"]))
 
 
-def run(blender, source, output, copies=1):
+def run(blender, source, output, copies=1, *, threads=None):
     spec = inputs(source)
     require(type(copies) is int and 1 <= copies <= 32, "角色数须为 1 至 32")
+    require(threads is None or type(threads) is int and 1 <= threads <= 32, "线程数须为 1 至 32")
     output.mkdir(parents=True, exist_ok=False)
     root = output.resolve()
     for folder in ("prefs", "temp"):
@@ -49,6 +52,8 @@ def run(blender, source, output, copies=1):
     args = [str(blender.resolve(strict=True)), "--factory-startup", "--disable-autoexec", "--offline-mode",
             "--no-window-focus", "-noaudio", "-p", "30", "30", "640", "480",
             "--python-exit-code", "1", "--python", str(script), "--", str(root)]
+    if threads is not None:
+        args[1:1] = ["--threads", str(threads)]
     env = dict(os.environ, BLENDER_USER_RESOURCES=str(root/"prefs"), TEMP=str(root/"temp"), TMP=str(root/"temp"))
     with (root/"log.txt").open("xb") as log:
         process = subprocess.Popen(args, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -72,5 +77,6 @@ if __name__ == "__main__":
     for arg in ("blender", "source", "output"):
         parser.add_argument("--"+arg, type=Path, required=True)
     parser.add_argument("--copies", type=int, default=1)
+    parser.add_argument("--threads", type=int, help="可选，仅固定独立测试窗口的线程数")
     args = parser.parse_args()
-    print(json.dumps(run(args.blender, args.source, args.output, args.copies)["summary"], indent=2))
+    print(json.dumps(run(args.blender, args.source, args.output, args.copies, threads=args.threads)["summary"], indent=2))

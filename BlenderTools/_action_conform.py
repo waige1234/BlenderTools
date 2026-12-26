@@ -215,7 +215,10 @@ def _window_state(copy, group, *, create=False):
         key = identity["slot_handle"], curve.data_path, curve.array_index
         spans = wanted.get(key, ())
         if group.get("ramp") and spans:
-            from ._clip_ramps import state
+            if group.get("envelope"):
+                from ._clip_envelopes import state
+            else:
+                from ._clip_ramps import state
             seen.add(key)
             settings.append((key, state(curve, spans, create, _require)))
             continue

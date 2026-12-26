@@ -1,6 +1,6 @@
 """比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，
 PROTECT 复核原中点，P{H|1|2}_{30|60|120|240} 组合反向 NLA 缩放与接收时钟。
-将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核，S 增加 WINDOW 与独立边界读数，T 复用 WINDOW 检查局部斜坡，U 核对浮点时钟、宽峰与整数预览，V 对照原拐点与连续段并压缩子帧修改器。
+将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核，S 增加 WINDOW 与独立边界读数，T 复用 WINDOW 检查局部斜坡，U 核对浮点时钟、宽峰与整数预览，V 对照原拐点与连续段并压缩子帧修改器。W 复核自动归属和包络。
 """
 
 import argparse
@@ -195,14 +195,16 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
         sections.update(ramp_grid=old, clock_audit=extra,
                         wide={t for t in old if start+5 <= t <= start+5.25},
                         narrow={t for t in old if start+3 <= t <= start+3.5+2*hint_fixture.WIDTH})
+    owned = data.get("case") in hint_fixture.OWNERSHIP_CASES
+    wanted = {"base", "clock", "corners", "owned"} if owned else limits.keys() | variants
     require(output["plan"]["adaptive"] == declared and (grid or output["blocked"] == "SOURCE_BUDGET")
-            and runs.keys() == limits.keys() | variants
+            and runs.keys() == wanted
             and data["blocked"] == ["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"]
             and inputs["adaptive_handoffs"] == {k: output["adaptive_handoffs"][k][name] for k in limits},
             "补采档位、交接输入或保护用例不符")
     original, control = data["original_keys"], runs["base"]
     for variant, run in runs.items():
-        label = "window" if variant in ("ramp", "clock", "corners") else variant
+        label = "window" if variant in ("ramp", "clock", "corners", "owned") else variant
         handoffs, stats = output["handoffs"], None
         if audit is not None:
             control_grid = "audit" if sides else "fine" if clock else "blind"
@@ -235,9 +237,56 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
             subsets.extend(sections)
         within = {k: _within(actual[k], limits[label]) if stats and actual[k] else None for k in subsets}
         results[variant] = dict(keys=keys, model=stats, corrected=actual, within=within, restored=True, **status)
-    if sides:
+    if owned:
+        _owned(data, source, output, inputs, name, start, end, results, audit)
+    elif sides:
         _sides(data, source, output, name, start, end, results, platform=bool(clock))
     return results
+
+
+def _owned(data, source, output, inputs, name, start, end, results, audit):
+    if __package__:
+        from .review_ramps import midpoint_delta
+    else:
+        from review_ramps import midpoint_delta
+    metrics = _helper("exchange_side_metrics")
+    adaptive = output["adaptive_handoffs"]["window"][name]["meta"]["adaptive"]
+    middle = _helper("exchange_side_residual")._schedule(start, end, adaptive)[1][1::2]
+    runs, preview = data["variants"], data["preview"]
+    run = runs["owned"]
+    full = run["plan"]["timing"]["adaptive"]["clock"]
+    compact = preview["plan"]["timing"]["adaptive"]["clock"]
+    clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
+    record = output["corner_reports"]["window"][name]
+    require(record == inputs["source_corners"] == run["plan"]["request"]["source_corners"]
+            and clip["corner_ownership"] == record["report"] and not record["report"]["conflicts"]
+            and record["handoff"] == output["adaptive_handoffs"]["window"][name]["digest"]
+            and len(middle) == 1046 and adaptive["stats"]["neighbors"]["total"] <= 3584,
+            "源动作归属、交接、原中点或预算不符")
+    frames = {k: runs[k]["frames"] for k in ("clock", "corners", "owned")}
+    frames["preview"] = preview["frames"]
+    require(preview["restored"] and not full["integer_preview"] and full["envelope"]
+            and full["full_modifiers"] == run["generators"] >= preview["generators"]
+            and run["generators"] < runs["corners"]["generators"]
+            and full["control_points"] == sum(len(p) for *_, spans in run["schedule"] for _, _, p in spans)
+            and compact == dict(full, integer_preview=True)
+            and frames["owned"]["digest"] == frames["preview"]["digest"]
+            and all(v["count"] == frames["owned"]["count"] > 0 and len(v["ns"]) == 5 and min(v["ns"]) > 0
+                    for v in frames.values()), "包络计数、整数帧或恢复异常")
+    info = dict(full, frames=frames, preview_modifiers=preview["generators"])
+    paired = {}
+    for k in ("clock", "corners", "owned"):
+        actual = results[k]["corrected"]
+        require(runs[k]["restored"] and run["keys"] == runs[k]["keys"]
+                and results[k]["keys"] == results["owned"]["keys"]
+                and actual["on_grid"] == results["clock"]["corrected"]["on_grid"]
+                and actual["held_out"]["frames"] == 1046, "动作键、原键求值或原中点不符")
+        paired[k] = metrics._errors(source, runs[k], start, end, audit)
+    for a, b in (("clock", "corners"), ("clock", "owned"), ("corners", "owned")):
+        review = metrics.midpoint_changes(paired[a], paired[b], middle, adaptive["options"])
+        require(not review["violations"], "原中点新增超限或已有超限扩大")
+        info[b+"_vs_"+a] = dict(review=review, delta=midpoint_delta(paired[a], paired[b], middle))
+    results["owned"]["ownership"] = info
 
 
 def _local_source(case, output, name, source, start, end):
@@ -637,7 +686,11 @@ def verify(folder, src):
             results = _measure(data, original, output, inputs, name, timing, start, end, grid,
                                audit=audit, sides=sides, clock=rate)
             validation[name] = dict(initial=initial, timing=timing, variants=results)
-            if platform:
+            if "owned" in results:
+                validation[name].update(ownership=results["owned"].pop("ownership"),
+                                        pose_scale=scale if name == "Return" else 1.,
+                                        import_rate=data["import_rate"], receiver_rate=list(rate))
+            elif platform:
                 validation[name].update(pose_scale=scale if name == "Return" else 1.,
                                         platform=results["protect"].pop("platform"),
                                         import_rate=data["import_rate"], receiver_rate=list(rate))

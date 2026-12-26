@@ -167,7 +167,9 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
 
     from blender_hint_fixture import RAMP_CASES, CLOCK_CASES, PLATFORMS, CORNER_CASES, corner_frames
     corners = data.get("case") in CORNER_CASES
-    full = "corners" if corners else "clock"
+    from blender_hint_fixture import OWNERSHIP_CASES
+    owned = data.get("case") in OWNERSHIP_CASES
+    full = "owned" if owned else "corners" if corners else "clock"
     clock = corners or data.get("case") in CLOCK_CASES
     ramp = clock or data.get("case") in RAMP_CASES
 
@@ -187,7 +189,7 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             run["guards_copy"] = True
         if ramp and label in ("window", "ramp"):
             _benchmark(run, rig, mesh, plan)
-        if label in ("ramp", "clock", "corners", "preview"):
+        if label in ("ramp", "clock", "corners", "owned", "preview"):
             _generators(run, rig, mesh, token, plan)
             if clock:
                 run["frames"] = _frame_test(rig, mesh, plan)
@@ -234,6 +236,13 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
         if corners:
             variants.append(("corners", handoffs["window"]))
         variants.append(("preview", handoffs["window"]))
+    if owned:
+        variants = [("base", request["handoff"])] + [
+            (label, handoffs["window"]) for label in ("clock", "corners", "owned", "preview")]
+        invalid = deepcopy(expected["source_corners"])
+        invalid["report"]["scale"] = 3.
+        _error(bt.plan_clip_conform(**dict(request, handoff=handoffs["window"], source_corners=invalid)),
+               "INVALID_HANDOFF")
     for label, handoff in variants:
         run = dict(initial=data["initial"])
         params = dict(request, handoff=handoff)
@@ -243,6 +252,9 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             params["corner_frames"] = corner_frames(data["name"])
         if label in ("clock", "corners", "preview"):
             params.update(pulse_centers=[handoff["meta"]["start"]+5.125], integer_preview=label == "preview")
+        if owned and label in ("owned", "preview"):
+            params = dict(request, handoff=handoff, source_corners=expected["source_corners"],
+                          integer_preview=label == "preview")
         conform(run, params, rig, measure, inspect=inspect)
         del run["initial"]
         check(original == _keys(rig, mesh) and not bt._clip_conform._pending, "key or receipt recovery")
@@ -295,6 +307,12 @@ def _generators(run, rig, mesh, token, plan):
             continue
         values = []
         for m in curve.modifiers:
+            if m.type == "ENVELOPE":
+                check(m.use_restricted_range and m.is_valid and not m.mute and not m.use_influence
+                      and all(p.min == p.max for p in m.control_points), "envelope")
+                values.append([m.frame_start, m.frame_end, [[p.frame, p.min] for p in m.control_points]])
+                mods.append(m)
+                continue
             check(m.type == "GENERATOR" and m.use_restricted_range and m.is_valid and not m.mute
                   and not m.use_additive and not m.use_influence and m.coefficients[1] == 0., "ramp generator")
             values.append((m.frame_start, m.frame_end, m.blend_in, m.coefficients[0]))
@@ -311,6 +329,15 @@ def _generators(run, rig, mesh, token, plan):
         check(plan["request"].get("integer_preview"), "missing generators")
         return
     m = mods[0]
+    if m.type == "ENVELOPE":
+        values = [p.min for p in m.control_points]
+        try:
+            m.control_points.foreach_set("min", [values[0]-.1, *values[1:]])
+            _error(bt.restore_clip(token=token, timeout=60), "RESTORE_CONFLICT")
+            check(m.control_points[0].min != values[0], "envelope conflict overwritten")
+        finally:
+            m.control_points.foreach_set("min", values)
+        return
     value = m.coefficients[0]
     try:
         m.coefficients[0] = value+.1

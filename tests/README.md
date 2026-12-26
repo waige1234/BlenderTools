@@ -326,6 +326,16 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 V 系列对应 U 系列的同一组时钟和条带。每轮用新目录。比较 `clock` 和 `corners` 两档的 `clock_grid`、`holds`、`linear` 和 `corner_audit`。检查 `validation[片段].corners` 的中点保护、修改器数量、整数预览读数和恢复。第二条命令从原始读数分开复核各处峰值和逐中点最大增量。保留 GLB V2_60 回执，按上一节的窗口约束复测 1 和 24 个角色。两档完整曲线另做 144 个子帧的整场景与逐曲线计时，预览仅测整数播放。见[实机验收](../docs/PHASE_FIVE_CORNERS.md)。
 
+## 第五阶段第二十二批自动归属与包络
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case W2_60 --format GLB --output ".local/reports/ownership-glb"
+python -B -X utf8 tools/review_ramps.py ".local/reports/ownership-glb"
+python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --source ".local/reports/ownership-glb" --output ".local/reports/ownership-play" --copies 24
+```
+
+W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

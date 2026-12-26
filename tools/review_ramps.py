@@ -1,4 +1,4 @@
-"""只读复核 T 或 V 系列既有回执。按源帧分开检查斜坡、拐点和修改器开销。"""
+"""只读复核 T、V 或 W 系列既有回执。按源帧分开检查斜坡、拐点和修改器开销。"""
 
 import argparse
 import json
@@ -51,7 +51,8 @@ def _corners(record, data, metrics, source, times, start, end):
     if len(middle) != 1046 or any(len(points & audit) != 128 for points in groups.values()):
         raise ValueError("中点或错位网格不完整")
     result, paired = {}, {}
-    for label in ("clock", "corners"):
+    owned = "ownership" in record
+    for label in (("clock", "corners", "owned") if owned else ("clock", "corners")):
         run = runs[label]
         read = record["variants"][label]["corrected"]
         errors = metrics._errors(source, run, start, end, times)
@@ -64,6 +65,14 @@ def _corners(record, data, metrics, source, times, start, end):
             raise ValueError("原键、修改器、蒙皮峰值或恢复不符")
         result[label] = dict(channels=counts, modifiers=sum(counts.values()),
                              groups={k: metrics._stats(errors, points) for k, points in groups.items()})
+    if owned:
+        for a, b in (("clock", "corners"), ("clock", "owned"), ("corners", "owned")):
+            key = b+"_vs_"+a
+            result[key] = dict(review=metrics.midpoint_changes(paired[a], paired[b], middle, adaptive["options"]),
+                               delta=midpoint_delta(paired[a], paired[b], middle))
+            if result[key] != record["ownership"][key]:
+                raise ValueError("原中点配对与回执不符")
+        return result
     if metrics.midpoint_changes(paired["clock"], paired["corners"], middle, adaptive["options"]) != record["corners"]["review"]:
         raise ValueError("与接收中点回执不符")
     result["midpoint_delta"] = midpoint_delta(paired["clock"], paired["corners"], middle)
@@ -79,7 +88,7 @@ def review(folder):
     if (not (corners or case in runner.hint_fixture.RAMP_CASES)
             or src["case"] != case or src["pid"] != receipt["processes"][0]
             or not src["restored"] or src["format"] != receipt["format"]):
-        raise ValueError("需要同一组已恢复的 T 或 V 系列源与接收记录")
+        raise ValueError("需要同一组已恢复的 T、V 或 W 系列源与接收记录")
     output = src["outputs"]["x8"]
     metrics = runner._helper("exchange_side_metrics")
     clips = {}
@@ -117,5 +126,5 @@ def review(folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folder", type=Path, help="run_adaptive_test 的 T 或 V 系列输出目录")
+    parser.add_argument("folder", type=Path, help="run_adaptive_test 的 T、V 或 W 系列输出目录")
     print(json.dumps(review(parser.parse_args().folder), ensure_ascii=False, allow_nan=False, indent=2))

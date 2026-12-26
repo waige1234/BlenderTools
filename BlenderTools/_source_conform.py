@@ -146,6 +146,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
 
     ramps, full = [], []
     corners, local_count = {}, 0
+    envelope = bool(pulses and pulses[3])
     if ramp_scale is not None:
         from . import _clip_ramps
         context = _clip_ramps.intervals(meta, grid, times, ramp_scale)
@@ -171,12 +172,15 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                 threshold = 5*adaptive["options"][metric]/factor
                 if pulses:
                     active = _pulse_clock.schedule(context, clock, rows[path, i], extra, ratio, width, threshold,
-                                                   compact=bool(corners),
+                                                   compact=bool(corners) and not envelope,
                                                    sample_limit=1e-5 if metric == "position_m" else 1e-6)
                     if corners:
                         local = _clip_corners.local(corners.get(bone), rows[path, i], extra, ratio, width, context[1], threshold)
                         active.extend(local)
                         local_count += len(local)
+                    if envelope:
+                        from ._clip_envelopes import pack
+                        active = pack(active)
                     if active:
                         full.append((slot, path, i, active))
                     if pulses[1]:
@@ -188,6 +192,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
             if active:
                 group = next(g for g in groups.values() if g["additions"] is dest)
                 group["ramp"] = ramp_scale is not None
+                group["envelope"] = envelope
                 group.setdefault("windows", {})[slot, path, i] = active
             if extra:
                 schedule.append((slot, path, i, list(extra.items())))
@@ -243,5 +248,9 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                                    collisions=clock[2], integer_preview=pulses[1], full_modifiers=total,
                                    full_digest=digest(full))
             if corners:
-                limits["clock"]["corner_modifiers"] = local_count
+                if envelope:
+                    limits["clock"].update(envelope=True, control_points=sum(
+                        len(points) for *_, spans in full for _, _, points in spans))
+                else:
+                    limits["clock"]["corner_modifiers"] = local_count
     return dict(**limits, inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule), timing_risk=risk)

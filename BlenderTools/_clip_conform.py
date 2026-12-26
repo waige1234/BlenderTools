@@ -164,8 +164,11 @@ def _guard(bpy, scene, layer, rig, mesh):
 
 
 def _pulses(request):
+    if "source_corners" in request:
+        report = request["source_corners"]["report"]
+        return report["pulse_centers"], request["integer_preview"], report["corner_frames"], True
     if "pulse_centers" in request:
-        return request["pulse_centers"], request["integer_preview"], request.get("corner_frames")
+        return request["pulse_centers"], request["integer_preview"], request.get("corner_frames"), False
 
 
 def _rotation(request):
@@ -177,7 +180,7 @@ def _rotation(request):
 
 def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
                       rotation_tolerance=None, rotation_max_keys=4096, rotation_max_depth=8, ramp_scale=None,
-                      pulse_centers=None, integer_preview=False, corner_frames=None):
+                      pulse_centers=None, integer_preview=False, corner_frames=None, source_corners=None):
     """只读检查同一文件的已导入角色与校时目标。传入 export_clips 的单项 handoff 和主文件绝对路径。
 
     核对文件、层级、沿接收骨轴可达的静止叶骨端点和活动槽采样网格。fps 与 fps_base 指定接收端最终帧率。
@@ -188,6 +191,8 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
     timing.adaptive.timing_risk 按本次接收时钟复核实际新增键附近的求值与舍入风险。
     ramp_scale 可为 0.5、1 或 2，须与源姿势条带缩放一致，活动动作填 1。仅限 WINDOW 窄峰。
     pulse_centers 可指定 1 至 4 个八倍网格源峰顶，恢复两侧各 1/8 帧斜坡并补偿窄峰时间舍入。
+    source_corners 接受同一 WINDOW 片段的 corner_reports 单项，自动使用源时钟及拐点并合并包络。
+    不能同时指定手动 ramp_scale、pulse_centers 或 corner_frames。
     corner_frames 为逐通道的 bone、holds、linear 记录列表，须先确认源拐点及连续段。仅压缩修改器分段。
     integer_preview=True 只保证整数接收帧，禁止用于子帧交付。缺省保留完整求值。
     WINDOW 的 timing.adaptive.windows 列出接收帧 [起点, 终点, 锁定时刻]，仅在动作副本中生效。
@@ -210,12 +215,18 @@ def plan_clip_conform(*, rig_uid, mesh_uid, handoff, filepath, fps, fps_base=1.,
         _invalid("rotation_max_depth", "最大二分深度须为 0 至 16 的整数")
     request = dict(rig_uid=rig_uid, mesh_uid=mesh_uid, handoff=deepcopy(handoff),
                    filepath=filepath, fps=fps, fps_base=fps_base)
-    if ramp_scale is not None:
+    if source_corners is not None:
+        if any(x is not None for x in (ramp_scale, pulse_centers, corner_frames)):
+            _invalid("source_corners", "源归属与手工拐点参数互斥")
+        from ._corner_ownership import resolve
+        ramp_scale, _, _ = resolve(source_corners, handoff)
+        request.update(source_corners=deepcopy(source_corners), integer_preview=integer_preview)
+    elif ramp_scale is not None:
         if type(ramp_scale) not in (int, float) or ramp_scale not in (.5, 1., 2.):
             _invalid("ramp_scale", "请提供 0.5、1 或 2 倍的源姿势时钟")
         request["ramp_scale"] = float(ramp_scale)
     from ._pulse_clock import valid
-    if type(integer_preview) is not bool or integer_preview and pulse_centers is None:
+    if type(integer_preview) is not bool or integer_preview and pulse_centers is None and source_corners is None:
         _invalid("integer_preview", "整数预览需要明确宽峰中心")
     if pulse_centers is not None:
         if ramp_scale is None or not valid(pulse_centers):
@@ -271,7 +282,8 @@ class _Transaction:
         meta = self.request["handoff"]["meta"]
         self.leaf = LeafCopy(bpy, rig, plan["scale"], meta["lengths"])
         self.actions = ActionCopies(bpy, rig, mesh, meta, plan["timing"]["target_rate"],
-                                    rotation=_rotation(self.request), ramp_scale=self.request.get("ramp_scale"),
+                                    rotation=_rotation(self.request), ramp_scale=(self.request["source_corners"]["report"]["scale"]
+                                                if "source_corners" in self.request else self.request.get("ramp_scale")),
                                     pulses=_pulses(self.request))
         if self.actions.plan != plan["timing"]:
             raise QueryError("STALE_PLAN", "动作校时或旋转插键方案已变化")
@@ -327,6 +339,7 @@ def conform_clip(*, plan, keep=False):
 
     WINDOW 会在补采目标通道的副本上添加局部时间限制，恢复时随副本移除。修改器被编辑时拒绝覆盖。
     ramp_scale 方案在接收副本上局部使用常量生成器淡入，保留原键与补采键。
+    source_corners 在接收副本使用受限包络，修改包络控制点后恢复会报告冲突。
     corner_frames 仅调整副本的近键求值和修改器数量。pulse_centers 保留实际存键，integer_preview 方案只供整数帧播放。
     开启 rotation_tolerance 时一并在动作副本上补偿四元数插值。原始文件和导入动作保持不变。
     keep=True 保留独立动作、必要的骨架数据副本及场景帧率，返回同一进程使用的 token。

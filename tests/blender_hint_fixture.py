@@ -18,7 +18,8 @@ EDGE_CASES = {"R"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 CLOCK_CASES = {"U"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
-CORNER_CASES = {"V"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+OWNERSHIP_CASES = {"W"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+CORNER_CASES = {"V"+case[1:]: timing for case, timing in PROTECT_CASES.items()} | OWNERSHIP_CASES
 PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES, **RAMP_CASES, **CLOCK_CASES, **CORNER_CASES}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
          "REDUCE": (3, 3456), "PROTECT": (3, 3456),
