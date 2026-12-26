@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段第二十三批异步分量与形态贝塞尔
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case Y2_60 --format GLB --output ".local/reports/components-y"
+python -B -X utf8 tools/review_ramps.py ".local/reports/components-y"
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case X2_60 --format GLB --output ".local/reports/components-x"
+python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --source ".local/reports/components-x" --baseline ".local/reports/ownership-glb" --output ".local/reports/components-play" --copies 24
+```
+
+X 用 W 原样本复核合并平台，Y 为异步 X 分量和贝塞尔形态叠加。各组使用新目录，`review_ramps` 另核对逐原键姿势、顶点和局部误差。基准采用同构建、动作键完全一致的 GLB W2_60，预览只测整数帧。固定线程对照另传 `--threads 1`。预算表见 `blender_hint_fixture.COMPONENT_LIMITS`，只有列出的时钟组合使用上批逐片上限。见[实机报告](../docs/PHASE_FIVE_COMPONENTS.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

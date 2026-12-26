@@ -147,6 +147,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
     ramps, full = [], []
     corners, local_count = {}, 0
     envelope = bool(pulses and pulses[3])
+    components = pulses[4] if envelope else None
     if ramp_scale is not None:
         from . import _clip_ramps
         context = _clip_ramps.intervals(meta, grid, times, ramp_scale)
@@ -160,6 +161,12 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                 if adaptive["shape"]:
                     channels.add(None)
                 corners = _clip_corners.prepare(pulses[2], context, clock, channels)
+                if components:
+                    from . import _component_corners
+                    for entry in components["entries"]:
+                        _clip_corners.prepare([entry], context, clock, channels)
+                    axes = _rest(rig, bones[root])[0]
+                    indices = _component_corners.mapping(components, root, axes)
 
     def add(dest, slot, path, values, size, *, width, metric, factor=1., bone=None):
         nonlocal local_count
@@ -175,12 +182,24 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                                                    compact=bool(corners) and not envelope,
                                                    sample_limit=1e-5 if metric == "position_m" else 1e-6)
                     if corners:
-                        local = _clip_corners.local(corners.get(bone), rows[path, i], extra, ratio, width, context[1], threshold)
+                        entry = corners.get(bone)
+                        if components and bone == root:
+                            entry = components["entries"][indices[i]]
+                        local = _clip_corners.local(entry, rows[path, i], extra, ratio, width, context[1], threshold)
                         active.extend(local)
                         local_count += len(local)
                     if envelope:
                         from ._clip_envelopes import pack
                         active = pack(active)
+                        if components:
+                            active = _component_corners.fuse(active)
+                            if bone == root:
+                                active.extend(_component_corners.shared_edges(
+                                    entry, rows[path, i], extra, context[1], width, ratio))
+                            if bone is None:
+                                active.extend(_component_corners.shapes(
+                                    components["bezier"], rows[path, i], extra, context[1], ratio,
+                                    (block.slider_min, block.slider_max), adaptive["options"]["shape"]/20))
                     if active:
                         full.append((slot, path, i, active))
                     if pulses[1]:
@@ -249,6 +268,8 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                                    full_digest=digest(full))
             if corners:
                 if envelope:
+                    if components:
+                        limits["clock"].update(root_indices=indices, bezier_segments=len(components["bezier"]))
                     limits["clock"].update(envelope=True, control_points=sum(
                         len(points) for *_, spans in full for _, _, points in spans))
                 else:

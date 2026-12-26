@@ -303,8 +303,29 @@ class _Fit:
         return counts
 
 
+def _cap(fit, keys, cap, pulses, protected):
+    """只回收宽峰中心附近的辅助邻键。原键、候选、源提示、换值键和保护中点均不可牺牲。"""
+    if len(keys)-len(fit.base) <= cap:
+        return keys
+    fixed = protected | set(fit.shifts) | set(fit.shifts.values())
+    while len(keys)-len(fit.base) > cap:
+        choices = []
+        for j, i in enumerate(checked(keys)):
+            if (i in fixed or fit.frames[i] in fit.probes
+                    or not any(abs(fit.frames[i]-p) < .001 for p in pulses)):
+                continue
+            trial = keys[:j]+keys[j+1:]
+            score = fit.score(trial)
+            if score is not None:
+                choices.append((score[0], trial))
+        if not choices:
+            raise QueryError("SOURCE_BUDGET", "无法在保护原键和原中点的条件下满足片段上限", limit=cap)
+        keys = min(choices)[1]
+    return keys
+
+
 def select(ref, probes, sides, detail, seed, source, target, options, *, held=None, holdout=None,
-           comparison=None, search=None, scale=1., edge=None):
+           comparison=None, search=None, scale=1., edge=None, cap=None, pulses=()):
     """旧档不传中点。保护档将旧中点用于约束，留出点只在定稿后统计。"""
     mode = options["neighbors"]
     fit = _Fit(ref, probes, sides+held if mode in GUARDED else sides, source, target, options)
@@ -347,6 +368,8 @@ def select(ref, probes, sides, detail, seed, source, target, options, *, held=No
                     from ._source_window import refine as clamp
                     limit = len(keys)-len(fit.base)
                     keys, windows = clamp(fit, keys, detail["keys"], target/source, scale)
+                    if cap is not None:
+                        keys = _cap(fit, keys, cap, pulses, protected)
         elif mode in ("CORRECT", "PROTECT"):
             keys = fit.correct(keys)
     base = set(fit.base)

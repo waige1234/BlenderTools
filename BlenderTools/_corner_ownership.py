@@ -10,7 +10,7 @@ from ._shape_drivers import _slot
 from ._source_hints import _scene_time, _strip
 
 
-def _scan(binding, row, paths, start, end, strip):
+def _scan(binding, row, paths, start, end, strip, *, curved=False):
     if _ref(binding.action) != row["action"] or _slot(binding) != row["slot"]:
         raise QueryError("STALE_PLAN", "源动作或绑定槽已变化")
     channels, seen = [], set()
@@ -21,13 +21,18 @@ def _scan(binding, row, paths, start, end, strip):
                 or curve.modifiers or curve.sampled_points or len(channels) >= 64):
             raise QueryError("UNSUPPORTED_SOURCE", "逐通道归属要求唯一有效的骨骼或形态键曲线", path=key[0])
         seen.add(key)
-        keys, previous = [], None
+        keys, previous, segments = [], None, []
         for p in checked(curve.keyframe_points):
             t, value = p.co
-            if (not isfinite(t) or not isfinite(value) or previous is not None and t <= previous
-                    or p.interpolation != "LINEAR"):
+            if (not isfinite(t) or not isfinite(value) or previous is not None and t <= previous.co[0]
+                    or p.interpolation != "LINEAR" and not (curved and p.interpolation == "BEZIER")):
                 raise QueryError("UNSUPPORTED_SOURCE", "拐点归属只接受按时间严格递增的线性源键", path=key[0])
-            previous = t
+            if previous is not None and previous.interpolation == "BEZIER" and previous.co[0] < high and t > low:
+                from ._component_corners import bezier
+                if previous.co[0] <= low or t >= high or len(segments) >= 8:
+                    raise QueryError("UNSUPPORTED_SOURCE", "仅支持最多八个完全位于片段内部的形态贝塞尔段")
+                segments.append(bezier(previous, p))
+            previous = p
             if low <= t <= high:
                 scene = _scene_time(strip, t) if strip else t
                 keys.append((scene, t, value))
@@ -39,6 +44,8 @@ def _scan(binding, row, paths, start, end, strip):
                              keys=[[x, t] for x, t, _ in keys],
                              pulses=[b for (a, u, y), (b, v, z), (c, w, q) in zip(keys, keys[1:], keys[2:])
                                      if b-a == c-b == .125 and b*8 % 1 == 0 and (z-y)*(q-z) < 0]))
+        if segments:
+            channels[-1]["bezier"] = segments
     return dict(action=row["action"], slot=row["slot"], channels=channels)
 
 
@@ -78,7 +85,7 @@ def _classify(channels, start, end):
     return dict(pulse_centers=pulses, corner_frames=entries, conflicts=conflicts, focus=focus)
 
 
-def inspect(rig, mesh, plan, clip):
+def inspect(rig, mesh, plan, clip, *, components=False):
     ad = rig.animation_data
     strip = _strip(ad, clip)
     a, b = clip["scene_range"]
@@ -92,11 +99,41 @@ def inspect(rig, mesh, plan, clip):
     if plan["shape"]["action"]:
         keys = mesh.data.shape_keys
         shape = _scan(keys.animation_data, plan["shape"], {p.path_from_id("value"): None for p in keys.key_blocks},
-                      a, b, None)
+                      a, b, None, curved=components)
         channels.extend(shape["channels"])
+    detail = _classify(channels, a, b)
+    if components:
+        from ._source_conform import _rest
+        roots = [p for p in rig.pose.bones if p.parent is None]
+        if len(roots) != 1:
+            raise QueryError("UNSUPPORTED_SOURCE", "分量模式需要唯一根骨")
+        root = roots[0]
+        parts = sorted((c for c in channels if c["bone"] == root.name), key=lambda c: c["index"])
+        if ([c["index"] for c in parts] != [0, 1, 2] or not root.bone.use_local_location
+                or any(c["path"] != root.path_from_id("location") for c in parts)
+                or any(c["bone"] != root.name for c in detail["conflicts"])):
+            raise QueryError("UNSUPPORTED_SOURCE", "分量模式需要完整根平移，不能混合异步旋转")
+        entries = []
+        for c in parts:
+            if any(t not in c["holds"]+c["linear"] for t in detail["focus"]):
+                raise QueryError("UNSUPPORTED_SOURCE", "根平移缺少夹住候选时刻的源键")
+            entries.append(dict(bone=root.name, holds=c["holds"], linear=c["linear"]))
+        segments = [p for c in channels for p in c.get("bezier", [])]
+        if segments and len(shape["channels"]) != 1:
+            raise QueryError("UNSUPPORTED_SOURCE", "形态贝塞尔只支持单一活动形态通道")
+        for seg in segments:
+            x, y = seg[0][0], seg[-1][0]
+            if any(x-.001 <= t+.125 and t-.125 <= y+.001 for t in detail["pulse_centers"]):
+                raise QueryError("UNSUPPORTED_SOURCE", "宽峰和形态贝塞尔区间重叠")
+            for entry in [*channels, *detail["corner_frames"]]:
+                if entry["bone"] is None:
+                    entry["linear"] = [t for t in entry["linear"] if not x < t < y]
+        detail["components"] = dict(root=root.name, axes=[list(v) for v in _rest(rig, root)[0]],
+                                    entries=entries, bezier=segments, separated=detail["conflicts"])
+        detail["conflicts"] = []
     return dict(name=clip["name"], scene_range=[a, b], kind=clip["kind"], reverse=clip.get("reverse", False),
                 scale=clip.get("scale", 1.), action_range=clip["action_range"], pose=pose, shape=shape,
-                **_classify(channels, a, b))
+                **detail)
 
 
 def bind(report, handoff):
@@ -113,7 +150,20 @@ def resolve(record, handoff):
               and meta["adaptive"]["options"]["neighbors"] == "WINDOW"
               and not report["conflicts"] and report["scale"] in (.5, 1., 2.)
               and _pulse_clock.valid(report["pulse_centers"]) and _clip_corners.valid(report["corner_frames"]))
-    except (KeyError, TypeError, ValueError, RecursionError, OverflowError):
+        if ok and "components" in report:
+            from ._component_corners import valid_segments
+            info = report["components"]
+            source = sorted((c for c in report["pose"]["channels"] if c["bone"] == info["root"]),
+                            key=lambda c: c["index"])
+            ok = (info["root"] == meta["adaptive"]["root"] and len(info["entries"]) == 3
+                  and [c["index"] for c in source] == [0, 1, 2]
+                  and info["entries"] == [{k: c[k] for k in ("bone", "holds", "linear")} for c in source]
+                  and all(e["bone"] == info["root"] and _clip_corners.valid([e]) for e in info["entries"])
+                  and len(info["axes"]) == 3 and all(len(v) == 3 and all(map(isfinite, v)) for v in info["axes"])
+                  and valid_segments(info["bezier"], meta)
+                  and info["bezier"] == [s for c in (report["shape"] or {"channels": []})["channels"]
+                                         for s in c.get("bezier", [])])
+    except (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError, OverflowError):
         ok = False
     if not ok:
         raise QueryError("INVALID_HANDOFF", "拐点归属不完整、存在冲突或与 WINDOW 交接不匹配")

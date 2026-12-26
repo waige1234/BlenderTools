@@ -212,7 +212,10 @@ def _exercise(fmt, root, source, case, task):
     if task in _SIDES:
         from blender_adaptive import prepare_sides
         if case in fixture.OWNERSHIP_CASES:
-            params["inspect_corners"] = True
+            params["inspect_corners"] = "COMPONENTS" if case in fixture.COMPONENT_CASES else True
+            if case in fixture.COMPONENT_CASES and case[1:] in fixture.COMPONENT_LIMITS:
+                first, last = fixture.COMPONENT_LIMITS[case[1:]]
+                params["component_limits"] = dict(First=first, Return=last)
         refusal = prepare_sides(params, root, measure, before, case=case)
     elif task in _HINTS:
         refusal = fixture.prepare(params, case, root)
@@ -266,7 +269,13 @@ def _exercise(fmt, root, source, case, task):
                         for channel in r["pose"]["channels"] + r["shape"]["channels"]:
                             side = channel["bone"] == "Side"
                             holds = ([] if first else [15.]) if side else ([4.25] if first else [14.75, 15.])
-                            check(channel["holds"] == holds and (4.125 if first else 14.875) in channel["linear"],
+                            middle = 4.125 if first else 14.875
+                            split = case.startswith("Y") and channel["bone"] == "Root" and channel["index"] == 0
+                            curved = case.startswith("Y") and channel["bone"] is None
+                            if split:
+                                holds = sorted(holds+[middle])
+                            check(channel["holds"] == holds and (middle in channel["linear"]) == (not split and not curved)
+                                  and bool(channel.get("bezier")) == curved,
                                   "source channel mismatch")
                             for t, key in channel["keys"]:
                                 check(t == (19-(key-1)*c["scale"] if not first and channel["bone"] else key),

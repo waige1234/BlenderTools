@@ -18,7 +18,11 @@ EDGE_CASES = {"R"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 CLOCK_CASES = {"U"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
-OWNERSHIP_CASES = {"W"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+COMPONENT_CASES = {p+case[1:]: timing for p in "XY" for case, timing in PROTECT_CASES.items()}
+OWNERSHIP_CASES = {"W"+case[1:]: timing for case, timing in PROTECT_CASES.items()} | COMPONENT_CASES
+# 每片上限为 W 系列相同接收时钟和倍率的实测值，独立复核点不参与选键。
+COMPONENT_LIMITS = {"H_60": (26, 16), "1_60": (26, 27), "2_30": (15, 10),
+                    "2_60": (26, 19), "2_120": (29, 22), "2_240": (28, 23)}
 CORNER_CASES = {"V"+case[1:]: timing for case, timing in PROTECT_CASES.items()} | OWNERSHIP_CASES
 PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES, **RAMP_CASES, **CLOCK_CASES, **CORNER_CASES}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
@@ -172,6 +176,9 @@ def setup(source, case):
                 gain = curve.evaluate(5)/sign
                 extra = {4+WIDTH: curve.evaluate(4+WIDTH)+(.5 if not i else -.5)*gain,
                          4+2*WIDTH: curve.evaluate(4+2*WIDTH)}
+            if case.startswith("Y") and curve.data_path.endswith(".location") and curve.array_index == 0:
+                center = 4.875 if i else 4.125
+                extra[center] = curve.evaluate(center)
             _rewrite(curve, extra, scale if i else None)
         action.update_tag()
         left = windows(1+10*i)[1]
@@ -179,6 +186,17 @@ def setup(source, case):
             t = left+j*WIDTH
             morph_keys[t] = morph.evaluate(t)-(.4 if j == 1 else 0.)
     _rewrite(morph, morph_keys)
+    if case.startswith("Y"):
+        keys = {p.co.x: p for p in morph.keyframe_points}
+        for t in (4., 14.75):
+            a, b = keys[t], keys[t+.25]
+            a.interpolation = "BEZIER"
+            for point in (a, b):
+                point.handle_left_type = point.handle_right_type = "FREE"
+            a.handle_right = (t+1/12, (2*a.co.y+b.co.y)/3+.00072)
+            b.handle_left = (t+1/6, (a.co.y+2*b.co.y)/3+.00072)
+        check(all(abs(morph.evaluate(t+.125)-.5*(keys[t].co.y+keys[t+.25].co.y)-.00054) < 2e-6
+                  for t in (4., 14.75)), "bezier handles changed")
     shape.update_tag()
     bpy.context.view_layer.update()
     bpy.context.scene.frame_set(1)
@@ -204,7 +222,14 @@ def _motion(t, nla_scale=2.):
 def validate_source(case, snapshot, *, sample_times=None):
     check(case in CASES, "unknown hint case")
     scale = PLATFORMS[case][0] if case in PLATFORMS else 2.
-    axes.validate_source("TILTED", snapshot, ticks=256, motion=lambda t: _motion(t, scale), sample_times=sample_times)
+    def motion(t):
+        factor, shape, angles = _motion(t, scale)
+        if case.startswith("Y"):
+            u = (t-(4. if t < 10 else 14.75))*4
+            if 0 < u < 1:
+                shape += .00072*3*u*(1-u)
+        return factor, shape, angles
+    axes.validate_source("TILTED", snapshot, ticks=256, motion=motion, sample_times=sample_times)
 
 
 def prepare(params, case, root):

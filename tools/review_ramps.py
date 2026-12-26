@@ -1,4 +1,4 @@
-"""只读复核 T、V 或 W 系列既有回执。按源帧分开检查斜坡、拐点和修改器开销。"""
+"""只读复核 T、V、W、X 或 Y 系列既有回执。按源帧分开检查斜坡、拐点和修改器开销。"""
 
 import argparse
 import json
@@ -65,6 +65,8 @@ def _corners(record, data, metrics, source, times, start, end):
             raise ValueError("原键、修改器、蒙皮峰值或恢复不符")
         result[label] = dict(channels=counts, modifiers=sum(counts.values()),
                              groups={k: metrics._stats(errors, points) for k, points in groups.items()})
+    if data["case"] in runner.hint_fixture.COMPONENT_CASES:
+        result["components"] = _components(data, paired, metrics, middle, start)
     if owned:
         for a, b in (("clock", "corners"), ("clock", "owned"), ("corners", "owned")):
             key = b+"_vs_"+a
@@ -79,6 +81,44 @@ def _corners(record, data, metrics, source, times, start, end):
     return result
 
 
+def _components(data, paired, metrics, middle, start):
+    """独立逐帧核对存键处的完整几何，不以全片最大值相等替代。"""
+    runs = data["variants"]
+    current = runs["owned"]
+    report = current["plan"]["request"]["source_corners"]["report"]
+    components = report["components"]
+    clock = current["plan"]["timing"]["adaptive"]["clock"]
+    nonlinear = data["case"].startswith("Y")
+    mid = 4.125 if start == 1 else 14.875
+    original = {start+i/8 for i in range(65)}
+
+    def sampled(run):
+        return [s for s in run["corrected"]["snapshot"]["samples"] if s["frame"] in original]
+
+    keys = sampled(current)
+    if len(keys) != 65 or keys != sampled(runs["clock"]):
+        raise ValueError("逐原键姿势或形变不同")
+    limits = runner.hint_fixture.COMPONENT_LIMITS.get(data["case"][1:])
+    count = current["plan"]["timing"]["adaptive"]["inserted"]
+    if limits and count > limits[int(start != 1)]:
+        raise ValueError("补采时刻超过已验收预算")
+    if (sorted(clock["root_indices"]) != [0, 1, 2] or clock["bezier_segments"] != int(nonlinear)
+            or components["separated"] != ([dict(bone="Root", frame=mid)] if nonlinear else [])
+            or [mid in e["holds"] for e in components["entries"]] != [nonlinear, False, False]):
+        raise ValueError("分量拆分、轴映射或手柄数量异常")
+    report = dict(original=len(keys), inserted=count, axes=clock["root_indices"],
+                  separated=components["separated"], bezier_segments=clock["bezier_segments"])
+    for k in ("clock", "corners", "owned"):
+        errors = paired[k]
+        section = {t for t in errors if abs(t-mid) <= .125}
+        close = {t for t in section if abs(t-mid) < .00025}
+        if not len(section) > len(close) >= 128:
+            raise ValueError("异步拐点覆盖不足")
+        report[k] = dict(segment=metrics._stats(errors, section), middle=metrics._stats(errors, middle),
+                         close=metrics._stats(errors, close))
+    return report
+
+
 def review(folder):
     """按源场景帧重新配对两档的原始顶点和骨骼。计时只报告同一进程内的重复读数。"""
     receipt = json.loads((folder/"receipt.json").read_bytes())
@@ -88,7 +128,7 @@ def review(folder):
     if (not (corners or case in runner.hint_fixture.RAMP_CASES)
             or src["case"] != case or src["pid"] != receipt["processes"][0]
             or not src["restored"] or src["format"] != receipt["format"]):
-        raise ValueError("需要同一组已恢复的 T、V 或 W 系列源与接收记录")
+        raise ValueError("需要同一组已恢复的 T、V、W、X 或 Y 系列源与接收记录")
     output = src["outputs"]["x8"]
     metrics = runner._helper("exchange_side_metrics")
     clips = {}
@@ -126,5 +166,5 @@ def review(folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folder", type=Path, help="run_adaptive_test 的 T、V 或 W 系列输出目录")
+    parser.add_argument("folder", type=Path, help="run_adaptive_test 的 T、V、W、X 或 Y 系列输出目录")
     print(json.dumps(review(parser.parse_args().folder), ensure_ascii=False, allow_nan=False, indent=2))

@@ -214,7 +214,7 @@ def _handoff(plan, clip, sealed):
 def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_native_axes=False,
                        subdivisions=None, adaptive=None, local_depth=0, require_independent=False,
                        key_depth=0, sample_limit=32769, receiver_fps=None, receiver_fps_base=1.0,
-                       inspect_corners=False):
+                       inspect_corners=False, component_limits=None):
     """预检可恢复的单角色分片交换。按整帧场景时间指定 clips，每项含 name、start、end。
 
     选择本地骨架和直接子蒙皮网格。1 至 16 个片段，英文名，闭区间不能重叠或共用端点。
@@ -228,6 +228,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     max_keys。导出时按 1/128 帧实测姿势与形变，额外时刻通过交接记录应用于接收动作副本。
     配合 adaptive 设置 local_depth=1 至 3，在高曲率区间增加 2、4 或 8 倍候选，并独立复核
     相邻候选的中点。require_independent=True 时任一档复核超限均拒绝导出。默认关闭。
+    component_limits 可按片名指定 COMPONENTS 的 WINDOW 补采时刻上限，无法保护中点时拒绝交接。
+    inspect_corners="COMPONENTS" 另按根平移分量检查异步键，携带短段形态贝塞尔手柄。
     inspect_corners=True 在 WINDOW 方案中按实际绑定槽和简单 NLA 时间映射生成各片 corner_ownership。
     开启局部探测后，key_depth=1 加入绑定槽在粗格外的源键时刻，2、3 再对这些键的邻段
     二等分、四等分。普通单次 NLA 按实际条带映射，形态按场景时钟。sample_limit 限制每片
@@ -277,11 +279,17 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     if any("neighbors" in p for p in request.get("adaptive", {}).values()) and (not key_depth or receiver_fps is None):
         _invalid("adaptive", "邻键复核须同时启用 key_depth 并指定 receiver_fps")
 
-    if type(inspect_corners) is not bool or inspect_corners and not any(
+    if (type(inspect_corners) is not bool and inspect_corners != "COMPONENTS") or inspect_corners and not any(
             p.get("neighbors") == "WINDOW" for p in request.get("adaptive", {}).values()):
         _invalid("inspect_corners", "逐通道拐点检查须配合 WINDOW 交接")
     if inspect_corners:
-        request["inspect_corners"] = True
+        request["inspect_corners"] = inspect_corners
+    if component_limits is not None:
+        if (inspect_corners != "COMPONENTS" or type(component_limits) is not dict
+                or component_limits.keys() != {c["name"] for c in clips}
+                or any(type(x) is not int or not 0 <= x <= 256 for x in component_limits.values())):
+            _invalid("component_limits", "需要分量模式及按片名提供的 0 至 256 个补采时刻上限")
+        request["component_limits"] = dict(component_limits)
 
     def read():
         result = prepare()
@@ -319,7 +327,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
             if inspect_corners:
                 from . import _corner_ownership
                 for clip in result["clips"]:
-                    clip["corner_ownership"] = _corner_ownership.inspect(rig, mesh, result, clip)
+                    clip["corner_ownership"] = _corner_ownership.inspect(
+                        rig, mesh, result, clip, components=inspect_corners == "COMPONENTS")
             result["guard"] = _state(bpy, scene, layer, rig, mesh)
         return result
     return read

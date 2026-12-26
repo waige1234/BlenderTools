@@ -108,7 +108,7 @@ def main():
     scene.sync_mode = "NONE"
     order = list(bindings)
     check(order in (["ramp", "clock", "preview"], ["clock", "corners", "preview"],
-                    ["corners", "owned", "preview"]), "profiles")
+                    ["corners", "owned", "preview"], ["baseline", "owned", "preview"]), "profiles")
     queue = [mode for j in range(10) for mode in order[j % 3:]+order[:j % 3]]
     report = dict(pid=os.getpid(), build=spec["build"], copies=len(pairs), runs=[])
     if "--threads" in flags:
@@ -193,7 +193,7 @@ def main():
             if mode == "preview":
                 check(poses[order[1]] == poses["preview"], "preview altered pose or deformation")
                 report["matched_frames"] = len(poses[order[1]])
-        if mode != "preview" and "corners" in bindings:
+        if mode != "preview" and ("corners" in bindings or "baseline" in bindings):
             report.setdefault("subframes", {}).setdefault(mode, []).append(
                 subframes(scene, bindings[mode], spec["ratio"]))
         scene.frame_set(23)

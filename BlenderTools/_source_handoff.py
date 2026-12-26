@@ -200,7 +200,10 @@ def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
                         ref, samples, pool, detail, seed, clock["source_rate"],
                         clock["target_rate"], options, held=held if guarded else None, holdout=holdout,
                         comparison=comparison, search=search, edge=edge,
-                        scale=clip.get("scale", 1.))
+                        scale=clip.get("scale", 1.),
+                        cap=plan["request"].get("component_limits", {}).get(clip["name"])
+                        if mode == "WINDOW" and plan.get("request", {}).get("component_limits") else None,
+                        pulses=clip.get("corner_ownership", {}).get("pulse_centers", ()))
                     if options["neighbors"] == "CORRECT":
                         ordinary = [r["frame"] for r in rows]
                     kept = sorted([r for r in samples if r["frame"]*8 % 1 == 0]+rows, key=lambda r: r["frame"])

@@ -909,6 +909,25 @@ if planned["ok"]:
 - 自动检查针对窄峰之外的短段。候选为间距大于 1/8 且不超过 1/4 源帧的相邻键所覆盖的片内八倍网格点。排除窄峰端点和宽峰，宽峰根据前后各 1/8 帧且斜率反号识别。完整源键列表仍包含候选外的键。自动应用沿用前两节的窗口、宽峰和键距限制。同骨分量冲突、缺少适用峰或拐点、摘要或片段不符均拒绝接收。请勿同时传入手动参数。
 - 接收端用限定区间的包络保存原斜坡结点与平台，控制点独立于动作键。仅使用集合批写，避免 Blender 5.1.2 单点属性写入可能触发的宿主崩溃。不要单独编辑这些点。用未保存的后台副本运行 `conform_clip`，需要留存测量时用 `keep=True`，在同一进程用 `restore_clip` 恢复。包络发生外部变化会阻止恢复。整数预览仍不可用于子帧。参见[实机验证](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+### 异步分量与贝塞尔短段
+
+需要分开处理同一根骨的平移分量或单一相对形态的贝塞尔短段时，把上节的 `inspect_corners=True` 改成 `"COMPONENTS"`。源端仍需八倍 WINDOW 预检。可以把同一接收时钟下既有的逐片补采预算传给 `component_limits`。例如已有 First、Return 两片的历史验收记录时，可这样复用它们的时刻上限。
+
+```python
+limits = {name: clip["variants"]["owned"]["keys"]["inserted"]
+          for name, clip in prior_receipt["validation"].items()}
+params = dict(source_options, inspect_corners="COMPONENTS", component_limits=limits)
+review = bt.plan_clip_exchange(**params)
+if review["ok"] and not review["data"]["blockers"]:
+    for clip in review["data"]["clips"]:
+        print(clip["name"], clip["corner_ownership"]["components"])
+```
+
+- `component_limits` 必须覆盖本次全部片名，每项为 0 至 256 的整数。只约束 WINDOW 最终同步时刻，原档的 `max_keys` 与场景求值预算仍有效。超限时仅尝试回收宽峰中心附近的辅助邻键，重算候选及受保护的中点。无法满足就报告 `SOURCE_BUDGET`。未传入时沿用原档预算。
+- `components.entries` 按源根平移的 X、Y、Z 排列，`separated` 列出按分量拆开的时刻。仅支持局部平移和一一对应的静止轴，允许置换及反号。混轴、缺少分量、异步叶骨旋转均拒绝。使用同一片段的 `source_corners` 接收，`timing.adaptive.clock.root_indices` 为接收分量依次对应的源下标。
+- `components.bezier` 保存源形态曲线的两个端点和左右控制柄。最多八段，每段完全在片内、端点位于八倍网格，长度为 1/8 或 1/4 帧，时间单调且不与宽峰重叠。不支持姿势贝塞尔或其他缓动。曲率、滑块或接收存值不符合要求时停止，详见[精度与开销](../docs/PHASE_FIVE_COMPONENTS.md)。
+- 受限包络合并斜坡和平台，保留原键与补采键。若根分量局部平台内外刚好落到同一接收时刻，会在该时刻折中。两个不同源值无法同时精确重现。整数预览、独立副本、批写和恢复要求与上节相同。
+
 ### 交接前定位平台与原中点冲突
 
 启用 `PROTECT` 和目标时钟后，两处报告回答不同问题。两者都以源场景帧定位。查询时请标明接收有效帧率。改变接收帧率、动作、槽或条带映射后要重新规划。
