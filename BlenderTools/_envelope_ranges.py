@@ -109,4 +109,14 @@ def combine(spans):
             result.append([l, r, seq])
     if len(result) > len(spans) or sum(len(p) for _, _, p in result) > 512:
         return spans
+    # 宿主在控制点范围外延用端值。合并完成后再裁掉首尾重复平台，
+    # 保留中间每个透传边界和原来的修改器生效范围。
+    for row in result:
+        points = row[2]
+        i, j = 0, len(points)-1
+        while i < j and points[i][1:] == points[i+1][1:]:
+            i += 1
+        while j > i and points[j][1:] == points[j-1][1:]:
+            j -= 1
+        row[2] = points[i:j+1]
     return result

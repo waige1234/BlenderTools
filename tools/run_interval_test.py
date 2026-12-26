@@ -62,8 +62,11 @@ def _source(folder, src, *, grids=GRIDS, validate=fixture.validate_source, cases
             and first["clips"][0]["action"] != first["clips"][1]["action"]
             and first["guard"] and first["review"]["fps_effective"] == fps, "源动作或时钟不符")
     ref = first["reference"]
+    chain = src["case"] in ("N2_60", "F2_60")
     require(ref["parents"] == {b["name"]: b["parent"] for b in snap["bones"]}
-            and set(ref["tails"]) == set(ref["lengths"]) == {"Tip", "Side"} and ref["shape_animated"],
+            == {"Root": None, "Tip": "Root", "Side": "Tip" if chain else "Root"}
+            and set(ref["tails"]) == set(ref["lengths"]) == ({"Side"} if chain else {"Tip", "Side"})
+            and ref["shape_animated"],
             "静止层级或叶骨不符")
     for bone in snap["bones"]:
         for key in ("head", "tail") if bone["name"] in ref["tails"] else ("head",):

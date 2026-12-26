@@ -95,10 +95,14 @@ def _reference(scene, rig, mesh):
              "须有唯一根骨、至少一个叶骨并启用姿势")
     bones = {}
     for bone in checked(rig.data.bones):
-        _require((not bone.parent or bone.parent.name == roots[0]) and bone.use_deform
-                 and bone.bbone_segments == 1 and bone.length > 0, "仅支持单根及一级普通变形骨", bone=bone.name)
+        child = bone.parent and bone.parent.name != roots[0]
+        _require((not child or (bone.parent.parent.name == roots[0] and bone.use_connect
+                 and bone.use_inherit_rotation and len(bone.parent.children) == 1)) and bone.use_deform
+                 and bone.bbone_segments == 1 and bone.length > 0, "只支持两层旋转骨，第二层须独占父骨末端并继承旋转", bone=bone.name)
         bones[bone.name] = dict(head=_point(world, bone.head_local, scale),
                                 tail=_point(world, bone.tail_local, scale))
+        if child:
+            bones[bone.name]["joint"] = bone.parent.name
     keys = mesh.data.shape_keys
     basis = morph = mesh.data.vertices
     if keys:
@@ -129,6 +133,8 @@ def _sample(bpy, rig, mesh, ref, scale, frame):
     rotations, tails = {}, {}
     for p in checked(pose):
         expected = [x+y for x, y in zip(ref["bones"][p.name]["head"], offset)]
+        if "joint" in ref["bones"][p.name]:
+            expected = _point(world, p.parent.tail, scale)
         current = p.matrix.to_3x3()
         _require(current.determinant() > 0 and current.is_orthogonal_axis_vectors
                  and dist(current.to_scale(), (1, 1, 1)) < 2e-6

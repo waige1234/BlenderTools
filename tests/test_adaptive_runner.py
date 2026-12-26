@@ -20,7 +20,7 @@ class AdaptiveRunnerTests(unittest.TestCase):
         ramp = {"T"+k[1:]: v for k, v in cases.items()}
         clock = {"U"+k[1:]: v for k, v in cases.items()}
         corners = {p+k[1:]: v for p in "VWXY" for k, v in cases.items()}
-        corners.update({p+"2_60": (2., 60) for p in "JZMKB"})
+        corners.update({p+"2_60": (2., 60) for p in "JZMKBNF"})
         self.assertEqual(runner.hint_fixture.CORNER_CASES, corners)
         self.assertEqual(runner.hint_fixture.CLOCK_CASES, clock)
         self.assertEqual(runner.hint_fixture.RAMP_CASES, ramp)
@@ -183,7 +183,7 @@ class AdaptiveRunnerTests(unittest.TestCase):
         source = dict(fps=30, fps_base=1.0010000467300415)
         native = source["fps"]/source["fps_base"]
         for case, (scale, fps) in runner.hint_fixture.PLATFORMS.items():
-            base = source["fps_base"] if fps == 30 else 1.
+            base = source["fps_base"] if fps == 30 or case == "F2_60" else 1.
             rate = fps/base
             self.assertEqual(runner.hint_fixture.platform_rate(case, source["fps_base"]), (fps, base))
             for name, (start, end) in runner.intervals.SPANS.items():

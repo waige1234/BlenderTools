@@ -166,7 +166,8 @@ def main():
         # 同一窗口中交替 AB、BA。两种完整方案逐次调用宿主，轮次间不复用求值读数。
         modes = ["baseline", "owned"]
         results = []
-        for j in range(22):
+        # 每轮的相邻两对次序相反。保留原始数据，离线按两对合计耗时复核调度波动。
+        for j in range(42):
             pair = {}
             for mode in modes:
                 bind(mode)

@@ -32,7 +32,8 @@ def _plan(base, run, handoff):
            "交接摘要错误或两档不属于同一片段")
     _check(base["policy"] == "CONFORM_CLIP" and base["background"] is True
            and "rotation" not in base["timing"] and "adaptive" not in base["timing"]
-           and meta["parents"] == {"Root": None, "Tip": "Root", "Side": "Root"}
+           and meta["parents"] in ({"Root": None, "Tip": "Root", "Side": "Root"},
+                                    {"Root": None, "Tip": "Root", "Side": "Tip"})
            and adaptive["root"] == "Root" and adaptive["shape"] is meta["shape_animated"] is True,
            "基准计划、骨架或形态动画不符")
     timing = base["timing"]

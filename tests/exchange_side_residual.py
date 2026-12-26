@@ -286,7 +286,8 @@ def check_model(snapshot, adaptive):
         _local._variant._scaled._validate(snapshot)
         rest = {bone["name"]: bone for bone in snapshot["bones"]}
         if (adaptive["root"] != "Root" or len(rest) != len(snapshot["bones"])
-                or {k: b["parent"] for k, b in rest.items()} != {"Root": None, "Tip": "Root", "Side": "Root"}
+                or {k: b["parent"] for k, b in rest.items()} not in ({"Root": None, "Tip": "Root", "Side": "Root"},
+                                                                          {"Root": None, "Tip": "Root", "Side": "Tip"})
                 or len(snapshot["vertices"]) != 6 or any(not w.keys() <= rest.keys() or min(w.values()) < 0
                     or abs(_finite(sum(w.values()))-1) > 1e-6 for w in snapshot["weights"])):
             raise ValueError("源骨架或权重不符")

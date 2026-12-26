@@ -52,7 +52,8 @@ def _conform(data, request, rig, measure, *, inspect=None):
     from BlenderTools._plans import digest
     flipped = json.loads(json.dumps(request))
     ref = flipped["handoff"]["meta"]
-    ref["tails"]["Tip"] = [2*h-t for h, t in zip(ref["heads"]["Tip"], ref["tails"]["Tip"], strict=True)]
+    leaf = "Tip" if "Tip" in ref["tails"] else "Side"
+    ref["tails"][leaf] = [2*h-t for h, t in zip(ref["heads"][leaf], ref["tails"][leaf], strict=True)]
     flipped["handoff"]["digest"] = digest(ref)
     if "source_corners" in flipped:
         from BlenderTools._corner_ownership import bind
@@ -215,7 +216,7 @@ def _exercise(fmt, root, source, case, task):
     if task in _SIDES:
         from blender_adaptive import prepare_sides
         if case in fixture.OWNERSHIP_CASES:
-            params["inspect_corners"] = ("CURVATURE" if case[0] in "KB" else
+            params["inspect_corners"] = ("CURVATURE" if case[0] in "KBNF" else
                                          "COUPLED" if case in fixture.COUPLED_CASES else
                                          "COMPONENTS" if case in fixture.COMPONENT_CASES else True)
             if case in fixture.COMPONENT_CASES and case[1:] in fixture.COMPONENT_LIMITS:
@@ -275,19 +276,19 @@ def _exercise(fmt, root, source, case, task):
                             side = channel["bone"] == "Side"
                             holds = ([] if first else [15.]) if side else ([4.25] if first else [14.75, 15.])
                             middle = 4.125 if first else 14.875
-                            split = case[0] in "YJZMKB" and channel["bone"] == "Root" and channel["index"] == 0
-                            curved = case[0] in "YJZMKB" and channel["bone"] is None
-                            if case[0] in "ZMKB" and channel["bone"] == "Tip" and channel["index"] == 0:
+                            split = case[0] in "YJZMKBNF" and channel["bone"] == "Root" and channel["index"] == 0
+                            curved = case[0] in "YJZMKBNF" and channel["bone"] is None
+                            if case[0] in "ZMKBNF" and channel["bone"] == "Tip" and channel["index"] == 0:
                                 holds = [4.25 if first else 15.]
                                 curved = split = True
-                            if case == "B2_60" and side:
+                            if case in ("B2_60", "N2_60", "F2_60") and side:
                                 holds = [4.25, 4.375] if first else [15.]
                                 check(channel["path"].endswith(".rotation_quaternion") and
                                       bool(channel.get("bezier")) == (channel["index"] == 3), "WXYZ channels")
                             elif split:
                                 holds = sorted(holds+[middle])
                             check(channel["holds"] == holds and (middle in channel["linear"]) == (not split and not curved)
-                                  and (case == "B2_60" and side or bool(channel.get("bezier")) == curved),
+                                  and (case in ("B2_60", "N2_60", "F2_60") and side or bool(channel.get("bezier")) == curved),
                                   "source channel mismatch")
                             for t, key in channel["keys"]:
                                 check(t == (19-(key-1)*c["scale"] if not first and channel["bone"] else key),

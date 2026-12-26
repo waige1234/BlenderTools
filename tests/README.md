@@ -336,6 +336,20 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段第二十六批两级旋转骨链和近键时钟
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case N2_60 --format GLB --output ".local/reports/chain-glb"
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case F2_60 --format GLB --output ".local/reports/chain-double"
+python -B -X utf8 tools/review_chain.py ".local/reports/chain-glb"
+python -B -X utf8 tools/review_chain.py ".local/reports/chain-double"
+python -B -X utf8 tools/review_ramps.py ".local/reports/chain-double"
+```
+
+对 FBX、GLTF、USD 各用新目录。N、F 保持相同源角色、源动作和 60 fps 导入时钟。N 的校时副本使用 60 fps，F 使用两倍源帧率。两种时钟各自按同一补采上限选点。复核第 14.875 帧右侧相邻源浮点时刻、二级骨世界末端和蒙皮。
+
+默认线程性能用第二十五批和当前版本分别生成的 B2_60 GLB 回执比较。按下节 `run_playback_test.py` 调用，`--source` 用新 B，`--baseline` 用旧 B。用 1 和 24 个角色各测两次，每次独立目录。对照窗口现采 42 对子帧，去掉两对预热，报告单对与相反顺序的双对统计。见[验收结果](../docs/PHASE_FIVE_CHAIN.md)。
+
 ## 第五阶段第二十五批高曲率姿势与源四元数
 
 ```sh
@@ -345,7 +359,7 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case
 python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --source ".local/reports/bend-control" --baseline ".local/reports/xyz-glb" --output ".local/reports/bend-play" --copies 1
 ```
 
-B 用非均匀时间手柄分别弯曲 Tip 的 XYZ 和 Side 的 WXYZ。另用 FBX、GLTF、USD 和独立输出目录复核。K 沿用下节 Z 的动作，先生成 Z 的 GLB 基线。分别以 1 和 24 个角色运行两次，保留默认线程，每次用新目录。播放器复测后交替交换先后次序，另计 22 对子帧和直接曲线耗时。详见[验收结果](../docs/PHASE_FIVE_CURVATURE.md)。
+B 用非均匀时间手柄分别弯曲 Tip 的 XYZ 和 Side 的 WXYZ。另用 FBX、GLTF、USD 和独立输出目录复核。K 沿用下节 Z 的动作，先生成 Z 的 GLB 基线。分别以 1 和 24 个角色运行两次，保留默认线程，每次用新目录。播放器复测后交替交换先后次序，本批原始记录另计 22 对子帧和直接曲线耗时。详见[验收结果](../docs/PHASE_FIVE_CURVATURE.md)。
 
 ## 第五阶段第二十四批姿势贝塞尔与静止轴换基
 

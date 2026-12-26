@@ -228,7 +228,8 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
     max_keys。导出时按 1/128 帧实测姿势与形变，额外时刻通过交接记录应用于接收动作副本。
     配合 adaptive 设置 local_depth=1 至 3，在高曲率区间增加 2、4 或 8 倍候选，并独立复核
     相邻候选的中点。require_independent=True 时任一档复核超限均拒绝导出。默认关闭。
-    inspect_corners="CURVATURE" 另核对源四元数，按曲率细分联合包络，复用逐片补采上限。
+    inspect_corners="CURVATURE" 另核对源四元数和两层旋转骨链，复用逐片补采上限。
+    corner_clock 列出近键平台两侧投影重合的通道，distinct_clock 只供重新预检，不更改接收时钟。
     inspect_corners="COUPLED" 支持 XYZ 叶骨分量异步、短段贝塞尔和静止轴换基。
     component_limits 可按片名指定 COMPONENTS、COUPLED 或 CURVATURE 的 WINDOW 补采时刻上限，无法保护中点时拒绝交接。
     inspect_corners="COMPONENTS" 另按根平移分量检查异步键，携带短段形态贝塞尔手柄。
@@ -333,6 +334,11 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
                         rig, mesh, result, clip, components=inspect_corners in ("COMPONENTS", "COUPLED", "CURVATURE"),
                         coupled=inspect_corners in ("COUPLED", "CURVATURE"),
                         curvature=inspect_corners == "CURVATURE")
+                    if inspect_corners == "CURVATURE":
+                        from . import _corner_clock
+                        clip["corner_clock"] = _corner_clock.inspect(
+                            clip["corner_ownership"], scene.render.fps, scene.render.fps_base,
+                            clip["timing_risk"]["target_rate"])
             result["guard"] = _state(bpy, scene, layer, rig, mesh)
         return result
     return read
@@ -468,7 +474,7 @@ def export_clips(*, plan, output, keep=False):
     接收副本会增加限时生效的曲线修改器，原交换文件保持不变。
     四档另查 platform_risks[片段名]，按 PROTECT、SELECT、EDGE、WINDOW 的顺序取首个已请求档作对照。在写文件前比较普通修正和保护档的目标时钟模型，
     定位普通修正引入或加重超差的中点。CORRECTION_MIDPOINT_RISK 只作预警。
-    补采不改变原文件的均匀采样。仅支持纯平移单根、一级旋转叶骨、线性蒙皮和至多一个相对形态。
+    补采不改变原文件的均匀采样。仅支持纯平移单根、最多两级旋转骨、线性蒙皮和至多一个相对形态。
     """
     if type(keep) is not bool or type(output) is not str or not output or not Path(output).is_absolute():
         _invalid("output", "output 须为新绝对路径，keep 须为布尔值")

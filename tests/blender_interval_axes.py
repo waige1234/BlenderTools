@@ -147,7 +147,7 @@ def _motion(t):
     return factor, shape, dict(Root=0., Tip=radians(60*factor), Side=radians((-45 if t <= 9 else 30)*ramp))
 
 
-def validate_source(case, snapshot, *, ticks=32, motion=_motion, rotate=_rotate, sample_times=None):
+def validate_source(case, snapshot, *, ticks=32, motion=_motion, rotate=_rotate, sample_times=None, chain=False):
     """在普通 Python 中从已知曲线、骨轴和权重独立计算源端世界骨尾及六点蒙皮。"""
     _check(case in CASES and snapshot["fps"] == 30 and abs(snapshot["fps_base"]-1.001) < 1e-7
            and abs(snapshot["scale"]-.01) < 1e-8 and snapshot["bound"], "source units / rate / binding")
@@ -162,10 +162,14 @@ def validate_source(case, snapshot, *, ticks=32, motion=_motion, rotate=_rotate,
            rest["Root"]["parent"] is None and dist(rest["Root"]["head"], _OFFSET) < _EPS and
            dist(rest["Root"]["tail"], _JOINT) < _EPS, "rest root")
     axes = {n: _tilt(case, n, v) for n, v in _REST.items()}
+    if chain:
+        axes["Tip"] = _tilt(case, "Tip", (0., 1.25, 0.))
     for name, axis in axes.items():
         bone = rest[name]
-        _check(bone["parent"] == "Root" and dist(bone["head"], _JOINT) < _EPS and
-               dist(bone["tail"], [a+b for a, b in zip(axis, _JOINT)]) < _EPS, ("rest axis", name))
+        child = chain and name == "Side"
+        pivot = rest["Tip"]["tail"] if child else _JOINT
+        _check(bone["parent"] == ("Tip" if child else "Root") and dist(bone["head"], pivot) < _EPS and
+               dist(bone["tail"], [a+b for a, b in zip(axis, pivot)]) < _EPS, ("rest axis", name))
     weights = snapshot["weights"]
     _check(len(weights) == 6, "vertex count")
     for i, (w, total, side) in enumerate(zip(weights, (0., 0., .25, .625, 1., 1.),
@@ -182,14 +186,23 @@ def validate_source(case, snapshot, *, ticks=32, motion=_motion, rotate=_rotate,
                ("source motion", t))
         for name, axis in axes.items():
             delta = rotate(case, name, axis, angles[name])
-            _check(dist(pose[name]["head"], joint) < _EPS and
-                   dist(pose[name]["tail"], [a+b for a, b in zip(joint, delta)]) < _EPS, ("endpoint", name, t))
+            pivot = joint
+            if chain and name == "Side":
+                pivot = [x+y for x, y in zip(joint, rotate(case, "Tip", axes["Tip"], angles["Tip"]))]
+                delta = rotate(case, "Tip", delta, angles["Tip"])
+            _check(dist(pose[name]["head"], pivot) < _EPS and
+                   dist(pose[name]["tail"], [a+b for a, b in zip(pivot, delta)]) < _EPS, ("endpoint", name, t))
         for i, (p, q, w, actual) in enumerate(zip(snapshot["vertices"], snapshot["morph"], weights,
                                                  row["vertices"], strict=True)):
             local = [x+shape*(y-x)-z for x, y, z in zip(p, q, _JOINT, strict=True)]
             expected = joint
             for name, weight in w.items():
-                delta = rotate(case, name, local, angles[name])
+                if chain and name == "Side":
+                    axis = axes["Tip"]
+                    delta = rotate(case, name, [x-y for x, y in zip(local, axis)], angles[name])
+                    delta = rotate(case, "Tip", [x+y for x, y in zip(axis, delta)], angles["Tip"])
+                else:
+                    delta = rotate(case, name, local, angles[name])
                 expected = [a+weight*b for a, b in zip(expected, delta, strict=True)]
             _check(dist(actual, expected) < _EPS, ("source skin", i, t, actual, expected))
 

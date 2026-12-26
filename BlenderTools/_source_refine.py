@@ -2,6 +2,7 @@
 
 from math import asin, dist, hypot, isclose, isfinite
 
+from ._chain_rotation import multiply, relative
 from ._core import QueryError, check_time, checked
 from ._rotation_sampling import _unit
 
@@ -24,9 +25,14 @@ def _rest(reference):
         raise QueryError("SOURCE_MODEL", "未提供根骨的静止姿势")
     for name, b in checked(bones.items()):
         parent = None if name == root else root
+        if "joint" in b:
+            joint = parent = b["joint"]
+            if (joint == root or name == root or joint not in bones or "joint" in bones[joint]
+                    or b["head"] != bones[joint]["tail"]):
+                raise QueryError("SOURCE_MODEL", "子骨须连接至一级旋转骨末端")
         if (not isinstance(name, str) or not name or b.get("parent", parent) != parent
                 or not _point(b["head"]) or not _point(b["tail"]) or not dist(b["head"], b["tail"])):
-            raise QueryError("SOURCE_MODEL", "需要非退化的单根和一级叶骨")
+            raise QueryError("SOURCE_MODEL", "请检查静止骨长和旋转层级")
     base = reference["vertices"]
     morph = reference.get("morph", base)
     weights = reference["weights"]
@@ -51,6 +57,9 @@ def _read(row, rest, root, angle):
     rotations = {n: _unit(q)[0] for n, q in checked(row["rotations"].items())}
     if _angle(rotations[root], _IDENTITY) > min(1e-5, angle):
         raise QueryError("SOURCE_MODEL", "只支持根骨平移", frame=row["frame"])
+    for n, bone in bones.items():
+        if "joint" in bone:
+            rotations[n] = relative(rotations[bone["joint"]], rotations[n])
     return rotations
 
 
@@ -77,7 +86,7 @@ def _nlerp(a, b, t):
 
 
 def _transform(q, head, travel, p):
-    # 先绕静止骨头旋转，再叠加根位移。叶骨无局部平移、缩放及中间父级。
+    # 先绕静止骨头旋转，再叠加骨头的世界位移。
     w, x, y, z = q
     a, b, c = (v-h for v, h in zip(p, head))
     u, v, r = 2*(y*c-z*b), 2*(z*a-x*c), 2*(x*b-y*a)
@@ -90,16 +99,24 @@ def _errors(rest, actual, measured, root, rotations, shape):
     travel = tuple(v-h for v, h in zip(root, origin))
     position = dist(root, actual["root"])
     angle = skin = 0.
+    shifts = {}
+    world = rotations.copy()
     for name, b in checked(bones.items()):
-        q = rotations[name]
-        angle = max(angle, _angle(measured[name], q))
-        tail = _transform(q, b["head"], travel, b["tail"])
+        q, observed = rotations[name], measured[name]
+        if "joint" in b:
+            parent = b["joint"]
+            q = world[name] = multiply(rotations[parent], q)
+            observed = multiply(measured[parent], observed)
+            head = _transform(rotations[parent], bones[parent]["head"], travel, b["head"])
+            shifts[name] = tuple(v-h for v, h in zip(head, b["head"]))
+        angle = max(angle, _angle(observed, q))
+        tail = _transform(q, b["head"], shifts.get(name, travel), b["tail"])
         position = max(position, dist(tail, actual["tails"][name]))
     for i, (base, morph, weights) in checked(enumerate(vertices)):
         p = _lerp(base, morph, shape)
         vertex = [0., 0., 0.]
         for name, weight in weights.items():
-            point = _transform(rotations[name], bones[name]["head"], travel, p)
+            point = _transform(world[name], bones[name]["head"], shifts.get(name, travel), p)
             for axis in range(3):
                 vertex[axis] += weight*point[axis]
         skin = max(skin, dist(vertex, actual["vertices"][i]))
@@ -189,7 +206,7 @@ def refine(reference, samples, stride, options):
     """保留每隔 stride 的原键，返回补采索引与探测格点上的最大误差，非连续时间上界。
 
     世界坐标以米计，旋转是世界姿势相对静止的 WXYZ，按同半球分量线性插值。
-    仅支持纯平移单根和一级旋转叶骨，先形态后线性混合蒙皮。按同步时刻计预算。
+    仅支持纯平移单根和最多两级旋转骨，先形态后线性混合蒙皮。按同步时刻计预算。
     """
     check_time()
     try:

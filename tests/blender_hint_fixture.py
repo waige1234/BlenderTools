@@ -22,8 +22,9 @@ WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 CLOCK_CASES = {"U"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 COMPONENT_CASES = {p+case[1:]: timing for p in "XY" for case, timing in PROTECT_CASES.items()}
-CURVE_CASES = {"K2_60", "B2_60"}
-COUPLED_CASES = {p+"2_60": (2., 60) for p in "JZMKB"}
+CHAIN_CASES = {"N2_60", "F2_60"}
+CURVE_CASES = {"K2_60", "B2_60"} | CHAIN_CASES
+COUPLED_CASES = {p+"2_60": (2., 60) for p in "JZMKBNF"}
 COMPONENT_CASES.update(COUPLED_CASES)
 OWNERSHIP_CASES = {"W"+case[1:]: timing for case, timing in PROTECT_CASES.items()} | COMPONENT_CASES
 # 每片上限为 W 系列相同接收时钟和倍率的实测值，独立复核点不参与选键。
@@ -50,7 +51,7 @@ def side_profile(case):
 def platform_rate(case, source_base):
     # 30 档按 RNA 回读基数完全匹配源端。导入仍统一用 60，校时副本才使用目标帧率。
     _, fps = PLATFORMS[case]
-    return fps, source_base if fps == 30 else 1.
+    return fps, source_base if fps == 30 or case == "F2_60" else 1.
 
 
 def windows(start):
@@ -90,6 +91,14 @@ def corner_frames(name):
 def corner_audit(start):
     centers = (4.125, 4.25, 5.) if start == 1 else (14.75, 14.875, 15.)
     return {t+j/524288 for t in centers for j in range(-127, 128, 2)}
+
+
+def chain_audit(start):
+    """独立于目标帧率和选键。在源平台跳变内外各读两个可表示时刻。"""
+    centers = (4.125, 4.25, 4.375) if start == 1 else (14.75, 14.875, 15., 15.125)
+    tick = 2.**(-21 if start == 1 else -20)
+    steps = int((.0001 if start == 1 else .0002)/tick)
+    return {t+sign*(steps+j)*tick for t in centers for sign in (-1, 1) for j in (-1, 0, 1, 2)}
 
 
 def side_times(start, end, handoffs, *, clock=False, corners=False):
@@ -136,6 +145,8 @@ def side_times(start, end, handoffs, *, clock=False, corners=False):
         points = corner_audit(start)
         check(len(points) == 384 and points.isdisjoint(set(times) | extra), "corner grid overlap")
         extra.update(points)
+        if handoffs["window"]["meta"]["parents"].get("Side") == "Tip":
+            extra.update(chain_audit(start))
     return sorted(set(times) | extra)
 
 
@@ -160,6 +171,19 @@ def setup(source, case):
     check(case in CASES and bpy.app.background and not bpy.data.filepath and not bpy.data.is_saved,
           "hint fixture requires isolated source")
     rig, mesh = axes.setup(source, "TILTED")
+    if case in CHAIN_CASES:
+        from mathutils import Vector
+        with axes._edit(bpy, rig) as bones:
+            tip, side = bones["Tip"], bones["Side"]
+            tip.tail = tip.head + Vector(axes._tilt("TILTED", "Tip", (0., 1.25, 0.)))
+            side.use_connect = False
+            side.parent = tip
+            side.head = tip.tail
+            side.tail = tip.tail + Vector(axes._tilt("TILTED", "Side", axes._REST["Side"]))
+            side.align_roll(Vector(axes._tilt("TILTED", "Side", (0., 0., 1.))))
+            side.use_connect = True
+        rig = bpy.context.active_object
+        mesh, = [o for o in bpy.context.selected_objects if o.type == "MESH"]
     ad = rig.animation_data
     strip = ad.nla_tracks[0].strips[0]
     shape = mesh.data.shape_keys.animation_data.action
@@ -182,11 +206,11 @@ def setup(source, case):
                 gain = curve.evaluate(5)/sign
                 extra = {4+WIDTH: curve.evaluate(4+WIDTH)+(.5 if not i else -.5)*gain,
                          4+2*WIDTH: curve.evaluate(4+2*WIDTH)}
-            if case[0] in "YJZMKB" and curve.data_path.endswith(".location") and curve.array_index == 0:
+            if case[0] in "YJZMKBNF" and curve.data_path.endswith(".location") and curve.array_index == 0:
                 center = 4.875 if i else 4.125
                 extra[center] = curve.evaluate(center)
             _rewrite(curve, extra, scale if i else None)
-        if case[0] in "ZMKB":
+        if case[0] in "ZMKBNF":
             from blender_animation import add_curve
             bag = action.layers[0].strips[0].channelbags[0]
             path = rig.pose.bones["Tip"].path_from_id("rotation_euler")
@@ -202,15 +226,15 @@ def setup(source, case):
             u.handle_right = ((2*u.co.x+v.co.x)/3, (2*u.co.y+v.co.y)/3+.00012)
             v.handle_left = ((u.co.x+2*v.co.x)/3, (u.co.y+2*v.co.y)/3+.00012)
             check(abs(x.evaluate((u.co.x+v.co.x)/2)-.00129) < 2e-7, "XYZ controls")
-            if case == "B2_60":
-                curvature.setup(bag, rig, (u, v), bool(i), scale)
+            if case == "B2_60" or case in CHAIN_CASES:
+                curvature.setup(bag, rig, (u, v), bool(i), scale, chain=case in CHAIN_CASES)
         action.update_tag()
         left = windows(1+10*i)[1]
         for j in range(3):
             t = left+j*WIDTH
             morph_keys[t] = morph.evaluate(t)-(.4 if j == 1 else 0.)
     _rewrite(morph, morph_keys)
-    if case[0] in "YJZMKB":
+    if case[0] in "YJZMKBNF":
         keys = {p.co.x: p for p in morph.keyframe_points}
         for t in (4., 14.75):
             a, b = keys[t], keys[t+.25]
@@ -319,7 +343,7 @@ def validate_source(case, snapshot, *, sample_times=None):
     scale = PLATFORMS[case][0] if case in PLATFORMS else 2.
     def motion(t):
         factor, shape, angles = _motion(t, scale)
-        if case[0] in "YJZMKB":
+        if case[0] in "YJZMKBNF":
             u = (t-(4. if t < 10 else 14.75))*4
             if 0 < u < 1:
                 shape += .00072*3*u*(1-u)
@@ -336,8 +360,8 @@ def validate_source(case, snapshot, *, sample_times=None):
         elif u >= 1:
             x = .0024*max(0., (int(a)+2-t)/(int(a)+2-a-.125))
         angles["Tip"] = x, angles["Tip"]
-        if case == "B2_60":
-            curvature.expected(t, angles, scale)
+        if case == "B2_60" or case in CHAIN_CASES:
+            curvature.expected(t, angles, scale, chain=case in CHAIN_CASES)
         return factor, shape, angles
 
     def rotate(case, name, vector, angle):
@@ -346,10 +370,12 @@ def validate_source(case, snapshot, *, sample_times=None):
             tilt, angle = angle
             x, y, z = vector
             vector = (x, cos(tilt)*y-sin(tilt)*z, sin(tilt)*y+cos(tilt)*z)
+        if name == "Side" and isinstance(angle, tuple):
+            return curvature.turn(vector, angle)
         return axes._rotate(case, name, vector, angle)
 
-    args = dict(motion=coupled_motion, rotate=rotate) if case[0] in "ZMKB" else dict(motion=motion)
-    axes.validate_source("TILTED", snapshot, ticks=256, sample_times=sample_times, **args)
+    args = dict(motion=coupled_motion, rotate=rotate) if case[0] in "ZMKBNF" else dict(motion=motion)
+    axes.validate_source("TILTED", snapshot, ticks=256, sample_times=sample_times, chain=case in CHAIN_CASES, **args)
 
 
 def prepare(params, case, root):

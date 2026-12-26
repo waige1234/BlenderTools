@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 
@@ -38,11 +39,37 @@ def inputs(folder, baseline=None):
     if baseline is not None:
         prior = inputs(baseline)
         require((data["case"], json.loads((baseline/"receipt.json").read_bytes())["case"])
-                in (("X2_60", "W2_60"), ("J2_60", "Y2_60"), ("K2_60", "Z2_60"))
+                in (("X2_60", "W2_60"), ("J2_60", "Y2_60"), ("K2_60", "Z2_60"), ("B2_60", "B2_60"))
                 and prior["ratio"] == ratio and prior["build"] == receipt["build"] and prior["curves"] == curves,
-                "跨批对照需要同构建、同时钟且动作键完全一致的 W/X、Y/J 或 Z/K")
+                "跨批对照需要同构建、同时钟且动作键完全一致的 W/X、Y/J、Z/K 或两版 B")
         records = dict(baseline=prior["schedules"]["owned"], owned=records["owned"], preview=records["preview"])
     return dict(curves=curves, schedules=records, build=receipt["build"], ratio=ratio)
+
+
+def variability(trial):
+    """保留单对与相反次序两对的结果。分别测真实波动和配对估计的波动。"""
+    require(len(trial) == 42 and all(list(pair) == (["owned", "baseline"] if i % 2 else
+            ["baseline", "owned"]) for i, pair in enumerate(trial)), "配对次序或数量异常")
+    require(all(row["count"] == 144 and min(row["scene_ns"], row["curves_ns"]) > 0
+                for pair in trial for row in pair.values()), "子帧计数或耗时异常")
+    pairs = trial[2:]
+    report = {}
+
+    def mad(data):
+        center = median(data)
+        return median(abs(x-center) for x in data)
+
+    for field in ("scene_ns", "curves_ns"):
+        ratios = [p["owned"][field]/p["baseline"][field] for p in pairs]
+        blocks = [sum(p["owned"][field] for p in pairs[i:i+2])/sum(p["baseline"][field] for p in pairs[i:i+2])
+                  for i in range(0, len(pairs), 2)]
+        report[field] = record = dict(median=median(ratios), faster=sum(x < 1 for x in ratios),
+                                      block=median(blocks), fast=sum(x < 1 for x in blocks),
+                                      mad=mad(ratios), block_mad=mad(blocks))
+        for mode in ("baseline", "owned"):
+            times = [pair[mode][field] for pair in pairs]
+            record[mode] = dict(median=median(times), mad=mad(times), relative=mad(times)/median(times))
+    return report
 
 
 def run(blender, source, output, copies=1, *, threads=None, baseline=None):
@@ -76,6 +103,8 @@ def run(blender, source, output, copies=1, *, threads=None, baseline=None):
                 and str(recovery).encode("utf8") in (root/"log.txt").read_bytes(),
                 "无法确认退出恢复文件的身份，请核对临时目录")
         recovery.unlink()
+    if baseline is not None:
+        result["summary"]["paired"] = variability(result["paired"])
     return result
 
 
@@ -85,6 +114,6 @@ if __name__ == "__main__":
         parser.add_argument("--"+arg, type=Path, required=True)
     parser.add_argument("--copies", type=int, default=1)
     parser.add_argument("--threads", type=int, help="可选，仅固定独立测试窗口的线程数")
-    parser.add_argument("--baseline", type=Path, help="X2_60、J2_60 或 K2_60，可选对应 W2_60、Y2_60 或 Z2_60 输出目录作包络对照")
+    parser.add_argument("--baseline", type=Path, help="X2_60、J2_60、K2_60、B2_60 可选对应 W2_60、Y2_60、Z2_60、旧 B2_60 输出目录作包络对照")
     args = parser.parse_args()
     print(json.dumps(run(args.blender, args.source, args.output, args.copies, threads=args.threads, baseline=args.baseline)["summary"], indent=2))

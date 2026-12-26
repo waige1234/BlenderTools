@@ -1,6 +1,6 @@
 """把源端补采的世界空间读数换算成接收动作的局部通道。只规划新增键。"""
 
-from math import hypot
+from math import dist, hypot
 
 from ._core import QueryError, checked
 from ._handoff_timing import review
@@ -35,14 +35,17 @@ def _slot(owner, groups):
 
 
 def _channels(rig, root, rows):
-    """仅允许根平移、一级叶骨旋转及导入器写出的静态变换。"""
+    """仅允许根平移、两层骨旋转及导入器写出的静态变换。"""
     bones = {p.name: p for p in checked(rig.pose.bones)}
     if rig.data.pose_position != "POSE" or root not in bones or len(bones) < 2:
-        raise QueryError("ADAPTIVE_RIG", "需要启用姿势的单根与一级叶骨")
+        raise QueryError("ADAPTIVE_RIG", "需要启用姿势的单根及至少一根旋转骨")
     static, targets = {}, {}
     for name, p in checked(bones.items()):
         parent = p.parent.name if p.parent else None
-        if (parent != (None if name == root else root) or not p.bone.use_local_location
+        child = name != root and parent != root
+        if ((name == root and parent is not None) or (child and (not p.parent or p.parent.parent != bones[root]
+                or not p.bone.use_inherit_rotation or dist(p.bone.head_local, p.parent.bone.tail_local) > 2e-5))
+                or not p.bone.use_local_location
                 or p.rotation_mode != "QUATERNION" or p.constraints
                 or (any(p.lock_location) if name == root else p.lock_rotation_w or any(p.lock_rotation))):
             raise QueryError("ADAPTIVE_RIG", "请检查接收骨架层级、约束、锁定与旋转模式", bone=name)
@@ -62,7 +65,7 @@ def _channels(rig, root, rows):
             static[attr, i] = value
     expected = {(path, i) for name, path in targets.items() for i in range(3 if name == root else 4)}
     if not expected <= rows.keys():
-        raise QueryError("ADAPTIVE_CHANNELS", "缺少完整根平移或叶骨四元数通道")
+        raise QueryError("ADAPTIVE_CHANNELS", "缺少完整根平移或非根骨四元数通道")
     for key in checked(rows.keys()-expected):
         if key not in static or any(row["interpolation"] not in ("LINEAR", "CONSTANT")
                                     or not abs(row["value"]-static[key]) <= 2e-5 for row in checked(rows[key])):
@@ -106,7 +109,7 @@ def _columns(rows, path, size, count):
     return columns
 
 
-def _rotations(samples, times, name, axes, columns):
+def _rotations(samples, times, name, axes, columns, parent=None):
     # 以接收端静止旋转 B 将世界增量换基为 B⁻¹ q B，标量不变，向量投影到静止轴。
     original = [_unit([r["value"] for r in row])[0] for row in checked(zip(*columns))]
     if any(_dot(a, b) <= 1e-6 for a, b in checked(zip(original, original[1:]))):
@@ -114,6 +117,9 @@ def _rotations(samples, times, name, axes, columns):
     result = []
     for point, (frame, left) in checked(zip(samples, times)):
         q, _ = _unit(point["rotations"][name])
+        if parent is not None:
+            from ._chain_rotation import relative
+            q = relative(point["rotations"][parent], q)
         local = (q[0], *(_dot(axis, q[1:]) for axis in axes))
         if _dot(original[left], local) < 0:
             local = tuple(-x for x in local)
@@ -134,7 +140,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
     leaves = bones.keys()-{root}
     for point in checked(samples):
         if not _vector(point["root"], 3) or point["rotations"].keys() != leaves:
-            raise QueryError("ADAPTIVE_SAMPLES", "根位置或补采叶骨集合无效")
+            raise QueryError("ADAPTIVE_SAMPLES", "根位置或补采旋转骨集合无效")
 
     schedule = []
 
@@ -250,7 +256,8 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                 delta = [v/unit-o for v, o in zip(point["root"], origin)]
                 values.append([_dot(axis, delta)/scale for axis in axes])
         else:
-            values = _rotations(samples, times, name, axes, columns)
+            parent = bones[name].parent.name
+            values = _rotations(samples, times, name, axes, columns, None if parent == root else parent)
         add(additions, handle, path, values, size, width=ramp_scale, bone=name, basis=axes, original=columns,
             metric="position_m" if name == root else "angle_rad", factor=unit*scale if name == root else 1.)
 

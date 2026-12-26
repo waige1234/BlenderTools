@@ -191,6 +191,8 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
             points = hint_fixture.corner_frames(name)[0]
             for label in ("holds", "linear"):
                 sections[label] = {t for t in audit if any(abs(t-x) < .00025 for x in points[label])}
+        if data.get("case") in hint_fixture.CHAIN_CASES:
+            more = more | hint_fixture.chain_audit(start)
         require(len(extra) == 384 and extra.isdisjoint(old) and grid20 | more == set(audit), "宽峰复核网格异常")
         sections.update(ramp_grid=old, clock_audit=extra,
                         wide={t for t in old if start+5 <= t <= start+5.25},
@@ -402,6 +404,8 @@ def _side_source(output, name, original, start, end, case):
         audit = sorted(set(audit) | hint_fixture.corner_audit(start))
     if case in (hint_fixture.CLOCK_CASES | hint_fixture.CORNER_CASES):
         audit = sorted(set(audit) | hint_fixture.clock_audit(start))
+    if case in hint_fixture.CHAIN_CASES:
+        audit = sorted(set(audit) | hint_fixture.chain_audit(start))
     require([r["frame"] for r in rows] == audit, "未复读各组完整邻域")
     return dict(original, snapshot=dict(original["snapshot"], samples=rows)), audit
 
@@ -602,7 +606,7 @@ def _platform_clock(case, plan, name, source, inputs, data):
     scale, fps = hint_fixture.PLATFORMS[case]
     pose_scale = scale if name == "Return" else 1.
     src_fps, src_base = source["fps"], source["fps_base"]
-    base = src_base if fps == 30 else 1.
+    base = hint_fixture.platform_rate(case, src_base)[1]
     request = plan["request"]
     clip, = [c for c in plan["clips"] if c["name"] == name]
     timing = clip["timing_risk"]

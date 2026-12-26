@@ -335,7 +335,10 @@ def valid(meta):
             or data["shape"] is not meta["shape_animated"] or not _options(data["options"])):
         return False
     rows, root = data["samples"], data["root"]
-    leaves = meta["tails"].keys()
+    from ._chain_rotation import hierarchy
+    if not hierarchy(meta["parents"], root, meta["tails"], meta.get("heads")):
+        return False
+    leaves = meta["parents"].keys()-{root}
     base = (meta["end"]-meta["start"])*8+1
     probes, active, hints = (base-1)*_STRIDE+1, set(), set()
     if data["stride"] != _STRIDE:
@@ -346,7 +349,6 @@ def valid(meta):
     elif "local" in data["stats"]:
         return False
     if (type(root) is not str or not root or root in leaves
-            or meta["parents"] != {root: None, **dict.fromkeys(leaves, root)}
             or type(rows) is not list or len(rows) > data["options"]["max_keys"]
             or base > 2049 or len(rows)*(3+4*len(leaves)+int(data["shape"])) > 32768
             or not _stats(data["stats"], base, len(rows), data["options"], probes)):

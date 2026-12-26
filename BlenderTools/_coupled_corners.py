@@ -72,7 +72,9 @@ def capture(rig, channels, detail, start, end, *, curvature=False):
         used = {c["index"] for c in parts}
         if curvature and not root and p.rotation_mode == "QUATERNION":
             from ._curve_refinement import quaternion_channels
-            if (p.parent != rig.pose.bones[info["root"]] or not quaternion_channels(parts)
+            if (not p.parent or (p.parent != rig.pose.bones[info["root"]] and
+                    (p.parent.parent != rig.pose.bones[info["root"]] or not p.bone.use_connect
+                     or not p.bone.use_inherit_rotation)) or not quaternion_channels(parts)
                     or any(c["path"] != p.path_from_id("rotation_quaternion") for c in parts)):
                 raise QueryError("UNSUPPORTED_SOURCE", "源四元数须为同步的完整 WXYZ，键值非零且符号连续", bone=name)
             quaternion.append(name)

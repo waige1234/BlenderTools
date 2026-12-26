@@ -88,8 +88,8 @@ def _components(data, paired, metrics, middle, start, source):
     report = current["plan"]["request"]["source_corners"]["report"]
     components = report["components"]
     clock = current["plan"]["timing"]["adaptive"]["clock"]
-    nonlinear = data["case"][0] in "YJZMKB"
-    pose = data["case"][0] in "ZMKB"
+    nonlinear = data["case"][0] in "YJZMKBNF"
+    pose = data["case"][0] in "ZMKBNF"
     mixed = data["case"][0] == "M"
     mid = 4.125 if start == 1 else 14.875
     original = {start+i/8 for i in range(65)}
@@ -115,7 +115,7 @@ def _components(data, paired, metrics, middle, start, source):
                 (curves[0][0][0], curves[0][-1][0]) != (mid, mid+.125)
                 or "Tip" not in clock["basis_changes"]):
             raise ValueError("未复核 XYZ 短段与动作时钟")
-    if data["case"] == "B2_60":
+    if data["case"] in ("B2_60", "N2_60", "F2_60"):
         joint = components["coupled"]
         side = [c for c in report["pose"]["channels"] if c["bone"] == "Side"]
         if (joint["quaternion"] != ["Side"] or joint["regions"]["Side"] != [[mid+.125, mid+.25]]

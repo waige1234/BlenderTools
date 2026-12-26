@@ -103,6 +103,14 @@ def readings(src, dst, start, end, *, regions, depth, hints=(), audit=None, sect
         raise ValueError("局部复核缺少有效的源或接收读数") from exc
 
 
+def _product(q, p):
+    # 用标量积和向量积独立重算相对姿势。输入来自源快照。
+    a, *v = q
+    b, *w = p
+    real = a*b-sum(x*y for x, y in zip(v, w))
+    return _source._clip._unit([real]+[a*w[i]+b*v[i]+v[i-2]*w[i-1]-w[i-2]*v[i-1] for i in range(3)])
+
+
 def _residual(snap, rest, left, right, row):
     # 只读取两侧保留键的实测姿势。插值距离以时间计，不能用非均匀网格的下标代替。
     t = (row["frame"]-left["frame"])/(right["frame"]-left["frame"])
@@ -111,16 +119,28 @@ def _residual(snap, rest, left, right, row):
     shape = left["shape"]+t*(right["shape"]-left["shape"])
     rotation = {"Root": (1., 0., 0., 0.)}
     position, angle = dist(root, row["root"]), 0.
-    for name, bone in rest.items():
+    offsets = {}
+    for name in sorted(rest, key=lambda n: rest[n].get("parent") == "Tip"):
+        bone = rest[name]
+        child = bone.get("parent") == "Tip"
         if name != "Root":
             a, b = (_source._quat(x["pose"][name]) for x in (left, right))
+            if child:
+                parents = [_source._quat(x["pose"]["Tip"]) for x in (left, right)]
+                a, b = [_product([p[0], *(-v for v in p[1:])], q) for p, q in zip(parents, (a, b))]
             b, _ = _source._arc(a, b)
             rotation[name] = _source._clip._unit(_source._lerp(a, b, t))
+            if child:
+                rotation[name] = _product(rotation["Tip"], rotation[name])
+                axis = _source._clip._difference(bone["head"], rest["Tip"]["head"])
+                offsets[name] = _source._clip._difference(_source._turn(rotation["Tip"], axis), axis)
         actual = row["pose"][name]
         angle = max(angle, 2*_source._arc(rotation[name], _source._quat(actual))[1])
         axis = _source._clip._difference(bone["tail"], bone["head"])
         direction = _source._turn(rotation[name], axis)
         tail = [x+y+z for x, y, z in zip(bone["head"], shift, direction, strict=True)]
+        if child:
+            tail = [v+d for v, d in zip(tail, offsets[name])]
         position = max(position, _source._finite(dist(tail, actual["tail"])))
     skin = 0.
     for base, morph, weights, actual in zip(snap["vertices"], snap["morph"], snap["weights"],
@@ -131,7 +151,7 @@ def _residual(snap, rest, left, right, row):
             head = rest[name]["head"]
             delta = _source._turn(rotation[name], _source._clip._difference(point, head))
             for i in range(3):
-                vertex[i] += weight*(head[i]+delta[i])
+                vertex[i] += weight*(head[i]+delta[i]+(offsets[name][i] if name in offsets else 0.))
         skin = max(skin, dist(vertex, actual))
     return dict(angle_rad=angle, position_m=position*snap["scale"], skin_m=skin*snap["scale"],
                 shape=abs(shape-row["shape"]))

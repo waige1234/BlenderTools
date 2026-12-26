@@ -26,7 +26,7 @@ def _bend(points, second, lift):
     u.handle_right, v.handle_left = handle(a), handle(b)
 
 
-def setup(bag, rig, tip, second, scale):
+def setup(bag, rig, tip, second, scale, *, chain=False):
     from blender_animation import add_curve
     from blender_phase_one import check
     _bend(tip, second, _XYZ)
@@ -36,12 +36,24 @@ def setup(bag, rig, tip, second, scale):
     bag.fcurves.remove(old)
     path = side.path_from_id("rotation_quaternion")
     for i in range(4):
-        pairs = sorted((1+(9-t)/scale if second else t, (1., 0., 0., z)[i], "LINEAR")
+        pairs = sorted((1+(9-t)/scale if second else t, (1., .15*z if chain else 0., .2*z*z if chain else 0., z)[i], "LINEAR")
                        for t, z in _side(second))
         add_curve(bag, path, i, pairs, "CONSTANT")
     q, = [c for c in bag.fcurves if c.data_path == path and c.array_index == 3]
     _bend(q.keyframe_points[1:3], second, _QUAT)
     check(len([c for c in bag.fcurves if c.data_path == path]) == 4, "WXYZ")
+
+
+def turn(vector, xyz):
+    # Side 静止基列为 (0.6,-0.48,0.64)、(0.8,0.36,-0.48)、(0,0.8,0.6)。
+    i, j, k = xyz
+    x, y, z = .6*i+.8*j, -.48*i+.36*j+.8*k, .64*i-.48*j+.6*k
+    a, b, c = vector
+    f = 2/(1+x*x+y*y+z*z)
+    d = x*a+y*b+z*c
+    return (a+f*(d*x-(x*x+y*y+z*z)*a+y*c-z*b),
+            b+f*(d*y-(x*x+y*y+z*z)*b+z*a-x*c),
+            c+f*(d*z-(x*x+y*y+z*z)*c+x*b-y*a))
 
 
 def _arch(u):
@@ -57,7 +69,7 @@ def _arch(u):
     return 3*s*(1-s)
 
 
-def expected(t, angles, scale):
+def expected(t, angles, scale, *, chain=False):
     second = t >= 10
     frame = t-10 if second else t
     radius = (scale if second else 1.)*.0001
@@ -79,5 +91,8 @@ def expected(t, angles, scale):
             qz = y+(z-y)*u
             if r-l == .125:
                 qz += _QUAT*_arch(u)
-            angles["Side"] = 2*atan(qz)
+            if chain:
+                angles["Side"] = (.15*(y+(z-y)*u), .2*((1-u)*y*y+u*z*z), qz)
+            else:
+                angles["Side"] = 2*atan(qz)
             break
