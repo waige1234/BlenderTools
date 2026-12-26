@@ -95,12 +95,25 @@ def _active_view(data):
     initial, view = data["initial"], data["corrected"].copy()
     timing = data["plan"]["timing"]
     originals, copies = {}, {}
+    roll = data.get("roll") if data.get("case") == "M2_60" else None
+    stashed = []
+    if roll:
+        require(data["format"] == "GLB" and roll["points"] == 65*9 and roll["radians"] == .61
+                and 0 <= roll["max_m"] < 1e-6 and roll["original_users"] == 4,
+                "混轴样本的引用范围或换基前后世界几何不符")
     for key, owner in (("rig_clips", "OBJECT"), ("mesh_clips", "SHAPE_KEYS")):
         old, strips = _bindings(initial[key], owner)
         active, kept = _bindings(view[key], owner)
         src, dst = old["action"], active["action"]
         uid = src["uid"]
-        require(strips == kept and all(s["action"] == src and s["slot"] == old["slot"]
+        expected = src
+        if roll:
+            # 换基只写两个活动槽的共同副本。静音轨必须仍指向同一个独立的导入原件。
+            require(len(strips) == 1 and old["slot"]["handle"] == roll["slots"][len(stashed)],
+                    "换基样本的静音轨或绑定槽不符")
+            expected = strips[0]["action"]
+            stashed.append(expected)
+        require(strips == kept and all(s["action"] == expected and s["slot"] == old["slot"]
                                        and s["owner"] == old["owner"] for s in strips), "静音 NLA 原件不符")
         require(old["owner"] == active["owner"] and old["slot"] == active["slot"]
                 and any(o["owner_uid"] == old["owner"]["uid"] and o["action_uid"] == uid
@@ -110,6 +123,11 @@ def _active_view(data):
     copy_ids = {a["uid"] for a in copies.values()}
     src_names = {a["name"] for a in originals.values()}
     dst_names = {a["name"] for a in copies.values()}
+    if roll:
+        require(len(originals) == 1 and len(stashed) == 2 and stashed[0] == stashed[1]
+                and stashed[0]["uid"] not in originals.keys() | copy_ids and stashed[0]["name"] not in src_names,
+                "换基活动动作、静音原件及校时动作须独立")
+        src_names.add(stashed[0]["name"])
     require(len(copy_ids) == len(originals) == timing["actions"] == len(dst_names)
             and copy_ids.isdisjoint(originals) and src_names.isdisjoint(dst_names)
             and set(initial["actions"]) == src_names and set(view["actions"]) == src_names | dst_names,

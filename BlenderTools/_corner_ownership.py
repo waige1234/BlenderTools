@@ -10,7 +10,7 @@ from ._shape_drivers import _slot
 from ._source_hints import _scene_time, _strip
 
 
-def _scan(binding, row, paths, start, end, strip, *, curved=False):
+def _scan(binding, row, paths, start, end, strip, *, curved=False, pose=False):
     if _ref(binding.action) != row["action"] or _slot(binding) != row["slot"]:
         raise QueryError("STALE_PLAN", "源动作或绑定槽已变化")
     channels, seen = [], set()
@@ -30,8 +30,12 @@ def _scan(binding, row, paths, start, end, strip, *, curved=False):
             if previous is not None and previous.interpolation == "BEZIER" and previous.co[0] < high and t > low:
                 from ._component_corners import bezier
                 if previous.co[0] <= low or t >= high or len(segments) >= 8:
-                    raise QueryError("UNSUPPORTED_SOURCE", "仅支持最多八个完全位于片段内部的形态贝塞尔段")
-                segments.append(bezier(previous, p))
+                    raise QueryError("UNSUPPORTED_SOURCE", "仅支持最多八个完全位于片段内部的贝塞尔段")
+                if pose:
+                    from ._coupled_corners import mapped
+                    segments.append(mapped(previous, p, strip))
+                else:
+                    segments.append(bezier(previous, p))
             previous = p
             if low <= t <= high:
                 scene = _scene_time(strip, t) if strip else t
@@ -44,6 +48,8 @@ def _scan(binding, row, paths, start, end, strip, *, curved=False):
                              keys=[[x, t] for x, t, _ in keys],
                              pulses=[b for (a, u, y), (b, v, z), (c, w, q) in zip(keys, keys[1:], keys[2:])
                                      if b-a == c-b == .125 and b*8 % 1 == 0 and (z-y)*(q-z) < 0]))
+        if pose:
+            channels[-1]["values"] = [y for _, _, y in keys]
         if segments:
             channels[-1]["bezier"] = segments
     return dict(action=row["action"], slot=row["slot"], channels=channels)
@@ -85,7 +91,7 @@ def _classify(channels, start, end):
     return dict(pulse_centers=pulses, corner_frames=entries, conflicts=conflicts, focus=focus)
 
 
-def inspect(rig, mesh, plan, clip, *, components=False):
+def inspect(rig, mesh, plan, clip, *, components=False, coupled=False):
     ad = rig.animation_data
     strip = _strip(ad, clip)
     a, b = clip["scene_range"]
@@ -93,7 +99,7 @@ def inspect(rig, mesh, plan, clip, *, components=False):
         raise QueryError("SOURCE_SAMPLE_LIMIT", "逐通道归属单片最长 128 帧")
     paths = {p.path_from_id(prop): p.name for p in checked(rig.pose.bones)
              for prop in ("location", "rotation_euler", "rotation_quaternion", "rotation_axis_angle")}
-    pose = _scan(strip if strip else ad, clip, paths, a, b, strip)
+    pose = _scan(strip if strip else ad, clip, paths, a, b, strip, curved=coupled, pose=coupled)
     channels = list(pose["channels"])
     shape = None
     if plan["shape"]["action"]:
@@ -111,14 +117,14 @@ def inspect(rig, mesh, plan, clip, *, components=False):
         parts = sorted((c for c in channels if c["bone"] == root.name), key=lambda c: c["index"])
         if ([c["index"] for c in parts] != [0, 1, 2] or not root.bone.use_local_location
                 or any(c["path"] != root.path_from_id("location") for c in parts)
-                or any(c["bone"] != root.name for c in detail["conflicts"])):
+                or not coupled and any(c["bone"] != root.name for c in detail["conflicts"])):
             raise QueryError("UNSUPPORTED_SOURCE", "分量模式需要完整根平移，不能混合异步旋转")
         entries = []
         for c in parts:
             if any(t not in c["holds"]+c["linear"] for t in detail["focus"]):
                 raise QueryError("UNSUPPORTED_SOURCE", "根平移缺少夹住候选时刻的源键")
             entries.append(dict(bone=root.name, holds=c["holds"], linear=c["linear"]))
-        segments = [p for c in channels for p in c.get("bezier", [])]
+        segments = [p for c in channels if c["bone"] is None for p in c.get("bezier", [])]
         if segments and len(shape["channels"]) != 1:
             raise QueryError("UNSUPPORTED_SOURCE", "形态贝塞尔只支持单一活动形态通道")
         for seg in segments:
@@ -130,6 +136,9 @@ def inspect(rig, mesh, plan, clip, *, components=False):
                     entry["linear"] = [t for t in entry["linear"] if not x < t < y]
         detail["components"] = dict(root=root.name, axes=[list(v) for v in _rest(rig, root)[0]],
                                     entries=entries, bezier=segments, separated=detail["conflicts"])
+        if coupled:
+            from ._coupled_corners import capture
+            detail["components"]["coupled"] = capture(rig, pose["channels"], detail, a, b)
         detail["conflicts"] = []
     return dict(name=clip["name"], scene_range=[a, b], kind=clip["kind"], reverse=clip.get("reverse", False),
                 scale=clip.get("scale", 1.), action_range=clip["action_range"], pose=pose, shape=shape,
@@ -163,6 +172,9 @@ def resolve(record, handoff):
                   and valid_segments(info["bezier"], meta)
                   and info["bezier"] == [s for c in (report["shape"] or {"channels": []})["channels"]
                                          for s in c.get("bezier", [])])
+            if ok and "coupled" in info:
+                from ._coupled_corners import validate
+                ok = validate(report, meta)
     except (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError, OverflowError):
         ok = False
     if not ok:

@@ -148,6 +148,8 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
     corners, local_count = {}, 0
     envelope = bool(pulses and pulses[3])
     components = pulses[4] if envelope else None
+    coupled = components and components.get("coupled")
+    bases = {}
     if ramp_scale is not None:
         from . import _clip_ramps
         context = _clip_ramps.intervals(meta, grid, times, ramp_scale)
@@ -166,10 +168,21 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                     for entry in components["entries"]:
                         _clip_corners.prepare([entry], context, clock, channels)
                     axes = _rest(rig, bones[root])[0]
-                    indices = _component_corners.mapping(components, root, axes)
+                    try:
+                        indices = _component_corners.mapping(components, root, axes)
+                    except QueryError:
+                        # 旧档拒绝混轴。联合档只有根骨身份相同才可转到向量方案。
+                        if not coupled or components["root"] != root:
+                            raise
+                        indices = None
 
-    def add(dest, slot, path, values, size, *, width, metric, factor=1., bone=None):
+    def add(dest, slot, path, values, size, *, width, metric, factor=1., bone=None, basis=None, original=None):
         nonlocal local_count
+        vectors = []
+        if coupled and bone in coupled["regions"] and (bone != root or indices is None or
+                any(c.get("bezier") for c in components["channels"] if c["bone"] == root)):
+            from ._coupled_corners import build
+            bases[bone], vectors = build(components, bone, basis, factor, original, context, clock, width, ratio)
         for i in range(size):
             extra = {t: _stored(v[i]) for (t, _), v in checked(zip(times, values, strict=True))}
             if any(value is None for value in extra.values()):
@@ -183,7 +196,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                                                    sample_limit=1e-5 if metric == "position_m" else 1e-6)
                     if corners:
                         entry = corners.get(bone)
-                        if components and bone == root:
+                        if components and bone == root and indices is not None:
                             entry = components["entries"][indices[i]]
                         local = _clip_corners.local(entry, rows[path, i], extra, ratio, width, context[1], threshold)
                         active.extend(local)
@@ -193,13 +206,18 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                         active = pack(active)
                         if components:
                             active = _component_corners.fuse(active)
-                            if bone == root:
+                            if bone == root and indices is not None:
                                 active.extend(_component_corners.shared_edges(
                                     entry, rows[path, i], extra, context[1], width, ratio))
                             if bone is None:
                                 active.extend(_component_corners.shapes(
                                     components["bezier"], rows[path, i], extra, context[1], ratio,
                                     (block.slider_min, block.slider_max), adaptive["options"]["shape"]/20))
+                            if coupled:
+                                from ._coupled_corners import compact
+                                for span in vectors:
+                                    active.append([span[0][0], span[-1][0], [[t, v[i]] for t, v in span]])
+                                active = compact(active)
                     if active:
                         full.append((slot, path, i, active))
                     if pulses[1]:
@@ -230,7 +248,7 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                 values.append([_dot(axis, delta)/scale for axis in axes])
         else:
             values = _rotations(samples, times, name, axes, columns)
-        add(additions, handle, path, values, size, width=ramp_scale, bone=name,
+        add(additions, handle, path, values, size, width=ramp_scale, bone=name, basis=axes, original=columns,
             metric="position_m" if name == root else "angle_rad", factor=unit*scale if name == root else 1.)
 
     if adaptive["shape"] != meta["shape_animated"]:
@@ -270,6 +288,8 @@ def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None, pulses=None):
                 if envelope:
                     if components:
                         limits["clock"].update(root_indices=indices, bezier_segments=len(components["bezier"]))
+                    if coupled:
+                        limits["clock"]["basis_changes"] = bases
                     limits["clock"].update(envelope=True, control_points=sum(
                         len(points) for *_, spans in full for _, _, points in spans))
                 else:

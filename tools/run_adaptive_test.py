@@ -257,6 +257,8 @@ def _owned(data, source, output, inputs, name, start, end, results, audit):
     full = run["plan"]["timing"]["adaptive"]["clock"]
     compact = preview["plan"]["timing"]["adaptive"]["clock"]
     clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
+    if data.get("case") == "M2_60":
+        require(data.get("roll") and inputs["case"] == "M2_60", "缺少换基前后读数")
     record = output["corner_reports"]["window"][name]
     require(record == inputs["source_corners"] == run["plan"]["request"]["source_corners"]
             and clip["corner_ownership"] == record["report"] and not record["report"]["conflicts"]

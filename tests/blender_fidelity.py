@@ -113,6 +113,9 @@ def _read(fmt, root, profile, name, clock, *, task):
                         import_options=expected["options"])
     rig, mesh = imported
     scene = bpy.context.scene
+    if expected.get("case") == "M2_60":
+        from blender_hint_fixture import roll_receiver
+        data["roll"] = roll_receiver(rig, mesh)
     scene.frame_set(3, subframe=.25)
 
     times = _ticks(start, end, intervals, rotation)
@@ -212,7 +215,8 @@ def _exercise(fmt, root, source, case, task):
     if task in _SIDES:
         from blender_adaptive import prepare_sides
         if case in fixture.OWNERSHIP_CASES:
-            params["inspect_corners"] = "COMPONENTS" if case in fixture.COMPONENT_CASES else True
+            params["inspect_corners"] = ("COUPLED" if case in fixture.COUPLED_CASES else
+                                         "COMPONENTS" if case in fixture.COMPONENT_CASES else True)
             if case in fixture.COMPONENT_CASES and case[1:] in fixture.COMPONENT_LIMITS:
                 first, last = fixture.COMPONENT_LIMITS[case[1:]]
                 params["component_limits"] = dict(First=first, Return=last)
@@ -270,8 +274,11 @@ def _exercise(fmt, root, source, case, task):
                             side = channel["bone"] == "Side"
                             holds = ([] if first else [15.]) if side else ([4.25] if first else [14.75, 15.])
                             middle = 4.125 if first else 14.875
-                            split = case.startswith("Y") and channel["bone"] == "Root" and channel["index"] == 0
-                            curved = case.startswith("Y") and channel["bone"] is None
+                            split = case[0] in "YJZM" and channel["bone"] == "Root" and channel["index"] == 0
+                            curved = case[0] in "YJZM" and channel["bone"] is None
+                            if case[0] in "ZM" and channel["bone"] == "Tip" and channel["index"] == 0:
+                                holds = [4.25 if first else 15.]
+                                curved = split = True
                             if split:
                                 holds = sorted(holds+[middle])
                             check(channel["holds"] == holds and (middle in channel["linear"]) == (not split and not curved)

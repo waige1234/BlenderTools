@@ -19,6 +19,8 @@ WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 CLOCK_CASES = {"U"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 COMPONENT_CASES = {p+case[1:]: timing for p in "XY" for case, timing in PROTECT_CASES.items()}
+COUPLED_CASES = {p+"2_60": (2., 60) for p in "JZM"}
+COMPONENT_CASES.update(COUPLED_CASES)
 OWNERSHIP_CASES = {"W"+case[1:]: timing for case, timing in PROTECT_CASES.items()} | COMPONENT_CASES
 # 每片上限为 W 系列相同接收时钟和倍率的实测值，独立复核点不参与选键。
 COMPONENT_LIMITS = {"H_60": (26, 16), "1_60": (26, 27), "2_30": (15, 10),
@@ -176,17 +178,33 @@ def setup(source, case):
                 gain = curve.evaluate(5)/sign
                 extra = {4+WIDTH: curve.evaluate(4+WIDTH)+(.5 if not i else -.5)*gain,
                          4+2*WIDTH: curve.evaluate(4+2*WIDTH)}
-            if case.startswith("Y") and curve.data_path.endswith(".location") and curve.array_index == 0:
+            if case[0] in "YJZM" and curve.data_path.endswith(".location") and curve.array_index == 0:
                 center = 4.875 if i else 4.125
                 extra[center] = curve.evaluate(center)
             _rewrite(curve, extra, scale if i else None)
+        if case[0] in "ZM":
+            from blender_animation import add_curve
+            bag = action.layers[0].strips[0].channelbags[0]
+            path = rig.pose.bones["Tip"].path_from_id("rotation_euler")
+            center = 4.875 if i else 4.125
+            rows = [(1., 0.), (center, 0.), (center+.125, .0024), (6., 0.), (9., 0.)]
+            pairs = sorted((1+(9-t)/scale if i else t, v, "LINEAR") for t, v in rows)
+            add_curve(bag, path, 0, pairs, "CONSTANT")
+            x, = [f for f in bag.fcurves if f.data_path == path and f.array_index == 0]
+            u, v = x.keyframe_points[1:3] if not i else x.keyframe_points[2:4]
+            u.interpolation = "BEZIER"
+            for p in (u, v):
+                p.handle_left_type = p.handle_right_type = "FREE"
+            u.handle_right = ((2*u.co.x+v.co.x)/3, (2*u.co.y+v.co.y)/3+.00012)
+            v.handle_left = ((u.co.x+2*v.co.x)/3, (u.co.y+2*v.co.y)/3+.00012)
+            check(abs(x.evaluate((u.co.x+v.co.x)/2)-.00129) < 2e-7, "XYZ controls")
         action.update_tag()
         left = windows(1+10*i)[1]
         for j in range(3):
             t = left+j*WIDTH
             morph_keys[t] = morph.evaluate(t)-(.4 if j == 1 else 0.)
     _rewrite(morph, morph_keys)
-    if case.startswith("Y"):
+    if case[0] in "YJZM":
         keys = {p.co.x: p for p in morph.keyframe_points}
         for t in (4., 14.75):
             a, b = keys[t], keys[t+.25]
@@ -201,6 +219,77 @@ def setup(source, case):
     bpy.context.view_layer.update()
     bpy.context.scene.frame_set(1)
     return rig, mesh
+
+
+def roll_receiver(rig, mesh):
+    """仅对刚复读的独立样例等价换基，改动前后另测世界空间骨尾和网格。"""
+    import bpy
+    from mathutils import Vector
+    from blender_adaptive import _curves
+
+    scene = bpy.context.scene
+    ids = rig.session_uid, mesh.session_uid
+    ad, morph = rig.animation_data, mesh.data.shape_keys.animation_data
+    original = ad.action
+    handles = ad.action_slot_handle, morph.action_slot_handle
+    check(bpy.app.background and not bpy.data.filepath and rig.data.users == 1
+          and original == morph.action and handles[0] != handles[1], "expected two active GLB slots")
+    # glTF 可有额外导入引用。只在本次创建并验证实际用户的动作副本上改换基键。
+    action = original.copy()
+    action.use_fake_user = False
+    for owner, handle in zip((ad, morph), handles):
+        owner.action = action
+        owner.action_slot_handle = handle
+    check(bpy.data.user_map(subset=[action])[action] == {rig, mesh.data.shape_keys}
+          and handles == (ad.action_slot_handle, morph.action_slot_handle), "private receiver action")
+
+    def shape_keys():
+        return [(c.data_path, c.array_index, [tuple(p.co) for p in c.keyframe_points])
+                for h, c in _curves(rig, mesh) if h == morph.action_slot_handle]
+
+    protected = shape_keys()
+    check(len(protected) == 1, "unexpected shape slot")
+    first = next(c for h, c in _curves(rig, mesh) if h == ad.action_slot_handle)
+    frames = [p.co.x for p in first.keyframe_points]
+    check(len(frames) == 65, "unexpected GLB grid")
+    paths = {"Root": rig.pose.bones["Root"].path_from_id("location"),
+             "Tip": rig.pose.bones["Tip"].path_from_id("rotation_quaternion")}
+
+    def read():
+        rows = []
+        for f in frames:
+            scene.frame_set(int(f), subframe=f-int(f))
+            graph = bpy.context.evaluated_depsgraph_get()
+            obj, skin = rig.evaluated_get(graph), mesh.evaluated_get(graph)
+            rows.extend(obj.matrix_world @ p.tail for p in obj.pose.bones)
+            rows.extend(skin.matrix_world @ v.co for v in skin.data.vertices)
+        return rows
+
+    before = read()
+    prior = {n: rig.data.bones[n].matrix_local.to_3x3() for n in paths}
+    with axes._edit(bpy, rig) as bones:
+        for n in paths:
+            bones[n].roll += .61
+    check((rig.session_uid, mesh.session_uid) == ids, "receiver identity")
+    for n, path in paths.items():
+        transform = rig.data.bones[n].matrix_local.to_3x3().transposed() @ prior[n]
+        curves = {c.array_index: c for h, c in _curves(rig, mesh)
+                  if h == ad.action_slot_handle and c.data_path == path}
+        columns = [curves[i].keyframe_points for i in range(int(n != "Root"), len(curves))]
+        for row in zip(*columns, strict=True):
+            check(len({p.co.x for p in row}) == 1 and all(p.interpolation == "LINEAR" for p in row),
+                  "unexpected import channels")
+            values = transform @ Vector([p.co.y for p in row])
+            for p, y in zip(row, values):
+                p.co.y = y
+        for c in curves.values():
+            c.update()
+    rig.animation_data.action.update_tag()
+    errors = [(a-b).length for a, b in zip(before, read(), strict=True)]
+    check(protected == shape_keys(), "changed shape slot")
+    check(max(errors)*scene.unit_settings.scale_length < 1e-6, "roll changed motion")
+    return dict(points=len(errors), max_m=max(errors)*scene.unit_settings.scale_length, radians=.61,
+                original_users=original.users+2, slots=list(handles))
 
 
 def _motion(t, nla_scale=2.):
@@ -224,12 +313,35 @@ def validate_source(case, snapshot, *, sample_times=None):
     scale = PLATFORMS[case][0] if case in PLATFORMS else 2.
     def motion(t):
         factor, shape, angles = _motion(t, scale)
-        if case.startswith("Y"):
+        if case[0] in "YJZM":
             u = (t-(4. if t < 10 else 14.75))*4
             if 0 < u < 1:
                 shape += .00072*3*u*(1-u)
         return factor, shape, angles
-    axes.validate_source("TILTED", snapshot, ticks=256, motion=motion, sample_times=sample_times)
+
+    # 解析对照独立计算源 X 角，再施加原 Z 角。
+    def coupled_motion(t):
+        factor, shape, angles = motion(t)
+        a = 4.125 if t < 10 else 14.875
+        u = (t-a)*8
+        x = 0.
+        if 0 < u < 1:
+            x = .0024*u+.00036*u*(1-u)
+        elif u >= 1:
+            x = .0024*max(0., (int(a)+2-t)/(int(a)+2-a-.125))
+        angles["Tip"] = x, angles["Tip"]
+        return factor, shape, angles
+
+    def rotate(case, name, vector, angle):
+        from math import cos, sin
+        if name == "Tip":
+            tilt, angle = angle
+            x, y, z = vector
+            vector = (x, cos(tilt)*y-sin(tilt)*z, sin(tilt)*y+cos(tilt)*z)
+        return axes._rotate(case, name, vector, angle)
+
+    args = dict(motion=coupled_motion, rotate=rotate) if case[0] in "ZM" else dict(motion=motion)
+    axes.validate_source("TILTED", snapshot, ticks=256, sample_times=sample_times, **args)
 
 
 def prepare(params, case, root):

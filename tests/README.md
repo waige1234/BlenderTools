@@ -336,6 +336,18 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段第二十四批姿势贝塞尔与静止轴换基
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case Z2_60 --format GLB --output ".local/reports/xyz-glb"
+python -B -X utf8 tools/review_ramps.py ".local/reports/xyz-glb"
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case M2_60 --format GLB --output ".local/reports/xyz-roll"
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case J2_60 --format GLB --output ".local/reports/xyz-control"
+python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --source ".local/reports/xyz-control" --baseline ".local/reports/components-y" --output ".local/reports/xyz-play" --copies 1
+```
+
+Z 在 Y 上增加 Tip 的异步 X 轴和贝塞尔手柄。对 FBX、GLTF、GLB、USD 分别使用新的输出目录。M 另对独立 GLB 复读样本的根骨和 Tip 滚转换基，并检查世界运动。J 沿用 Y 源动作和预算，只改变接收方案。分别用 1 与 24 个角色对照 J 与 Y，每次播放均用独立目录。见[验收结果](../docs/PHASE_FIVE_COUPLED.md)。
+
 ## 第五阶段第二十三批异步分量与形态贝塞尔
 
 ```sh

@@ -20,6 +20,7 @@ class AdaptiveRunnerTests(unittest.TestCase):
         ramp = {"T"+k[1:]: v for k, v in cases.items()}
         clock = {"U"+k[1:]: v for k, v in cases.items()}
         corners = {p+k[1:]: v for p in "VWXY" for k, v in cases.items()}
+        corners.update({p+"2_60": (2., 60) for p in "JZM"})
         self.assertEqual(runner.hint_fixture.CORNER_CASES, corners)
         self.assertEqual(runner.hint_fixture.CLOCK_CASES, clock)
         self.assertEqual(runner.hint_fixture.RAMP_CASES, ramp)

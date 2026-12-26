@@ -88,7 +88,9 @@ def _components(data, paired, metrics, middle, start):
     report = current["plan"]["request"]["source_corners"]["report"]
     components = report["components"]
     clock = current["plan"]["timing"]["adaptive"]["clock"]
-    nonlinear = data["case"].startswith("Y")
+    nonlinear = data["case"][0] in "YJZM"
+    pose = data["case"][0] in "ZM"
+    mixed = data["case"][0] == "M"
     mid = 4.125 if start == 1 else 14.875
     original = {start+i/8 for i in range(65)}
 
@@ -102,12 +104,29 @@ def _components(data, paired, metrics, middle, start):
     count = current["plan"]["timing"]["adaptive"]["inserted"]
     if limits and count > limits[int(start != 1)]:
         raise ValueError("补采时刻超过已验收预算")
-    if (sorted(clock["root_indices"]) != [0, 1, 2] or clock["bezier_segments"] != int(nonlinear)
-            or components["separated"] != ([dict(bone="Root", frame=mid)] if nonlinear else [])
+    expected = [dict(bone="Root", frame=mid)] if nonlinear else []
+    if pose:
+        expected.append(dict(bone="Tip", frame=mid))
+        if start != 1:
+            expected.append(dict(bone="Tip", frame=14.75))
+        spans = components["coupled"]["regions"]["Tip"]
+        curves = [s for c in report["pose"]["channels"] for s in c.get("bezier", [])]
+        if (len(curves) != 1 or [mid, mid+.125] not in spans or
+                (curves[0][0][0], curves[0][-1][0]) != (mid, mid+.125)
+                or "Tip" not in clock["basis_changes"]):
+            raise ValueError("未复核 XYZ 短段与动作时钟")
+    if mixed:
+        if (clock["root_indices"] is not None or data["roll"]["max_m"] >= 1e-6
+                or any(max(map(abs, clock["basis_changes"][n][0])) > .9 for n in ("Root", "Tip"))):
+            raise ValueError("未复核接收换基")
+    if ((not mixed and sorted(clock["root_indices"]) != [0, 1, 2]) or clock["bezier_segments"] != int(nonlinear)
+            or sorted(components["separated"], key=str) != sorted(expected, key=str)
             or [mid in e["holds"] for e in components["entries"]] != [nonlinear, False, False]):
         raise ValueError("分量拆分、轴映射或手柄数量异常")
     report = dict(original=len(keys), inserted=count, axes=clock["root_indices"],
                   separated=components["separated"], bezier_segments=clock["bezier_segments"])
+    if pose:
+        report.update(basis=clock["basis_changes"], roll=data.get("roll"))
     for k in ("clock", "corners", "owned"):
         errors = paired[k]
         section = {t for t in errors if abs(t-mid) <= .125}
@@ -116,6 +135,12 @@ def _components(data, paired, metrics, middle, start):
             raise ValueError("异步拐点覆盖不足")
         report[k] = dict(segment=metrics._stats(errors, section), middle=metrics._stats(errors, middle),
                          close=metrics._stats(errors, close))
+        if pose:
+            interior = {t for t in errors if mid+.001 < t < mid+.124}
+            if mid+.0625 not in interior or len(interior) < 16:
+                raise ValueError("贝塞尔内部或曲段中点覆盖不足")
+            report[k]["pose"] = metrics._stats(errors, interior)
+            report[k]["center"] = errors[mid+.0625]
     return report
 
 

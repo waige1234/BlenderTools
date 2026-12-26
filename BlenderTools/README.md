@@ -909,6 +909,24 @@ if planned["ok"]:
 - 自动检查针对窄峰之外的短段。候选为间距大于 1/8 且不超过 1/4 源帧的相邻键所覆盖的片内八倍网格点。排除窄峰端点和宽峰，宽峰根据前后各 1/8 帧且斜率反号识别。完整源键列表仍包含候选外的键。自动应用沿用前两节的窗口、宽峰和键距限制。同骨分量冲突、缺少适用峰或拐点、摘要或片段不符均拒绝接收。请勿同时传入手动参数。
 - 接收端用限定区间的包络保存原斜坡结点与平台，控制点独立于动作键。仅使用集合批写，避免 Blender 5.1.2 单点属性写入可能触发的宿主崩溃。不要单独编辑这些点。用未保存的后台副本运行 `conform_clip`，需要留存测量时用 `keep=True`，在同一进程用 `restore_clip` 恢复。包络发生外部变化会阻止恢复。整数预览仍不可用于子帧。参见[实机验证](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+### 姿势贝塞尔与静止轴换基
+
+在上面的 WINDOW 交接流程中，使用 `inspect_corners="COUPLED"`，并传入同片同接收时钟已有的逐片上限。接收仍用导出回执中绑定同一份交接的 `source_corners`。详细复核见[第二十四批](../docs/PHASE_FIVE_COUPLED.md)。
+
+```python
+options = dict(source_options, inspect_corners="COUPLED",
+               component_limits={"First": 26, "Return": 19})
+review = bt.plan_clip_exchange(**options)
+if review["ok"] and not review["data"]["blockers"]:
+    for clip in review["data"]["clips"]:
+        print(clip["name"], clip["corner_ownership"]["components"]["coupled"]["regions"])
+```
+
+- 例中预算仅用于两倍反向、60 fps 的测试对照。上限统计同步补采时刻，不包含包络控制点。需要保证不超过上一版时应显式传入上限，未指定时仍用 WINDOW 档默认预算。
+- `components.coupled` 记录源世界静止基、单位和需要联合求值的区间。曲线在场景时间按各自键与手柄求值，按 XYZ 合成旋转，再把四元数向量部分投影到接收基，按接收键选取符号。根平移另换算长度。接收报告 `timing.adaptive.clock.basis_changes` 按骨名给出实际使用的换基矩阵。根轴无法一一对应时 `root_indices` 为空值。
+- 范围为局部根平移、一级 XYZ 叶骨、未动画旋转轴为零及单一相对形态。只接受受支持的活动动作或简单单次 NLA，区间需要两侧源键。每段贝塞尔映射后长度为 1/8 或 1/4 场景帧，端点在八倍网格上，手柄时间单调。每骨最多八个联合区间，避开宽峰、窄峰和额外补采。异步处理针对识别到的候选拐点。任意旋转顺序、源四元数曲段、约束和多级链不在本档覆盖范围。
+- 联合包络在区间内部使用 1/128 场景帧间距，再单独处理取键边界和原键。独立错位读数不用于选点。接收端须复读验证实际骨尾、蒙皮及原中点。有限采样不能保证所有连续时刻的精度。
+
 ### 异步分量与贝塞尔短段
 
 需要分开处理同一根骨的平移分量或单一相对形态的贝塞尔短段时，把上节的 `inspect_corners=True` 改成 `"COMPONENTS"`。源端仍需八倍 WINDOW 预检。可以把同一接收时钟下既有的逐片补采预算传给 `component_limits`。例如已有 First、Return 两片的历史验收记录时，可这样复用它们的时刻上限。
