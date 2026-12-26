@@ -14,7 +14,7 @@ from test_source_neighbors import _KEYS, _LEFT, _LIMITS, _motion, _records
 
 class SelectionTests(unittest.TestCase):
     def test_shared_collection_and_profile_order(self):
-        modes = neighbors.MODES
+        modes = neighbors.MODES[:5]
         all_rows, seen = _records(modes=modes, rate=120.)
         alone, single = _records(modes=("SELECT",), rate=120.)
         other, common = _records(modes=modes[:-1], rate=120.)

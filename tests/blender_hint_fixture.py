@@ -11,16 +11,20 @@ _spec.loader.exec_module(axes)
 check = axes._check
 
 # 相同的四个格外源键。深度 3 在每个小区间的三个子段各增加三个候选。
-PLATFORMS = {f"P{code}_{fps}": (scale, fps)
-             for code, scale in (("H", .5), ("1", 1.), ("2", 2.)) for fps in (30, 60, 120, 240)}
-SELECT_CASES = {"Q"+case[1:]: timing for case, timing in PLATFORMS.items()}
-PLATFORMS.update(SELECT_CASES)
+PROTECT_CASES = {f"P{code}_{fps}": (scale, fps)
+                 for code, scale in (("H", .5), ("1", 1.), ("2", 2.)) for fps in (30, 60, 120, 240)}
+SELECT_CASES = {"Q"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+EDGE_CASES = {"R"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
-         "REDUCE": (3, 3456), "PROTECT": (3, 3456), **dict.fromkeys(PLATFORMS, (3, 3456))}
+         "REDUCE": (3, 3456), "PROTECT": (3, 3456),
+         **{case: (3, 3584 if case in EDGE_CASES else 3456) for case in PLATFORMS}}
 WIDTH = 7/4096
 
 
 def side_profile(case):
+    if case in EDGE_CASES:
+        return "EDGE"
     if case in SELECT_CASES:
         return "SELECT"
     return "PROTECT" if case in PLATFORMS else case
@@ -43,6 +47,11 @@ def audit_times(start, end):
     for left in windows(start):
         times.update(left+j/32768 for j in range(257))
     return sorted(times)
+
+
+def edge_audit(start):
+    """双峰的六个固定拐点各错开八分步复读 64 次，独立于补采中心与接收时钟。"""
+    return {left+n*WIDTH+j/262144 for left in windows(start) for n in range(3) for j in range(-63, 64, 2)}
 
 
 def side_times(start, end, handoffs):
@@ -70,6 +79,13 @@ def side_times(start, end, handoffs):
         # 两端在新档所有实测候选上检查每一档，保留未入选的时刻作对照。
         from exchange_side_residual import selection_times
         extra.update(selection_times(start, end, handoffs["select"]["meta"]["adaptive"]))
+    if "edge" in handoffs:
+        from exchange_side_residual import edge_times
+        probes = edge_times(start, end, handoffs["edge"]["meta"]["adaptive"])
+        unseen = edge_audit(start)
+        check(len(unseen) == 384 and unseen.isdisjoint(centers | extra | probes)
+              and not any(t*65536 % 2 == 1 for t in probes), "edge probes overlap independent grid")
+        extra.update(probes, unseen)
     return sorted(set(times) | extra)
 
 

@@ -16,6 +16,53 @@ def _single(t):
     return _local._FLOAT.unpack(_local._FLOAT.pack(t))[0]
 
 
+def value_times(adaptive):
+    """只返回换值键的写入位置与实测来源。其余位置的键值取自该位置本身。"""
+    info = adaptive["stats"]["neighbors"]
+    if info["mode"] != "EDGE":
+        if "shifts" in info or "limit" in info:
+            raise ValueError("旧档不能带换值回执")
+        return {}
+    pairs, limit = info.get("shifts"), info.get("limit")
+    if (type(limit) is not int or not len(adaptive["samples"]) <= limit <= adaptive["options"]["max_keys"]
+            or type(pairs) is not list or len(pairs) > limit):
+        raise ValueError("换值回执缺失或超出选择档键数")
+    rows = {row["frame"]: row for row in adaptive["samples"]}
+    result = {}
+    for pair in pairs:
+        if type(pair) is not list or len(pair) != 2 or any(type(t) is not float for t in pair):
+            raise ValueError("换值位置或来源格式无效")
+        key, origin = map(_finite, pair)
+        if key == origin or key in result or origin in result.values():
+            raise ValueError("换值时刻重复")
+        if key not in rows or origin not in rows or dict(rows[key], frame=origin) != rows[origin]:
+            raise ValueError("换值键与伴随键的交接读数不一致")
+        result[key] = origin
+    if list(result) != sorted(result):
+        raise ValueError("换值键未按写入时刻排序")
+    return result
+
+
+def _edges(spans, eligible, probes, previous):
+    """从原中点两侧分别取样，独立推导允许的换值对及其两个保护键。"""
+    times, pairs = set(), {}
+    for c, mid in spans:
+        if c not in eligible:
+            continue
+        other = 2*mid-c
+        sign = 1 if c < mid else -1
+        # 以四分之一步为单位列出中点两侧的偏移，另加距中心 2.75 步的边缘内点。
+        offsets = [c+sign*11/131072]
+        for j in (8, 9, 11, 12, 13):
+            u, v = mid-sign*j/131072, mid+sign*j/131072
+            offsets.extend((u, v))
+            if other in probes and other*8 % 1 and sign*(u-c) > 0:
+                pairs[v, other] = (u, c)
+        times.update(t for t in offsets if min(c, other) < t < max(c, other)
+                     and _single(t) == t and t*65536 % 2 != 1 and t*262144 % 2 != 1)
+    return times-previous, pairs
+
+
 def _schedule(start, end, adaptive):
     stats, options = adaptive["stats"], adaptive["options"]
     info, detail = stats["neighbors"], stats["hints"]
@@ -33,8 +80,9 @@ def _schedule(start, end, adaptive):
                  for j in (4, 7, 12, 16, 20, 24, 32, 40)
                  if start < t+sign*j/131072 < end} - set(grid)
     mode = info["mode"]
-    guarded = mode in ("PROTECT", "SELECT")
+    guarded = mode in ("PROTECT", "SELECT", "EDGE")
     reserved, bridges, extra = set(), set(), set()
+    edges, pairs = set(), {}
     if guarded:
         # 多个相邻中心命中同一时刻时，优先保留给复核。neighbors 已排除原候选和中点。
         reserved = {t+sign*3/32768 for t in centers for sign in (-1, 1)}.intersection(neighbors)
@@ -43,7 +91,7 @@ def _schedule(start, end, adaptive):
                  for t in (a, b) if t in centers and abs(mid-t) <= 10/32768]
         bridges = {t+.75*(mid-t) for t, mid in spans} - set(grid) - neighbors
         neighbors.update(bridges)
-        if mode == "SELECT":
+        if mode in ("SELECT", "EDGE"):
             # 从八倍键或初选保留的源动作键出发，严格止于中点之前，绝对奇半步留给复读。
             eligible = original | set(seed).intersection(detail["keys"])
             for t, mid in spans:
@@ -55,6 +103,9 @@ def _schedule(start, end, adaptive):
                         extra.add(x)
             extra.difference_update(grid, neighbors)
             neighbors.update(extra)
+            if mode == "EDGE":
+                edges, pairs = _edges(spans, eligible, probes, set(grid) | neighbors)
+                neighbors.update(edges)
     total = len(grid)+len(neighbors)
     if (not neighbors or type(detail["limit"]) is not int or not total <= detail["limit"] <= _local._MAX_SAMPLES
             or any(_single(t) != t for t in neighbors)):
@@ -62,8 +113,15 @@ def _schedule(start, end, adaptive):
     selected = [_finite(row["frame"]) for row in adaptive["samples"]]
     added = sorted(set(selected)-set(seed))
     removed = len(set(seed)-set(selected))
-    if (mode not in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT") or mode != options["neighbors"]
-            or selected != sorted(set(selected)) or not set(added) <= neighbors
+    shifts = value_times(adaptive)
+    for v, origin in shifts.items():
+        if (v, origin) not in pairs or v not in added or origin not in selected:
+            raise ValueError("换值键、实测来源或伴随键不符")
+        u, c = pairs[v, origin]
+        if u not in added or u in shifts or c not in original.union(selected):
+            raise ValueError("换值键缺少对称保护键或原中心")
+    if (mode not in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT", "EDGE") or mode != options["neighbors"]
+            or selected != sorted(set(selected)) or not set(added) <= neighbors.union(shifts.values())
             or not set(seed).intersection(detail["keys"]) <= set(selected)
             or info["added"] != added or (mode in ("AUDIT", "PRUNE") and added) or (mode == "AUDIT" and removed)
             or type(options["max_keys"]) is not int or not max(len(seed), len(selected)) <= options["max_keys"] <= 256):
@@ -77,12 +135,12 @@ def _schedule(start, end, adaptive):
                                 (info, "total", total), (info, "removed", removed)):
         if type(data[key]) is not int or data[key] != expected:
             raise ValueError("补采或求值计数异常 "+key)
-    return sorted(original.union(selected)), grid, sorted(neighbors), reserved, bridges, extra
+    return sorted(original.union(selected)), grid, sorted(neighbors), reserved, bridges, extra, edges
 
 
 def holdout_times(start, end, adaptive):
     """按保护档的初选时刻重建独立点，供各档在相同的接收帧集合上比较。"""
-    _, _, _, reserved, _, _ = _schedule(start, end, adaptive)
+    reserved = _schedule(start, end, adaptive)[3]
     if not reserved:
         raise ValueError("请用保护档重建独立复核点")
     return reserved
@@ -90,14 +148,17 @@ def holdout_times(start, end, adaptive):
 
 def bridge_times(start, end, adaptive):
     """保护档在窄区间另取的桥接时刻，剔除已计费的读数。"""
-    _, _, _, _, bridges, _ = _schedule(start, end, adaptive)
-    return bridges
+    return _schedule(start, end, adaptive)[4]
 
 
 def selection_times(start, end, adaptive):
     """仅返回 SELECT 档在旧候选、邻点和桥接读数之外增加的时刻。"""
-    _, _, _, _, _, extra = _schedule(start, end, adaptive)
-    return extra
+    return _schedule(start, end, adaptive)[5]
+
+
+def edge_times(start, end, adaptive):
+    """仅返回 EDGE 比 SELECT 额外计费的源端时刻，包括未被选作键的读数。"""
+    return _schedule(start, end, adaptive)[6]
 
 
 def _timed(keys, source, target):
@@ -111,9 +172,10 @@ def _timed(keys, source, target):
     return stored
 
 
-def _evaluate(snapshot, rest, rows, keys, frames, times, ratio=None):
-    # frames 为源时刻或接收端实存时刻。只替换插值自变量，姿势和顶点均来自源端。
-    endpoints = [dict(rows[key], frame=t) for key, t in zip(keys, frames, strict=True)]
+def _evaluate(snapshot, rest, rows, keys, frames, times, ratio=None, *, key_rows=None):
+    # 只替换插值端点。即使在换值键本身，真值也须取自原位置的实测姿势与顶点。
+    readings = rows if key_rows is None else key_rows
+    endpoints = [dict(readings[key], frame=t) for key, t in zip(keys, frames, strict=True)]
     errors = {}
     for t in times:
         x = t
@@ -159,7 +221,7 @@ def _check(errors, record, options, *, independent):
     return report
 
 
-def _guard(snapshot, rest, rows, keys, stored, held, reserved, source, target, adaptive):
+def _guard(snapshot, rest, rows, keys, stored, held, reserved, source, target, adaptive, key_rows):
     """每个原中点按两种时钟与初选比较，防止新的局部超差被别处的峰值掩盖。"""
     info, options = adaptive["stats"]["neighbors"], adaptive["options"]
     guard = info["guard"]
@@ -169,7 +231,7 @@ def _guard(snapshot, rest, rows, keys, stored, held, reserved, source, target, a
     centers = sorted([t for t in keys if t*8 % 1 == 0]+info["seed"])
     initial = _evaluate(snapshot, rest, rows, centers, centers, held)
     before = _evaluate(snapshot, rest, rows, centers, _timed(centers, source, target), held, target/source)
-    after = _evaluate(snapshot, rest, rows, keys, stored, held, target/source)
+    after = _evaluate(snapshot, rest, rows, keys, stored, held, target/source, key_rows=key_rows)
     for prior, final in ((initial, held), (before, after)):
         for t in held:
             for k, eps in _local._EPS.items():
@@ -195,7 +257,7 @@ def check_model(snapshot, adaptive):
         if (start != samples[0]["frame"] or end != samples[-1]["frame"] or list(rows) != sorted(rows)
                 or len(rows) != len(samples) or not 0 < end-start <= 128):
             raise ValueError("源复读区间无效或帧序异常")
-        keys, grid, neighbors, reserved, _, _ = _schedule(start, end, adaptive)
+        keys, grid, neighbors, reserved, *_ = _schedule(start, end, adaptive)
         if not set(grid).union(neighbors) <= rows.keys():
             raise ValueError("缺少原候选、中点或邻点")
         for t in grid+neighbors:
@@ -211,16 +273,18 @@ def check_model(snapshot, adaptive):
         if min(target, source) <= 0:
             raise ValueError("时钟无效")
         stored = _timed(keys, source, target)
+        shifts = value_times(adaptive)
+        key_rows = {t: dict(rows[shifts.get(t, t)], frame=t) for t in keys}
         # 目标近键区重叠时，任一端均可能被直接取值。用前键姿势重建后键的形变。
         added = set(info["added"])
         for i, (a, b) in enumerate(zip(keys, keys[1:])):
             if stored[i+1]-stored[i] <= .0002 and (a in added or b in added):
-                jump = _local._residual(snapshot, rest, rows[a], rows[b], dict(rows[b], frame=a))
+                jump = _local._residual(snapshot, rest, key_rows[a], key_rows[b], dict(key_rows[b], frame=a))
                 if any(_finite(jump[k]) > _finite(options[k])+eps for k, eps in _local._EPS.items()):
                     raise ValueError("修正键与邻键取值范围重叠，平台形变差超过容限")
-        held = _evaluate(snapshot, rest, rows, keys, keys, grid[1::2])
-        near = _evaluate(snapshot, rest, rows, keys, stored, neighbors, target/source)
-        probes = _evaluate(snapshot, rest, rows, keys, keys, grid[::2])
+        held = _evaluate(snapshot, rest, rows, keys, keys, grid[1::2], key_rows=key_rows)
+        near = _evaluate(snapshot, rest, rows, keys, stored, neighbors, target/source, key_rows=key_rows)
+        probes = _evaluate(snapshot, rest, rows, keys, keys, grid[::2], key_rows=key_rows)
         for k, eps in _local._EPS.items():
             peak = max(_finite(e[k]) for e in probes.values())
             given = _finite(stats["after"][k])
@@ -231,7 +295,8 @@ def check_model(snapshot, adaptive):
                       neighbors=_check(near, info, options, independent=False))
         if reserved:
             held_out = {t: near[t] for t in sorted(reserved)}
-            report["guard"] = _guard(snapshot, rest, rows, keys, stored, held, held_out, source, target, adaptive)
+            report["guard"] = _guard(snapshot, rest, rows, keys, stored, held, held_out, source, target, adaptive,
+                                     key_rows)
         return report
     except (KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise ValueError("源姿势、时钟或补采回执不完整") from exc

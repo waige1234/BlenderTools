@@ -5,18 +5,18 @@ from math import hypot, sqrt
 import unittest
 
 from exchange_local_metrics import times
-from exchange_side_residual import bridge_times, check_model, holdout_times, selection_times
+from exchange_side_residual import bridge_times, check_model, edge_times, holdout_times, selection_times, value_times
 from test_precision_source import _control
 
 
 _STEP = 1/32768
 
 
-def _fixture(mode, *, added_step=4):
+def _fixture(mode, *, added_step=4, shifted=False):
     # 整段线性根运动叠加线性形态。两倍时钟下，离键一个 _STEP 时直接取该键。
     snap = _control()["snapshot"]
     snap.update(fps=30, fps_base=1.)
-    narrow = mode in ("PROTECT", "SELECT")
+    narrow = mode in ("PROTECT", "SELECT", "EDGE")
     seed = [6+(14 if narrow else 56)*_STEP, 6+1/128]
     grid = times(6, 7, [], 1, hints=seed[:1])
     centers = [6+i/8 for i in range(9)]+seed
@@ -26,8 +26,10 @@ def _fixture(mode, *, added_step=4):
         # 两中心相距 14 步，重合 4 个原偏移。旧中点在第 7 步，新增两侧桥接点。
         neighbors.update((6+5.25*_STEP, 6+8.75*_STEP))
     assert len(neighbors) == (158 if narrow else 160) and not neighbors.intersection(grid)
-    if mode == "SELECT":
+    if mode in ("SELECT", "EDGE"):
         neighbors.update(6+j*_STEP for j in (2.25, 3.25, 3.75, 4.25, 9.75, 10.25, 10.75, 11.75))
+    if mode == "EDGE":
+        neighbors.update(6+j*_STEP for j in (2.75, 4.75, 9.25, 11.25))
 
     def sample(t):
         v = t-6
@@ -48,15 +50,24 @@ def _fixture(mode, *, added_step=4):
     options = dict.fromkeys(peak, 1e-5)
     options.update(max_keys=2, neighbors=mode)
     added = [6+added_step*_STEP] if mode == "CORRECT" or narrow else []
+    if shifted:
+        # 第 9.25 步提前取第 14 步的实测值，原中点的连续误差为 (14-9.25)/2 步。
+        added = [6+4.75*_STEP, 6+9.25*_STEP]
+        options.update(max_keys=3, shape=3*_STEP)
     selected = seed if mode == "AUDIT" else added+seed[:1]
 
-    # 匀速线性输入只有直接取键时产生误差。用源帧距离换算各项已知斜率。
+    # 匀速线性输入，先处理接收端取整，再用换值段的已知斜率计算每个位置的误差。
     def errors(frames, extras):
         retained = centers[:9]+extras
-        steps = [min(abs(t-c) for c in retained)/_STEP for t in frames]
-        snapped = [s for s in steps if s*2*_STEP <= .0001]
-        maxima = {k: v*max(snapped, default=0.) for k, v in peak.items()}
-        rms = {k: v*sqrt(sum(s*s for s in snapped)/len(frames)) for k, v in peak.items()}
+        steps = []
+        for t in frames:
+            closest = min(retained, key=lambda c: abs(c-t))
+            x = closest if abs(t-closest)*2 <= .0001 else t
+            if shifted and extras == selected and added[0] < x < seed[0]:
+                x = min(seed[0], added[0]+(x-added[0])*9.25/4.5)
+            steps.append(abs(t-x)/_STEP)
+        maxima = {k: v*max(steps) for k, v in peak.items()}
+        rms = {k: v*sqrt(sum(s*s for s in steps)/len(frames)) for k, v in peak.items()}
         return dict(count=len(frames), peak=maxima, rms=rms, within=all(v <= options[k] for k, v in maxima.items()))
 
     total = len(grid)+len(neighbors)
@@ -71,6 +82,10 @@ def _fixture(mode, *, added_step=4):
         reserved = {c+d*_STEP for c in centers for d in (-3, 3) if 6 < c+d*_STEP < 7}
         stats["neighbors"]["guard"] = dict(before=errors(grid[1::2], seed), after=errors(grid[1::2], selected),
                                           holdout=errors(reserved, selected))
+    if mode == "EDGE":
+        stats["neighbors"].update(limit=len(selected), shifts=[[added[1], seed[0]]] if shifted else [])
+        if shifted:
+            stats["independent"]["peak"] = {k: v*2.375 for k, v in peak.items()}
     return snap, dict(root="Root", samples=[dict(frame=t) for t in selected], stats=stats, options=options)
 
 
@@ -161,6 +176,86 @@ class SideResidualTests(unittest.TestCase):
     def test_selection_recomputed_on_both_clocks(self):
         # 连续平移与形态在中点无误差，但接收时钟直接取第 6 步的值。
         snap, adaptive = _fixture("SELECT", added_step=6)
+        with self.assertRaisesRegex(ValueError, "原中点误差"):
+            check_model(snap, adaptive)
+
+    def test_edge_charges_only_new_candidates_and_preserves_independent_grids(self):
+        snap, adaptive = _fixture("EDGE", added_step=4.75)
+        _, old = _fixture("SELECT")
+        self.assertEqual(value_times(adaptive), {})
+        self.assertFalse(edge_times(6, 7, old))
+        for query in (holdout_times, bridge_times, selection_times):
+            self.assertEqual(query(6, 7, old), query(6, 7, adaptive))
+        extra = edge_times(6, 7, adaptive)
+        self.assertEqual(extra, {6+j*_STEP for j in (2.75, 4.75, 9.25, 11.25)})
+        self.assertTrue(extra.isdisjoint(holdout_times(6, 7, adaptive)))
+        self.assertTrue(all(t*65536 % 2 != 1 and t*262144 % 2 != 1 for t in extra))
+        self.assertEqual(check_model(snap, adaptive)["total"], 429)
+        for step in (3, 3.5, 3.125, 7):
+            changed = deepcopy(adaptive)
+            changed["samples"][0]["frame"] = changed["stats"]["neighbors"]["added"][0] = 6+step*_STEP
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                check_model(snap, changed)
+        snap["samples"] = [r for r in snap["samples"] if r["frame"] != 6+9.25*_STEP]
+        with self.assertRaisesRegex(ValueError, "缺少原候选"):
+            check_model(snap, adaptive)
+
+    def test_edge_companion_can_be_new_probe_but_not_an_original_key(self):
+        _, adaptive = _fixture("EDGE", shifted=True)
+        info = adaptive["stats"]["neighbors"]
+        # 第 14 步是未进入初选的原候选，只有左端属于中心。换值时须同时在右端补采。
+        info["added"].append(info["seed"].pop(0))
+        info.update(count=155, total=414)
+        self.assertEqual(edge_times(6, 7, adaptive), {6+j*_STEP for j in (2.75, 4.75, 9, 9.25, 9.75, 10.25)})
+        for replacement in ([], [[6+4.75*_STEP, 6.]], [[6+9.25*_STEP, 6+7*_STEP]]):
+            info["shifts"] = replacement
+            with self.subTest(shifts=replacement), self.assertRaises(ValueError):
+                edge_times(6, 7, adaptive)
+
+    def test_edge_shift_keeps_truth_at_written_key_and_both_clocks(self):
+        snap, adaptive = _fixture("EDGE", shifted=True)
+        v = 6+9.25*_STEP
+        self.assertEqual(value_times(adaptive), {v: 6+14*_STEP})
+        before = deepcopy((snap, adaptive))
+        report = check_model(snap, adaptive)
+        self.assertEqual(before, (snap, adaptive))
+        self.assertEqual(report["guard"]["before"]["peak"]["shape"], 0.)
+        for reading in (report["independent"], report["guard"]["after"]):
+            self.assertEqual(reading["frames"]["shape"], 6+7*_STEP)
+            self.assertAlmostEqual(reading["peak"]["shape"], 2.375*_STEP)
+            self.assertAlmostEqual(reading["peak"]["skin_m"], 2.375*_STEP*.01*hypot(1., .625))
+        self.assertEqual(report["neighbors"]["peak"]["shape"], 6*_STEP)
+        self.assertEqual(report["guard"]["holdout"]["peak"]["shape"], 3*_STEP)
+        # 换值键本身不能从残差中消失。仅改其真值，保持插值端点和其它时刻不变。
+        row = next(r for r in snap["samples"] if r["frame"] == v)
+        row["shape"] += .125
+        with self.assertRaisesRegex(ValueError, "复算峰值"):
+            check_model(snap, adaptive)
+
+    def test_edge_rejects_stale_budget_and_broken_pairs(self):
+        snap, adaptive = _fixture("EDGE", shifted=True)
+        u, v, origin = (r["frame"] for r in adaptive["samples"])
+        for field, value in (("limit", 2), ("limit", 4), ("limit", 3.0), ("shifts", None),
+                             ("shifts", [[v, v]]), ("shifts", [[v, u]]), ("shifts", [[u, origin]]),
+                             ("shifts", [[v, origin], [u, origin]]), ("shifts", [[v, float("nan")]])):
+            changed = deepcopy(adaptive)
+            changed["stats"]["neighbors"][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                check_model(snap, changed)
+        for i in (0, 1):
+            changed = deepcopy(adaptive)
+            changed["stats"]["neighbors"]["added"].pop(i)
+            changed["samples"].pop(i)
+            changed["stats"]["inserted"] -= 1
+            with self.assertRaisesRegex(ValueError, "换值键"):
+                check_model(snap, changed)
+        changed = deepcopy(adaptive)
+        changed["samples"][1].update(shape=.1)
+        changed["samples"][2].update(shape=.100001)
+        with self.assertRaisesRegex(ValueError, "交接读数"):
+            check_model(snap, changed)
+        adaptive["options"]["shape"] = 2*_STEP
+        adaptive["stats"]["independent"]["within"] = False
         with self.assertRaisesRegex(ValueError, "原中点误差"):
             check_model(snap, adaptive)
 

@@ -60,7 +60,7 @@ def _records(limit=1000, modes=("AUDIT", "PRUNE", "CORRECT"), strict=False, risk
 
 class NeighborTests(unittest.TestCase):
     def test_protect_uses_actual_midpoint_gap_and_shared_budget(self):
-        modes = tuple(m for m in neighbors.MODES if m != "SELECT")
+        modes = neighbors.MODES[:4]
         records, seen = _records(modes=modes)
         protected = records.pop("PROTECT")
         legacy, prior = _records()

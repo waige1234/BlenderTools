@@ -27,11 +27,12 @@ def _options(row):
 
 
 def profiles(value, subdivisions):
-    if (subdivisions != 8 or type(value) is not dict or not 1 <= len(value) <= 5
+    modes = _source_neighbors.MODES
+    if (subdivisions != 8 or type(value) is not dict or not 1 <= len(value) <= len(modes)
             or not all(valid_name(name) and _options(row) for name, row in value.items())
-            or len(value) == 5 and {p.get("neighbors") for p in value.values()} != set(_source_neighbors.MODES)
+            or len(value) > 4 and {p.get("neighbors") for p in value.values()} != set(modes[:len(value)])
             or len({name.lower() for name in value}) != len(value)):
-        _invalid("adaptive", "须配合 subdivisions=8 提供 1 至 4 档或完整五档邻键对照，逐档指定 angle_rad、position_m、"
+        _invalid("adaptive", "须配合 subdivisions=8 提供 1 至 4 档或完整五档、六档邻键对照，逐档指定 angle_rad、position_m、"
                  "skin_m、shape 的正容限及 0 至 256 的整数 max_keys")
     if any("neighbors" in row for row in value.values()):
         first = next(iter(value.values()))
@@ -69,6 +70,9 @@ def _hint_times(rig, mesh, plan, clip, *, anchors=None):
             # 初选前未知去重后的额外时刻数。单列上界，不把预留量当成最低费用。
             modes = {p["neighbors"] for p in plan["adaptive"].values()}
             offsets = 26 if "SELECT" in modes else 18 if "PROTECT" in modes else 16
+            if "EDGE" in modes:
+                from ._source_edge import RESERVE
+                offsets = RESERVE
             info["neighbor_reserve"] = offsets*((clip["end"]-clip["start"])*8+options["max_keys"])
     return keys, frames, dict(info, minimum_samples=minimum)
 
@@ -123,21 +127,26 @@ def _additional(frames, start, strides):
 def _side_grid(bpy, scene, layer, rig, mesh, clip, ref, probes, held, seed, detail, modes):
     args = (clip["start"], clip["end"], seed, [r["frame"] for r in probes], [r["frame"] for r in held])
     frames = _source_neighbors.grid(*args)
-    extra, holdout, search = set(), set(), set()
+    extra, holdout, search, edge = set(), set(), set(), set()
     if modes.intersection(_source_neighbors.GUARDED):
         extra, holdout = _source_neighbors.partition(*args, frames)
         frames = sorted(frames+list(extra))
-        if "SELECT" in modes:
+        if modes.intersection(("SELECT", "EDGE")):
             search = _source_neighbors.selection_grid(*args, frames, detail["keys"])
             frames = sorted(frames+list(search))
+        if "EDGE" in modes:
+            from ._source_edge import edge_grid
+            edge = edge_grid(*args, frames, detail["keys"])
+            frames = sorted(frames+list(edge))
     used = len(probes)+len(held)
     limit = detail["limit"]
     if used+len(frames) > limit:
         raise QueryError("SOURCE_SAMPLE_LIMIT", "初选后邻键读数超过片段预算，未写文件",
                          clip=clip["name"], samples=used+len(frames), limit=limit)
     rows = capture_extra(bpy, scene, layer, rig, mesh, clip, frames, ref, used, irregular=True) if frames else []
-    full = [r for r in rows if r["frame"] not in search]
-    return [r for r in full if r["frame"] not in extra], full, rows, holdout, search
+    extended = [r for r in rows if r["frame"] not in edge]
+    full = [r for r in extended if r["frame"] not in search]
+    return [r for r in full if r["frame"] not in extra], full, extended, rows, holdout, search, edge
 
 
 def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
@@ -169,16 +178,17 @@ def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
                 if "neighbors" in options:
                     if seed is None:
                         seed = [samples[i]["frame"] for i in indices]
-                        sides, full, extended, holdout, search = _side_grid(
+                        sides, full, extended, complete, holdout, search, edge = _side_grid(
                             bpy, scene, layer, rig, mesh, clip, ref, samples, held, seed, detail, modes)
-                        if not shape and any(row["shape"] for row in extended):
+                        if not shape and any(row["shape"] for row in complete):
                             raise QueryError("UNSUPPORTED_SOURCE", "邻键处存在未绑定的非零形态")
                     clock = clip["timing_risk"]
                     mode = options["neighbors"]
                     guarded = mode in _source_neighbors.GUARDED
-                    pool = extended if mode == "SELECT" else full if guarded else sides
+                    pool = {"EDGE": complete, "SELECT": extended, "PROTECT": full}.get(mode, sides)
                     comparison = None
-                    if guarded and platform_risks is not None and (mode == "PROTECT" or "PROTECT" not in modes):
+                    if (guarded and platform_risks is not None
+                            and mode == next(k for k in _source_neighbors.GUARDED if k in modes)):
                         if ordinary is None:
                             # 单独请求保护档时也要能比较普通修正。复用已采集读数，不输出对照动作。
                             alt = dict(options, neighbors="CORRECT")
@@ -189,7 +199,7 @@ def collect(bpy, scene, layer, rig, mesh, plan, *, platform_risks=None):
                     rows, report, after, triggers = _source_neighbors.select(
                         ref, samples, pool, detail, seed, clock["source_rate"],
                         clock["target_rate"], options, held=held if guarded else None, holdout=holdout,
-                        comparison=comparison, search=search if mode == "SELECT" else None,
+                        comparison=comparison, search=search, edge=edge,
                         scale=clip.get("scale", 1.))
                     if options["neighbors"] == "CORRECT":
                         ordinary = [r["frame"] for r in rows]

@@ -273,6 +273,18 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case
 - `receipt.json` 的 `validation[片段名].selection` 中，`samples_delta` 和 `inserted_delta` 分别为求值时刻和插键时刻差。`peak_delta` 按同组接收网格计算 `select` 减 `protect` 的峰值差。负数表示降低。`midpoint_violations` 对照初选逐点检查。
 - `variants[档名].corrected` 中，`protect_grid`、`protect_odd` 保留上批全网格和奇半步。`all`、`odd` 还覆盖本轮选点产生的新邻域。`selection_extra` 是补读的边缘候选，`protect_holdout` 是独立留出点。`held_out` 为原中点。检查局部高点时要同时看这些分组和 `sides` 分组。参见[实测结果](../docs/PHASE_FIVE_SELECTION.md)。
 
+## 第五阶段第十七批近键平台过渡修正
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case R2_240 --format GLB --output ".local/reports/edge-glb-r2-240"
+```
+
+换成本机可执行文件和全新目录。`R2_240` 同样适用于 `FBX`、`GLTF` 和 `USD`。将前缀改为 `RH`、`R1` 或 `R2` 选择 0.5、1、2 倍反向条带，后缀对应源速 `30` 或接收 `60`、`120`、`240`。默认保留对照超差，严格交付请用工具接口的 `require_independent=True`。
+
+- 先看 `receipt.json` 的 `validation[片段名].edge.vs_select`。核对 `inserted_delta` 不大于零、`midpoint_violations` 为零。`vs_protect` 和 `vs_audit` 供追溯。各差值均用本次共同网格。
+- 在 `variants.edge` 内，`model.neighbors.shifts` 给出换值来源。核对 `transition` 的姿势、形态四个斜坡方向与 6.5、7 步等固定位置。`corrected.select_grid`、`select_odd` 保留旧网格，`odd_eighth` 为 384 个错位时刻，`edge_extra` 为新增候选。原中点和独立三步留出仍各自统计。
+- 两片段独立导入，逐档核对原曲线、写入值及恢复。接收前重算摘要后仍拒绝非法复核点、键数和配对。完整口径见[实机对照](../docs/PHASE_FIVE_EDGE.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

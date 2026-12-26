@@ -15,6 +15,7 @@ LOCAL = {k: dict(PROFILES[k], max_keys=256) for k in ("medium", "fine")}
 SIDES = {k: dict(LOCAL["fine"], max_keys=40, neighbors=k.upper()) for k in ("audit", "prune", "correct")}
 SIDE_PROFILES = {"REDUCE": SIDES, "PROTECT": dict(SIDES, protect=dict(SIDES["correct"], neighbors="PROTECT"))}
 SIDE_PROFILES["SELECT"] = dict(SIDE_PROFILES["PROTECT"], select=dict(SIDES["correct"], neighbors="SELECT"))
+SIDE_PROFILES["EDGE"] = dict(SIDE_PROFILES["SELECT"], edge=dict(SIDES["correct"], neighbors="EDGE"))
 
 
 def prepare_sides(params, root, measure, before, *, case="REDUCE"):
@@ -72,6 +73,33 @@ def verify_residual(params, root, measure, before):
     return details
 
 
+def _invalid_edge(handoff):
+    """同步篡改采样清单和摘要，分别核对错位复核点、实际键数上限与换值配对。"""
+    from BlenderTools._plans import digest
+    from blender_hint_fixture import edge_audit
+
+    for field in ("frame", "limit", "shifts"):
+        bad = deepcopy(handoff)
+        meta = bad["meta"]
+        adaptive = meta["adaptive"]
+        stats, samples = adaptive["stats"], adaptive["samples"]
+        info = stats["neighbors"]
+        if field == "frame":
+            # 低帧率可能没有新增邻键，此时替换一枚非源动作键的初选键。
+            fixed = set(stats["hints"]["keys"]) | {t for pair in info["shifts"] for t in pair}
+            row = next(p for p in samples if p["frame"] not in fixed)
+            row["frame"] = min(edge_audit(meta["start"]), key=lambda t: (abs(t-row["frame"]), t))
+            samples.sort(key=lambda p: p["frame"])
+            remaining = {p["frame"] for p in samples}
+            info.update(added=sorted(remaining-set(info["seed"])), removed=len(set(info["seed"])-remaining))
+        elif field == "limit":
+            info["limit"] = len(samples)-1
+        else:
+            info["shifts"] = [[samples[0]["frame"], samples[0]["frame"]]]
+        bad["digest"] = digest(meta)
+        yield bad
+
+
 def compare(data, request, expected, rig, mesh, measure, conform, *, local=False, hints=False, near=False, sides=None):
     import BlenderTools as bt
     from BlenderTools._plans import digest
@@ -83,7 +111,7 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     handoffs = expected["adaptive_handoffs"]
     labels = {"fine"} if near else {"fine", "blind", "keys"} if hints else (LOCAL if local else PROFILES).keys()
     check(handoffs.keys() == (SIDE_PROFILES[sides].keys() if sides else labels), "profiles")
-    label = sides.lower() if sides in ("PROTECT", "SELECT") else "correct" if sides else "fine"
+    label = sides.lower() if sides in ("PROTECT", "SELECT", "EDGE") else "correct" if sides else "fine"
     fine = dict(request, handoff=handoffs[label])
     _error(bt.plan_clip_conform(**fine, rotation_tolerance=.001, timeout=60), "INVALID_ARGUMENT")
     invalid = deepcopy(fine)
@@ -110,7 +138,7 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             meta["adaptive"]["stats"]["neighbors"]["seed"][0] = meta["start"]
             invalid["digest"] = digest(meta)
             _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
-    for profile in ("protect", "select"):
+    for profile in ("protect", "select", "edge"):
         if profile not in handoffs:
             continue
         invalid = deepcopy(handoffs[profile])
@@ -118,6 +146,10 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
         invalid["digest"] = digest(invalid["meta"])
         _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
         data["blocked_holdout"] = True
+    if "edge" in handoffs:
+        for invalid in _invalid_edge(handoffs["edge"]):
+            _error(bt.plan_clip_conform(**dict(request, handoff=invalid)), "INVALID_HANDOFF")
+        data["blocked_edge"] = True
     altered = success(bt.plan_clip_conform(**fine, timeout=60))
     altered["timing"]["adaptive"]["inserted"] += 1
     _error(bt.conform_clip(plan=altered, timeout=60), "STALE_PLAN")

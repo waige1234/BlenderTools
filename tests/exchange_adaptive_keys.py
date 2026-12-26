@@ -3,7 +3,7 @@
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
-from math import atan2, dist, hypot, isfinite
+from math import atan2, dist, floor, hypot, isfinite
 from pathlib import Path
 
 
@@ -114,12 +114,23 @@ def _unit(q):
     return [x/norm for x in q]
 
 
-def _measured(snapshot, current, adaptive, frames):
-    # 直接比较同一源时刻的世界读数，避免把计划与写入共用的局部换基误差漏掉。
+def _measured(snapshot, current, adaptive, frames, *, source_rate=None):
+    # 复读写键位置上的世界姿势。邻点取值来自哪里由源端另核，接收端始终按键的位置检查。
     rows = {row["frame"]: row for row in snapshot["samples"]}
     _check(len(rows) == len(snapshot["samples"]), "复读时刻重复")
+    if source_rate is not None:
+        target = snapshot["fps"]/snapshot["fps_base"]
+        _check(target == adaptive["stats"]["neighbors"]["target_rate"], "复读帧率与补采目标时钟不符")
+        ratio = target/source_rate
     for sample, frame in zip(adaptive["samples"], frames, strict=True):
         actual = rows[sample["frame"]]
+        if source_rate is not None:
+            # 区分按秒发起的请求、宿主取整后的帧与实际存键。取值不得错移到邻点。
+            request = sample["frame"]*ratio
+            whole = floor(request)
+            evaluated = _single(whole+_single(request-whole))
+            _check(actual["received_frame"] == request and actual["evaluated_frame"] == evaluated
+                   and abs(evaluated-frame) <= .0001, "补采键的复读时钟或实际求值时刻不符")
         root = [v*snapshot["scale"] for v in _vector(actual["root"], 3)]
         _check(dist(root, _vector(sample["root"], 3)) <= 1e-6, "补采时刻世界根位置不符")
         _check(current[_SHAPE][frame] == _single(sample["shape"])
@@ -145,7 +156,10 @@ def verify(original, base, run, handoff):
         _check(type(stats["inserted"]) is type(stats["scalar_keys"]) is int and
                stats["inserted"] == len(frames) and stats["scalar_keys"] == added == 12*len(frames)
                and stats["digest"] == _digest(schedule), "新增时刻、标量键数或实际键值摘要与计划不符")
-        _measured(run["corrected"]["snapshot"], current, handoff["meta"]["adaptive"], frames)
+        meta = handoff["meta"]
+        edge = meta["adaptive"]["options"].get("neighbors") == "EDGE"
+        _measured(run["corrected"]["snapshot"], current, meta["adaptive"], frames,
+                  source_rate=meta["fps"]/meta["fps_base"] if edge else None)
         return dict(original=total, inserted=len(frames), scalar_keys=added)
     except (KeyError, TypeError, AttributeError, IndexError, ArithmeticError) as exc:
         raise ValueError("补采交接、计划或通道读数缺失、无效") from exc

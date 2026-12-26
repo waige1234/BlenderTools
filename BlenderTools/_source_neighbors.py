@@ -9,7 +9,7 @@ from ._core import QueryError, checked
 from ._keyframe_values import _EPS, _single
 
 
-GUARDED = ("PROTECT", "SELECT")
+GUARDED = ("PROTECT", "SELECT", "EDGE")
 MODES = ("AUDIT", "PRUNE", "CORRECT", *GUARDED)
 _METRICS = model._METRICS
 _STEP = 1/32768
@@ -98,9 +98,13 @@ class _Fit:
         self.cache = {}
         self.bounds = {}
         self.holdout = set()
+        self.shifts = {}
 
     def _error(self, a, b, i, *, continuous=False):
         if i == a or i == b:
+            if i in self.shifts:
+                v = self.shifts[i]
+                return _blend(self.rest, self.root, self.rows, self.rotations, v, v, i, 0.)
             return self.residuals[i]
         t = self.frames[i]
         if continuous or t in self.probes:
@@ -112,7 +116,8 @@ class _Fit:
                 u = float(x-left > right-x)
             else:
                 u = (x-left)/(right-left)
-        return _blend(self.rest, self.root, self.rows, self.rotations, a, b, i, u)
+        return _blend(self.rest, self.root, self.rows, self.rotations,
+                      self.shifts.get(a, a), self.shifts.get(b, b), i, u)
 
     def _measure(self, keys, indices, *, continuous=False):
         errors = {}
@@ -152,12 +157,18 @@ class _Fit:
             return None
         # 两侧都可能取到键值时，不预测宿主会选哪一端。只允许差异可忽略的平台。
         if y-x <= 2*NEAR and (self.frames[a] not in self.probes or self.frames[b] not in self.probes):
-            jump = _blend(self.rest, self.root, self.rows, self.rotations, a, b, b, 0.)
+            left, right = self.shifts.get(a, a), self.shifts.get(b, b)
+            jump = _blend(self.rest, self.root, self.rows, self.rotations, left, right, right, 0.)
             if any(jump[k] > self.options[k] for k in _METRICS):
                 self.cache[a, b] = None
                 return None
         peak = dict.fromkeys(_METRICS, 0.)
         cost = 0.
+        # 前移外侧探测值的新增键不再与本时刻真值重合，按左端点计一次。
+        if a in self.shifts:
+            error = self._error(a, b, a)
+            model._peak(peak, error)
+            cost = sum((error[k]/self.options[k])**2 for k in _METRICS)
         for i in checked(range(a+1, b)):
             if i in self.holdout:
                 continue
@@ -288,42 +299,54 @@ class _Fit:
 
 
 def select(ref, probes, sides, detail, seed, source, target, options, *, held=None, holdout=None,
-           comparison=None, search=None, scale=1.):
+           comparison=None, search=None, scale=1., edge=None):
     """旧档不传中点。保护档将旧中点用于约束，留出点只在定稿后统计。"""
     mode = options["neighbors"]
     fit = _Fit(ref, probes, sides+held if mode in GUARDED else sides, source, target, options)
     keys = sorted(fit.base+[fit.index[t] for t in seed])
     if mode in GUARDED:
         fit.protect(keys, held, holdout)
-    if mode == "SELECT":
+    if mode in ("SELECT", "EDGE"):
         # 先隔离新增读数，完全复现保护档的删键和修正结果，随后在扩展网格上与它同点评分。
         extra = {fit.index[t] for t in search}
-        fit.holdout.update(extra)
+        later = {fit.index[t] for t in edge} if mode == "EDGE" else set()
+        fit.holdout.update(extra | later)
         all_sides = fit.sides
-        fit.sides = [i for i in all_sides if i not in extra]
+        fit.sides = [i for i in all_sides if i not in fit.holdout]
     if fit.score(keys) is None:
         raise QueryError("FRAME_PRECISION", "初选补采键无法在指定接收时钟上安全区分")
     if mode != "AUDIT":
         protected = set(fit.base) | {fit.index[t] for t in detail["keys"]}
         keys = fit.prune(keys, protected)
-        if mode == "SELECT":
+        if mode in ("SELECT", "EDGE"):
             from ._source_selection import optimize
             baseline = fit.correct(keys)
             fit.holdout.difference_update(extra)
-            fit.sides = all_sides
+            fit.sides = [i for i in all_sides if i not in later]
             fit.cache.clear()
+            anchors = keys
             # 条带压缩可能使全部追加读数都处在姿势平台外侧。同步补采会同时改写姿势与形态，
             # 缺少平台内侧的新增观测时整段沿用保护档选点，仍在扩展网格上复核。
             if NEAR*scale < _EDGE_STEPS[0]*_STEP:
                 keys = baseline
             else:
                 keys = optimize(fit, keys, baseline, target/source, scale)
+            if mode == "EDGE":
+                from ._source_edge import refine
+                limit = len(keys)-len(fit.base)
+                fit.holdout.difference_update(later)
+                fit.sides = all_sides
+                fit.cache.clear()
+                keys = refine(fit, anchors, keys, detail["keys"], target/source, scale)
         elif mode in ("CORRECT", "PROTECT"):
             keys = fit.correct(keys)
     base = set(fit.base)
-    selected = [fit.rows[i] for i in keys if i not in base]
+    selected = [dict(fit.rows[fit.shifts[i]], frame=fit.frames[i]) if i in fit.shifts else fit.rows[i]
+                for i in keys if i not in base]
     times = {row["frame"] for row in selected}
     after, report = fit.summary(keys)
+    if mode == "EDGE":
+        report.update(limit=limit, shifts=[[fit.frames[i], fit.frames[j]] for i, j in sorted(fit.shifts.items())])
     if comparison is not None:
         from ._platform_risk import compare
         ordinary, output = comparison
@@ -368,6 +391,8 @@ def validate(meta, active, hints):
     fields = {"mode", "target_rate", "seed", "count", "total", "added", "removed", "peak", "rms", "within"}
     if guarded:
         fields.add("guard")
+    if options["neighbors"] == "EDGE":
+        fields.update(("shifts", "limit"))
     if (hints is None or "hints" not in stats or type(r) is not dict or r.keys() != fields
             or r["mode"] != options["neighbors"] or not model._finite(r["target_rate"])
             or not 1e-6 <= r["target_rate"] <= 3.28e9
@@ -392,11 +417,19 @@ def validate(meta, active, hints):
         if set(added).intersection(reserved) or not _valid_guard(r, options, len(held), reserved):
             return None
         sides.update(extra)
-        if r["mode"] == "SELECT":
+        if r["mode"] in ("SELECT", "EDGE"):
             sides.update(selection_grid(start, end, seed, probes, held, sides, stats["hints"]["keys"]))
+        if r["mode"] == "EDGE":
+            from ._source_edge import edge_grid, validate
+            sides.update(edge_grid(start, end, seed, probes, held, sides, stats["hints"]["keys"]))
+            if not validate(data, start, end, probes, held, sides):
+                return None
     if (r["count"] != len(sides) or r["total"] != len(probes)+len(held)+len(sides)
             or r["total"] > stats["hints"]["limit"] or any(t != _single(t) for t in checked(sides))
-            or not set(added) <= sides or added and r["mode"] not in ("CORRECT", *GUARDED)):
+            or added and r["mode"] not in ("CORRECT", *GUARDED)):
+        return None
+    companions = {b for _, b in r.get("shifts", [])}
+    if not set(added) <= sides | companions:
         return None
     times = {row["frame"] for row in data["samples"]}
     removed = set(seed)-times

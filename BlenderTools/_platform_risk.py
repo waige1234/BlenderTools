@@ -69,7 +69,12 @@ def preflight(clip, hints, anchors):
 def compare(fit, protected, ordinary, probes, ratio):
     """两种方案都已定稿。仅用实测数据复算，不改变选点或增加源求值次数。"""
     keys = sorted(fit.base+[fit.index[t] for t in ordinary])
-    plain = fit._measure(keys, fit.bounds)
+    shifts = fit.shifts
+    try:
+        fit.shifts = {}
+        plain = fit._measure(keys, fit.bounds)
+    finally:
+        fit.shifts = shifts
     guarded = fit._measure(protected, fit.bounds)
     rows = []
     for j, i in checked(enumerate(fit.bounds)):

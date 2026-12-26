@@ -96,6 +96,19 @@ def _stats(errors, times):
     return dict(count=len(times), peak=peak, rms=rms, frame=frame)
 
 
+def transitions(errors, middle, start):
+    """固定复读两个脉冲的四个斜坡方向，保留原中点及附近半步的各项误差。"""
+    result = []
+    for owner, left in (("pose", start+3), ("shape", start+3.5)):
+        for corner, direction in ((0, 1), (56, -1), (56, 1), (112, -1)):
+            for offset in (1.5, 2, 2.5, 3, 3.5, 4, 6, 6.5, 7):
+                step = corner+direction*offset
+                t = left+step/32768
+                _check(t in errors and (t in middle) == (offset == 7), "未覆盖平台邻近的原中点或半步")
+                result.append(dict(owner=owner, step=step, offset=offset, frame=t, midpoint=t in middle, **errors[t]))
+    return result
+
+
 def midpoint_changes(baseline, current, frames, options):
     """按相同原中点核对接收实测。分别统计新超限和已有超限继续增大的时刻。"""
     times = sorted(frames)

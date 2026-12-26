@@ -1,6 +1,6 @@
 """比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，
 PROTECT 复核原中点，P{H|1|2}_{30|60|120|240} 组合反向 NLA 缩放与接收时钟。
-将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT。
+将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核。
 """
 
 import argparse
@@ -59,8 +59,12 @@ def _samples(handoff, expected, stats, options, source, grid=None):
     meta = handoff["meta"].copy()
     adaptive = meta.pop("adaptive")
     sides = "neighbors" in options
+    values = {}
     if sides:
-        _helper("exchange_side_residual").check_model(source, adaptive)
+        review = _helper("exchange_side_residual")
+        review.check_model(source, adaptive)
+        if options["neighbors"] == "EDGE":
+            values = review.value_times(adaptive)
     require(base._digest(handoff["meta"]) == handoff["digest"] and meta == expected["meta"]
             and adaptive["root"] == "Root" and adaptive["shape"] is True
             and adaptive["stride"] == (16 << grid["depth"] if grid else 16)
@@ -72,22 +76,29 @@ def _samples(handoff, expected, stats, options, source, grid=None):
             and all(0 <= stats["after"][key] <= options[key] for key in stats["before"])
             and max(stats["model"].values()) < 1e-6, "源补采交接、模型或预算不符")
     original = {row["frame"]: row for row in (source["samples"] if sides else source["samples"][::2])}
-    for sample in adaptive["samples"]:
-        require(sample["frame"] in original, "新增键误用独立复核时刻")
-        row = original[sample["frame"]]
-        position = [x*source["scale"] for x in row["root"]]
-        require(dist(sample["root"], position) < 1e-8 and sample["shape"] == row["shape"],
-                "交接与实测根位置或形态系数不同")
-        for name in ("Tip", "Side"):
-            a = source_metrics._quat(dict(rotation=sample["rotations"][name]))
-            b = source_metrics._quat(row["pose"][name])
-            require(2*source_metrics._arc(a, b)[1] < 1e-6, "交接与实测世界旋转不同")
+    _sample_values(adaptive["samples"], original, source["scale"], values)
     if grid and not sides:
         require(stats["local"] == {k: grid[k] for k in ("regions", "depth")}
                 and stats.get("hints", {}).get("frames", []) == grid.get("hints", [])
                 and stats["independent"]["within"] is True,
                 "局部区间或源端独立复核不符")
         local_metrics.check_model(source, adaptive)
+
+
+def _sample_values(samples, original, scale, values):
+    """换值时仅按交接指定的位置核对键值，原时刻的真值始终供误差复核使用。"""
+    for sample in samples:
+        t = sample["frame"]
+        at = values.get(t, t)
+        require(t in original and at in original, "新增键缺少对应时刻或取值时刻")
+        row = original[at]
+        position = [x*scale for x in row["root"]]
+        require(dist(sample["root"], position) < 1e-8 and sample["shape"] == row["shape"],
+                "交接与实测根位置或形态系数不同")
+        for name in ("Tip", "Side"):
+            a = source_metrics._quat(dict(rotation=sample["rotations"][name]))
+            b = source_metrics._quat(row["pose"][name])
+            require(2*source_metrics._arc(a, b)[1] < 1e-6, "交接与实测世界旋转不同")
 
 
 def _sections(start, audit, *, reverse_scale=2):
@@ -139,6 +150,23 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
                     sections.update(protect_grid=history, protect_odd=history & sections["odd"])
                     if candidates:
                         sections["selection_extra"] = candidates
+                    if "edge" in declared:
+                        previous = set(_side_grid(output, name, start, end, settings.SIDE_PROFILES["SELECT"]))
+                        edge = output["adaptive_handoffs"]["edge"][name]["meta"]["adaptive"]
+                        extra = review.edge_times(start, end, edge)
+                        fixed = hint_fixture.edge_audit(start)
+                        require(data.get("blocked_edge") is True
+                                and len(fixed) == 384 and all(t*262144 % 2 == 1 for t in fixed)
+                                and fixed.isdisjoint(previous) and previous <= set(audit)
+                                and holdout == review.holdout_times(start, end, edge)
+                                and bridges == review.bridge_times(start, end, edge)
+                                and candidates == review.selection_times(start, end, edge)
+                                and extra.isdisjoint(sections["odd"] | holdout | bridges | candidates | fixed),
+                                "平台边缘方案改变原候选或占用了独立复核点")
+                        sections.update(select_grid=previous, select_odd=previous & sections["odd"],
+                                        odd_eighth=fixed)
+                        if extra:
+                            sections["edge_extra"] = extra
     require(output["plan"]["adaptive"] == declared and (grid or output["blocked"] == "SOURCE_BUDGET")
             and runs.keys() == limits.keys() | {"base"}
             and data["blocked"] == ["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"]
@@ -260,19 +288,24 @@ def _side_grid(output, name, start, end, labels):
     if "select" in labels:
         adaptive = output["adaptive_handoffs"]["select"][name]["meta"]["adaptive"]
         grid.update(_helper("exchange_side_residual").selection_times(start, end, adaptive))
+    if "edge" in labels:
+        adaptive = output["adaptive_handoffs"]["edge"][name]["meta"]["adaptive"]
+        grid.update(_helper("exchange_side_residual").edge_times(start, end, adaptive),
+                    hint_fixture.edge_audit(start))
     return sorted(grid)
 
 
 def _side_source(output, name, original, start, end, case):
     plan = output["plan"]
     profiles = settings.SIDE_PROFILES[hint_fixture.side_profile(case)]
-    reserve = (26 if "select" in profiles else 18 if "protect" in profiles else 16)*(64+40)
+    reserve = (48 if "edge" in profiles else 26 if "select" in profiles else 18 if "protect" in profiles else 16)
     clip, = [c for c in plan["clips"] if c["name"] == name]
     refusal = dict(limit=2093, blockers=[], code="SOURCE_SAMPLE_LIMIT", written=False, restored=True)
     require(output["adaptive_handoffs"].keys() == output["adaptive"].keys() == profiles.keys()
             and not plan["require_independent"] and output["blocked"] == "SOURCE_SAMPLE_LIMIT"
-            and output["refusal"] == refusal and (plan["key_depth"], plan["sample_limit"]) == (3, 3456)
-            and clip["key_hints"]["minimum_samples"] == 2093 and clip["key_hints"]["neighbor_reserve"] == reserve
+            and output["refusal"] == refusal and (plan["key_depth"], plan["sample_limit"]) == hint_fixture.CASES[case]
+            and clip["key_hints"]["minimum_samples"] == 2093
+            and clip["key_hints"]["neighbor_reserve"] == reserve*((end-start)*8+40)
             and (case in hint_fixture.PLATFORMS or
                  clip["timing_risk"]["target_rate"] == 60 and (start == 1 or clip["reverse"] and clip["scale"] == 2)),
             "邻点预算或动作映射不符")
@@ -298,7 +331,7 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
             "缺少削减、补采或跨档一致性")
     groups = dict(original=[start+i/8 for i in range(65)], seed=seed, removed=seed-kept, kept=kept,
                   added=corrected-kept, final=corrected)
-    for mode in ("protect", "select"):
+    for mode in ("protect", "select", "edge"):
         if mode in times:
             selected = times[mode]
             groups.update({mode+"_removed": seed-selected, mode+"_kept": seed & selected,
@@ -314,16 +347,21 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
             stats = result["model"]
             info = stats["neighbors"]
             used = reference["neighbors"]["total"]
-            guarded = label in ("protect", "select")
+            guarded = label in ("protect", "select", "edge")
+            limit = 3584 if label == "edge" else 3456
             require(info["seed"] == sorted(seed)
-                    and (used <= info["total"] <= 3456 if guarded else info["total"] == used)
+                    and (used <= info["total"] <= limit if guarded else info["total"] == used)
                     and all(stats[k] == reference[k] for k in ("hints", "local", "before", "probes"))
                     and run["plan"]["timing"]["adaptive"]["timing_risk"] == output["handoff_risks"][label][name],
                     "各档选点起点、求值预算或接收键距不符")
             if guarded:
                 guard = info["guard"]
                 actual = result["corrected"]
-                extra = actual["selection_extra"]["frames"] if label == "select" and "selection_extra" in actual else 0
+                extra = 0
+                if label in ("select", "edge") and "selection_extra" in actual:
+                    extra += actual["selection_extra"]["frames"]
+                if label == "edge" and "edge_extra" in actual:
+                    extra += actual["edge_extra"]["frames"]
                 require(actual["held_out"]["frames"] == guard["before"]["count"] == guard["after"]["count"] == 1046
                         and actual["protect_holdout"]["frames"] == guard["holdout"]["count"]
                         and actual["bridges"]["frames"]+extra == info["total"]-used,
@@ -331,6 +369,9 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
         result["sides"], errors = side_metrics.evaluate(source, run, groups)
         if "protect" in times and label != "base":
             paired[label] = {t: errors[t] for t in middle}
+        if "edge" in times:
+            # 取固定位置看平台内外的读数，避免峰值转移掩盖了原退化时刻。
+            result["transition"] = side_metrics.transitions(errors, set(middle), start)
         require(result["sides"]["common"]["odd"]["count"] == result["corrected"]["odd"]["frames"],
                 "独立半步时刻不符")
     for label in paired.keys()-{"audit"}:
@@ -338,6 +379,11 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
             paired["audit"], paired[label], middle, adaptive["options"])
     if "select" in results:
         results["select"]["selection"] = _selection(results)
+    if "edge" in results:
+        # 初选本身可能超限。直接与上批选点逐项比，防止已消除的超差在新档重现。
+        prior = side_metrics.midpoint_changes(paired["select"], paired["edge"], middle, adaptive["options"])
+        require(prior["count"] == 1046 and not prior["violations"], "平台过渡使选择档的原中点新增或加重超差")
+        results["edge"]["edge"] = _edge(results)
     if platform:
         clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
         risk = output["platform_risks"][name]
@@ -359,8 +405,36 @@ def _selection(results):
             "比较方案的预算、原中点初选、原键或恢复不符")
     changes = new["midpoint_changes"]
     require(changes["count"] == 1046 and not changes["violations"], "新方案使原中点超限或继续恶化")
+    return _difference(old, new, ("all", "protect_grid", "held_out", "protect_holdout", "odd", "protect_odd"))
+
+
+def _edge(results):
+    """新档仅可沿用或减少 SELECT 的实际补采数，各档按同一固定网格复读。"""
+    new = results["edge"]
+    info = new["model"]["neighbors"]
+    changes = new["midpoint_changes"]
+    require(new["keys"]["inserted"] <= info["limit"] == results["select"]["keys"]["inserted"]
+            and info["total"] <= 3584 and changes["count"] == 1046 and not changes["violations"]
+            and new["corrected"]["odd_eighth"]["frames"] == 384,
+            "平台边缘方案增加补采、超过预算、原中点恶化或遗漏固定复核点")
+    comparisons = {}
+    for label in ("select", "protect", "audit"):
+        old = results[label]
+        prior = old["model"]["neighbors"]
+        require(prior["total"] <= info["total"] and info["count"]-prior["count"] == info["total"]-prior["total"]
+                and (label == "audit" or prior["guard"]["before"] == info["guard"]["before"])
+                and old["keys"]["original"] == new["keys"]["original"] and old["restored"] and new["restored"],
+                "平台边缘方案与对照的采样计数、原中点、原键或恢复不符")
+        comparisons["vs_"+label] = _difference(old, new, (
+            "all", "protect_grid", "select_grid", "held_out", "protect_holdout",
+            "odd", "protect_odd", "select_odd", "odd_eighth"))
+    return comparisons
+
+
+def _difference(old, new, groups):
+    a, b = old["model"]["neighbors"], new["model"]["neighbors"]
     delta = {}
-    for group in ("all", "protect_grid", "held_out", "protect_holdout", "odd", "protect_odd"):
+    for group in groups:
         left, right = (v["corrected"][group] for v in (old, new))
         require(left["frames"] == right["frames"] > 0, "两档实测网格不符")
         diff = {k: right[k+"_max"]-left[k+"_max"] for k in ("skin", "tail", "root", "shape", "travel")}
@@ -369,7 +443,7 @@ def _selection(results):
     left, right = (v["sides"]["common"]["all"] for v in (old, new))
     require(left["count"] == right["count"] > 0, "两档邻域计数不符")
     return dict(samples_delta=b["total"]-a["total"], inserted_delta=new["keys"]["inserted"]-old["keys"]["inserted"],
-                midpoint_violations=changes["violations"], peak_delta=delta,
+                midpoint_violations=new["midpoint_changes"]["violations"], peak_delta=delta,
                 neighborhood=dict(frames=left["count"], peak_delta={k: right["peak"][k]-v
                                                                   for k, v in left["peak"].items()}))
 
@@ -471,6 +545,8 @@ def verify(folder, src):
                                         import_rate=data["import_rate"], receiver_rate=list(rate))
                 if "select" in results:
                     validation[name]["selection"] = results["select"].pop("selection")
+                if "edge" in results:
+                    validation[name]["edge"] = results["edge"].pop("edge")
     return dict(format=src["format"], case=src["case"], build=src["build"], processes=pids,
                 validation=validation, removed=removed)
 
@@ -517,6 +593,8 @@ if __name__ == "__main__":
                 variants["platform"] = {k: group["platform"][k] for k in ("actual", "preflight", "handoff", "protection")}
             if "selection" in group:
                 variants["selection"] = group["selection"]
+            if "edge" in group:
+                variants["edge_vs_select"] = group["edge"]["vs_select"]
             return variants
         return {k: dict(inserted=v["keys"]["inserted"], held_out=v["within"]["held_out"],
                         skin=v["corrected"]["all"]["skin_max"]) for k, v in group["variants"].items()}

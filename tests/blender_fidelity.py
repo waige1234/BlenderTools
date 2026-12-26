@@ -263,6 +263,18 @@ def _exercise(fmt, root, source, case, task):
                         times = local_times(start, end, **output["adaptive"]["fine"][name]["local"])
                     elif task in _SIDES:
                         handoffs = {k: v[name] for k, v in output["adaptive_handoffs"].items()}
+                        if "edge" in handoffs:
+                            edge = handoffs["edge"]["meta"]["adaptive"]
+                            selected = handoffs["select"]["meta"]["adaptive"]
+                            info = edge["stats"]["neighbors"]
+                            check(len(edge["samples"]) <= info["limit"] == len(selected["samples"])
+                                  and info["total"] <= params["sample_limit"],
+                                  "edge exceeded selected keys or sample limit")
+                            rows = {p["frame"]: p for p in edge["samples"]}
+                            for v, b in info["shifts"]:
+                                check(v != b and v in rows and b in rows
+                                      and all(rows[v][k] == rows[b][k] for k in ("root", "rotations", "shape")),
+                                      "edge pair missing or values differ")
                         times = fixture.side_times(start, end, handoffs)
                     else:
                         times = fixture.audit_times(start, end)
@@ -307,6 +319,14 @@ def _exercise(fmt, root, source, case, task):
                     readers.append(dict(name=name, profile=profile, clock=clock, pid=data["pid"], elapsed_ms=ms))
     check(all(not (root/p).exists() for p in outputs) and measure()["snapshot"] == before["snapshot"]
           and scene.frame_current == 4 and scene.frame_subframe == .25, "exchange recovery")
+    if task == "PLATFORM" and case in fixture.EDGE_CASES:
+        # 普通恢复快照没有覆盖平台边沿。文件清理后再核对两段所有独立错位读数。
+        for clip in CLIPS:
+            times = fixture.edge_audit(clip["start"])
+            prior = outputs["x8"]["measured"][clip["name"]]
+            restored = sample.measure(fmt, rig, mesh, times=sorted(times), all_bones=True, precision=True)
+            check(restored["snapshot"]["samples"] == [row for row in prior if row["frame"] in times]
+                  and scene.frame_current == 4 and scene.frame_subframe == .25, "edge source recovery")
     return dict(case=case, before=before, source=image_id, restored=True, readers=readers, outputs=outputs)
 
 

@@ -726,7 +726,7 @@ if reply["ok"]:
 
 ### 固定预算的邻键修正
 
-在开启源键提示并知道目标时钟后，可用 `neighbors` 选择是否削减补采和修正残差。省略该项时沿用原选键逻辑。下面的五档可同时比较，也可以只请求其中一档。
+在开启源键提示并知道目标时钟后，可用 `neighbors` 选择是否削减补采和修正残差。省略该项时沿用原选键逻辑。可请求一至四档、前五档完整对照或全部六档。
 
 ```python
 import BlenderTools as bt
@@ -734,11 +734,11 @@ import BlenderTools as bt
 limits = dict(angle_rad=.0002, position_m=.000002, skin_m=.000002,
               shape=.0002, max_keys=40)
 profiles = {mode.lower(): dict(limits, neighbors=mode)
-            for mode in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT")}
+            for mode in ("AUDIT", "PRUNE", "CORRECT", "PROTECT", "SELECT", "EDGE")}
 reply = bt.plan_clip_exchange(
     format="GLB", clips=[dict(name="First", start=1, end=9)],
     subdivisions=8, adaptive=profiles, local_depth=3, key_depth=3,
-    sample_limit=3456, receiver_fps=60, require_independent=True, timeout=60)
+    sample_limit=3584, receiver_fps=60, require_independent=True, timeout=60)
 if reply["ok"]:
     plan = reply["data"]
     print(plan["blockers"], [clip.get("key_hints") for clip in plan["clips"]])
@@ -751,6 +751,7 @@ if reply["ok"]:
 | `CORRECT` | 先执行相同的削减，再从共同采集的邻点中试加单点或同侧成对点，优先选择每个新增时刻带来较大误差降幅的方案。 |
 | `PROTECT` | 逐个保护旧中点，额外检查接收时钟误差。在近键斜坡补读，留出独立邻点后试删和局部修正。 |
 | `SELECT` | 在保护档键数内比较多组局部选点，按接收时钟检查平台边缘和区间峰值。 |
+| `EDGE` | 在 `SELECT` 实际补采键数内收窄过渡，长平台可将外侧探测值用于新增的对称键。 |
 
 - 需要 `subdivisions=8`、`local_depth`、`key_depth` 和 `receiver_fps`。同次请求中的各档都要给出 `neighbors`，四项容限和 `max_keys` 须一致。初选和最终的补采时刻都不能超过 `max_keys`。修正可以使用剩余额度，最终键数可能超过初选。
 - `sample_limit` 计每段不同的源求值时刻。`key_hints.minimum_samples` 是候选与中点的最低开销。`neighbor_reserve` 是额外邻点开销上界，曲率加密另计。实际读数去重后超限时返回 `SOURCE_SAMPLE_LIMIT`，不会截掉部分邻域继续写文件。
@@ -790,6 +791,26 @@ if reply["ok"]:
 3. 对参与选点的邻点，各指标峰值上限为保护档同区间峰值与容限的较大者。比较归一化误差平方和与最坏相对误差的平方，后者按区间读数数量加权。再按片段组合各区间方案，最终时刻数不超过保护档实际用量。只在至多 32 个邻点的区间尝试新组合，每区间最多试 4 个局部键。若条带缩短使估计的姿势平台半径小于 2.25 步，额外读数全部落在平台外侧，整段保留保护档选点并照常复核。
 4. 交接前核对 `adaptive.select[片段名].neighbors` 中的 `total`、`added` 和 `guard`。`total` 包含全部新读数。各档自身的邻点集合有差别，比较时应在同一独立接收网格复读。已用来限制选键的原中点算保护集。独立留出点只在定稿后计算，另用绝对奇半步检查键间尖峰。
 5. `PROTECT` 与 `SELECT` 同时请求时，原有 `platform_risks` 仍对照 `PROTECT`。单独请求 `SELECT` 时对照最终选点。预警衡量普通修正引起的原中点变化。即使没有预警，邻域仍可能超差。详见[实机比较](../docs/PHASE_FIVE_SELECTION.md)。
+
+### 近键平台过渡修正
+
+`EDGE` 适合检查快速接收时钟下的残差和经 NLA 拉长的姿势平台。以下示例沿用上文的 `limits`，在选中独立测试角色时预检。仅需新档时可只传 `edge` 一项。
+
+```python
+profiles = {m.lower(): dict(limits, neighbors=m) for m in ("SELECT", "EDGE")}
+reply = bt.plan_clip_exchange(
+    format="GLB", clips=[dict(name="Return", start=11, end=19)],
+    subdivisions=8, local_depth=3, key_depth=3, adaptive=profiles,
+    receiver_fps=240, receiver_fps_base=1., sample_limit=3584,
+    require_independent=True, timeout=60)
+if reply["ok"]:
+    print(reply["data"]["clips"][0]["key_hints"])
+```
+
+1. 先在旧网格内复现 `SELECT`。在 `adaptive.edge[片段名].neighbors` 中，`limit` 是它的实际补采时刻数。另计新增探测成本，`total` 受 `sample_limit` 约束。示例中每段多读 46 个时刻，补采键数未增加。
+2. 一个步长为 1/32768 源帧。接收直接取键半径短于半步且姿势平台未经压缩时，尝试用两点收窄过渡。若姿势平台接近原中点，尝试在中点两侧等距补键，外侧键采用相邻原探测点的实测值，并保留该探测点为伴随键。必要时移除代价较小的其他邻键。键距、预算、原候选、中点或邻域峰值不符合要求时回退。
+3. `shifts` 按写入时刻列出 `[写入源帧, 取值源帧]`。仅对新补的外侧键换值，三个同步量为根位置、叶骨旋转和形态。接收时按原时刻写入动作副本，换值位置的误差仍与该位置的原始形变比较。需要所有新增键与同一时刻的源读数完全对应时，使用 `SELECT`。
+4. 单独请求 `EDGE` 时，`platform_risks` 对照最终选点。多档时优先取 `PROTECT`，其次取 `SELECT`。`require_independent=True` 仍可因残差拒绝导出。另在接收动作上复读奇半步和错位细分点，两组只用于验收。有限探测无法保证全区间达标。见[四格式实测与限制](../docs/PHASE_FIVE_EDGE.md)。
 
 ### 交接前定位平台与原中点冲突
 

@@ -15,9 +15,12 @@ class AdaptiveRunnerTests(unittest.TestCase):
         cases = {f"P{code}_{fps}": (scale, fps)
                  for scale, code in ((.5, "H"), (1, "1"), (2, "2")) for fps in (30, 60, 120, 240)}
         selected = {"Q"+k[1:]: v for k, v in cases.items()}
+        edge = {"R"+k[1:]: v for k, v in cases.items()}
         self.assertEqual(runner.hint_fixture.SELECT_CASES, selected)
-        self.assertEqual(runner.hint_fixture.PLATFORMS, {**cases, **selected})
-        self.assertEqual({k for k, v in runner._TASKS.items() if v == "PLATFORM"}, cases.keys() | selected.keys())
+        self.assertEqual(runner.hint_fixture.EDGE_CASES, edge)
+        self.assertEqual(runner.hint_fixture.PLATFORMS, {**cases, **selected, **edge})
+        self.assertEqual({k for k, v in runner._TASKS.items() if v == "PLATFORM"},
+                         cases.keys() | selected.keys() | edge.keys())
         for start in (1, 11):
             times = runner.hint_fixture.audit_times(start, start+8)
             for scale, count in ((.5, 5), (1, 15), (2, 30)):
@@ -33,6 +36,11 @@ class AdaptiveRunnerTests(unittest.TestCase):
             self.assertEqual(fixture.CASES[case], (3, 3456))
         self.assertEqual(controls["SELECT"], dict(controls["PROTECT"],
                          select=dict(controls["PROTECT"]["protect"], neighbors="SELECT")))
+        for case in fixture.EDGE_CASES:
+            self.assertEqual(fixture.side_profile(case), "EDGE")
+            self.assertEqual(fixture.CASES[case], (3, 3584))
+        self.assertEqual(controls["EDGE"], dict(controls["SELECT"],
+                         edge=dict(controls["SELECT"]["select"], neighbors="EDGE")))
 
     def test_selection_audit_keeps_previous_times_and_unused_candidates(self):
         for name, (start, end) in runner.intervals.SPANS.items():
@@ -41,10 +49,13 @@ class AdaptiveRunnerTests(unittest.TestCase):
 
             def record(mode, extra):
                 options = dict(max_keys=40, neighbors=mode)
-                hints = dict(keys=[t], depth=1, frames=[t], limit=3456)
-                # 一处窄区间有 2 个桥接点，新增候选从两端各探测 4 次。
+                hints = dict(keys=[t], depth=1, frames=[t], limit=3584)
+                # 一处窄区间有 2 个桥接点。SELECT 多 8 个探测点，EDGE 再多 4 个。
+                count = {"PROTECT": 0, "SELECT": 8, "EDGE": 12}[mode]
                 info = dict(mode=mode, seed=[t], added=extra, removed=0, guard={},
-                            count=1038+8*(mode == "SELECT"), total=3089+8*(mode == "SELECT"))
+                            count=1038+count, total=3089+count)
+                if mode == "EDGE":
+                    info.update(shifts=[], limit=2)
                 stats = dict(local=dict(depth=3, regions=[]), neighbors=info, hints=hints,
                              baseline=65, probes=1026, inserted=1+len(extra))
                 samples = [dict(frame=p) for p in extra+[t]]
@@ -59,6 +70,31 @@ class AdaptiveRunnerTests(unittest.TestCase):
             self.assertIn(t-9/131072, grid)  # 另一端未选中的候选也须复读
             self.assertIn(left+3/32768, grid)
             self.assertIn(left+13/131072, grid)
+            handoffs["edge"] = record("EDGE", [left+11/131072])
+            output["adaptive_handoffs"]["edge"] = {name: handoffs["edge"]}
+            current = runner._side_grid(output, name, start, end, handoffs)
+            self.assertEqual(current, runner.hint_fixture.side_times(start, end, handoffs))
+            self.assertLess(set(grid), set(current))
+            fixed = {left+w+n*7/4096+j/262144 for w in (0, .5) for n in range(3) for j in range(-63, 64, 2)}
+            self.assertEqual({t for t in current if t*262144 % 2 == 1}, fixed)
+            self.assertEqual(len(fixed), 384)
+            self.assertTrue(fixed.isdisjoint(grid))
+            self.assertIn(t-11/131072, current)
+
+    def test_fixed_transition_points_cover_each_slope(self):
+        metrics = runner._helper("exchange_side_metrics")
+        for start in (1, 11):
+            corners = {left+i/32768 for left in runner.hint_fixture.windows(start) for i in (0, 56, 112)}
+            readings = {t: dict(skin_m=.001) for t in metrics.audit_times(start, start+8, corners)}
+            mids = {left+i/32768 for left in runner.hint_fixture.windows(start) for i in range(7, 112, 14)}
+            result = metrics.transitions(readings, mids, start)
+            self.assertEqual(len(result), 72)
+            self.assertEqual(sum(p["midpoint"] for p in result), 8)
+            self.assertEqual({p["step"] for p in result if p["owner"] == "pose" and p["offset"] == 6.5},
+                             {6.5, 49.5, 62.5, 105.5})
+            readings.pop(start+3+3.5/32768)
+            with self.assertRaises(ValueError):
+                metrics.transitions(readings, mids, start)
 
     def test_compare_selection_on_common_and_independent_grids(self):
         grid = ("all", "protect_grid", "held_out", "protect_holdout", "odd", "protect_odd")
@@ -94,6 +130,44 @@ class AdaptiveRunnerTests(unittest.TestCase):
             row[key] = value
             with self.assertRaises(RuntimeError):
                 runner._selection(runs)
+            row[key] = previous
+
+    def test_edge_compares_against_three_controls_and_caps_insertions(self):
+        groups = dict(all=6100, protect_grid=5600, select_grid=5650, held_out=1046, protect_holdout=160,
+                      odd=1510, protect_odd=1490, select_odd=1500, odd_eighth=384)
+
+        def result(keys, total):
+            info = dict(total=total, count=total-2093, guard=dict(before=dict(count=1046)))
+            peak = dict(rotation=dict(max=.2), skin_max=.1, tail_max=.11, travel_max=.08,
+                        root_max=.05, shape_max=.01)
+            return dict(keys=dict(inserted=keys, original=780), restored=True, model=dict(neighbors=info),
+                        midpoint_changes=dict(count=1046, violations=0),
+                        corrected={k: dict(peak, frames=n) for k, n in groups.items()},
+                        sides=dict(common=dict(all=dict(count=5, peak=dict(skin_m=.001)))))
+
+        current = result(36, 3500)
+        info = current["model"]["neighbors"]
+        info.update(limit=36)
+        current["corrected"]["select_odd"]["skin_max"] = .08
+        current["corrected"]["odd_eighth"]["skin_max"] = .11
+        runs = dict(edge=current, select=result(36, 3453), protect=result(37, 3421), audit=result(19, 3419))
+        runs["audit"]["model"]["neighbors"].pop("guard")
+        changes = runner._edge(runs)
+        self.assertEqual(changes["vs_protect"]["inserted_delta"], -1)
+        self.assertEqual(changes["vs_select"]["inserted_delta"], 0)
+        self.assertEqual(changes["vs_select"]["samples_delta"], 47)
+        self.assertAlmostEqual(changes["vs_select"]["peak_delta"]["select_odd"]["skin"], -.02)
+        self.assertAlmostEqual(changes["vs_audit"]["peak_delta"]["odd_eighth"]["skin"], .01)
+        for row, key, value in ((current["keys"], "inserted", 37), (current["keys"], "original", 779),
+                                (current["midpoint_changes"], "violations", 1), (info, "limit", 37),
+                                (current["corrected"]["odd_eighth"], "frames", 383),
+                                (runs["protect"]["corrected"]["select_grid"], "frames", 5649),
+                                (runs["select"]["corrected"]["select_odd"], "frames", 1501),
+                                (runs["audit"], "restored", False), (info, "total", 3585)):
+            previous = row[key]
+            row[key] = value
+            with self.assertRaises(RuntimeError):
+                runner._edge(runs)
             row[key] = previous
 
     def test_platform_distinguishes_source_import_and_conform_clocks(self):
@@ -191,6 +265,25 @@ class AdaptiveRunnerTests(unittest.TestCase):
         point["rotations"]["Side"] = [0., 0., 1., 0.]
         with self.assertRaises(RuntimeError):
             check()
+
+    def test_edge_reads_shifted_values_without_replacing_source_truth(self):
+        source = _control()["snapshot"]
+        scale = source["scale"]
+        a, b = source["samples"][1:3]
+        t, origin = a["frame"], b["frame"]
+        rows = {t: a, origin: b}
+        before = deepcopy(rows)
+        sample = dict(frame=t, root=[x*scale for x in b["root"]], shape=b["shape"],
+                      rotations={name: b["pose"][name]["rotation"] for name in ("Tip", "Side")})
+        runner._sample_values([sample], rows, scale, {t: origin})
+        self.assertEqual(rows, before)
+        for readings, shifts in ((rows, {}), ({t: a}, {t: origin}), ({origin: b}, {t: origin})):
+            with self.assertRaises(RuntimeError):
+                runner._sample_values([sample], readings, scale, shifts)
+        for key, value in (("root", [1., 2., 3.]), ("shape", sample["shape"]+.01),
+                           ("rotations", dict(sample["rotations"], Side=[0., 1., 0., 0.]))):
+            with self.assertRaises(RuntimeError):
+                runner._sample_values([{**sample, key: value}], rows, scale, {t: origin})
 
     def test_requires_new_output_before_launch(self):
         with TemporaryDirectory() as tmp:
