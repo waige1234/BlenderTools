@@ -165,6 +165,9 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
     check(original == _keys(rig, mesh), "negative preflight affected keys")
     data.update(original_keys=original, variants={}, blocked=["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"])
 
+    from blender_hint_fixture import RAMP_CASES
+    ramp = data.get("case") in RAMP_CASES
+
     def inspect(plan, token):
         keys = _keys(rig, mesh)
         if near and label == "fine":
@@ -179,6 +182,10 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
 
             _conflict(rig, token, min(frames(keys)-frames(data["variants"]["base"]["keys"])))
             run["guards_copy"] = True
+        if ramp and label in ("window", "ramp"):
+            _benchmark(run, rig, mesh, plan)
+        if label == "ramp":
+            _generators(run, rig, mesh, token, plan)
         if label == "window":
             from BlenderTools._fcurves import _curves
             spans = plan["timing"]["adaptive"]["windows"]
@@ -210,9 +217,78 @@ def compare(data, request, expected, rig, mesh, measure, conform, *, local=False
             run["limits"] = len(mods)
         return keys
 
-    for label, handoff in (("base", request["handoff"]), *handoffs.items()):
+    variants = [("base", request["handoff"]), *handoffs.items()]
+    if ramp:
+        variants.append(("ramp", handoffs["window"]))
+        _error(bt.plan_clip_conform(**request, ramp_scale=1.), "INVALID_ARGUMENT")
+    for label, handoff in variants:
         run = dict(initial=data["initial"])
-        conform(run, dict(request, handoff=handoff), rig, measure, inspect=inspect)
+        params = dict(request, handoff=handoff)
+        if label == "ramp":
+            params["ramp_scale"] = RAMP_CASES[data["case"]][0] if data["name"] == "Return" else 1.
+        conform(run, params, rig, measure, inspect=inspect)
         del run["initial"]
         check(original == _keys(rig, mesh) and not bt._clip_conform._pending, "key or receipt recovery")
         data["variants"][label] = run
+
+
+def _curves(rig, mesh):
+    from BlenderTools._fcurves import _curves
+    for owner in (rig, mesh.data.shape_keys):
+        ad = owner.animation_data
+        for _, curve in _curves(ad.action, ad.action_slot_handle, None, None):
+            yield ad.action_slot_handle, curve
+
+
+def _benchmark(run, rig, mesh, plan):
+    from time import perf_counter_ns
+    timing = plan["timing"]
+    rate = timing["target_rate"]
+    meta = plan["request"]["handoff"]["meta"]
+    ratio = rate/(meta["fps"]/meta["fps_base"])
+    curves = [c for _, c in _curves(rig, mesh)]
+    frames = [(meta["start"]+3+x/32768)*ratio for x in range(128)]
+    frames += [x+.5*ratio for x in frames]
+    # 整个活动槽相同顺序重复求值。计入 Python 调用开销，不含帧切换与依赖图。
+    elapsed = []
+    for _ in range(8):
+        t = perf_counter_ns()
+        for c in curves:
+            evaluate = c.evaluate
+            for x in frames:
+                evaluate(x)
+        elapsed.append(perf_counter_ns()-t)
+    run["bench"] = dict(calls=len(curves)*len(frames), ns=elapsed[1:])
+
+
+def _generators(run, rig, mesh, token, plan):
+    import BlenderTools as bt
+    from BlenderTools._plans import digest
+    from blender_clip_exchange import _error
+    from blender_phase_one import check
+    actual = []
+    mods = []
+    for slot, curve in _curves(rig, mesh):
+        if not curve.modifiers:
+            continue
+        values = []
+        for m in curve.modifiers:
+            check(m.type == "GENERATOR" and m.use_restricted_range and m.is_valid and not m.mute
+                  and not m.use_additive and not m.use_influence and m.coefficients[1] == 0., "ramp generator")
+            values.append((m.frame_start, m.frame_end, m.blend_in, m.coefficients[0]))
+            mods.append(m)
+        actual.append((slot, curve.data_path, curve.array_index, values))
+    stats = plan["timing"]["adaptive"]["ramp"]
+    check(len(mods) == stats["modifiers"] and len(actual) == stats["channels"] and mods, "generator count")
+    # 曲线遍历顺序可因格式而异，按计划的骨名和通道顺序核对。
+    actual.sort(key=lambda row: (not row[1].startswith("pose."), row[1], row[2]))
+    check(digest(actual) == stats["digest"], "ramp plan differs from curves")
+    m = mods[0]
+    value = m.coefficients[0]
+    try:
+        m.coefficients[0] = value+.1
+        _error(bt.restore_clip(token=token, timeout=60), "RESTORE_CONFLICT")
+        check(m.coefficients[0] != value, "generator conflict overwritten")
+    finally:
+        m.coefficients[0] = value
+    run["generators"] = len(mods)

@@ -38,6 +38,8 @@ def _plan(base, run, handoff):
     timing = base["timing"]
     stats = run["timing"]["adaptive"]
     request = dict(base["request"], handoff=handoff)
+    if "ramp" in stats:
+        request["ramp_scale"] = run["request"]["ramp_scale"]
     _check(_digest(run) == _digest(dict(base, request=request, timing=dict(timing, adaptive=stats))),
            "补采计划额外修改了校时、文件、绑定或其他设置")
     start, end = meta["start"], meta["end"]

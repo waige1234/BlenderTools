@@ -296,6 +296,15 @@ python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case
 - 在 `receipt.json` 的 `validation[片段].window` 查看 `vs_edge`、`review` 和 `limits`。逐片确认键数未增、原中点无新增或加重超差，修改器数量与窗口和目标通道数相符。保留动作时模拟外部修改，核对阻断和恢复。
 - 查看 `variants.window.corrected`。其中 `edge_grid` 复现第十七批网格，`odd_eighth` 是每片 384 个固定错位点，`window_audit` 是另留的 288 个边界点，`all` 包含新增位置。另查 `transition` 的 6.5 和 7 步实际读数。各指标分别看峰值大小和位置。见[验收记录](../docs/PHASE_FIVE_WINDOW.md)。
 
+## 第五阶段第十九批接收端窄峰斜坡修正
+
+```sh
+python -B -X utf8 tools/run_adaptive_test.py --blender "/path/to/blender" --case TH_60 --format GLB --output ".local/reports/ramp-glb-th-60"
+python -B -X utf8 tools/review_ramps.py ".local/reports/ramp-glb-th-60"
+```
+
+使用全新目录。T 系列复用 S 系列导出与全部验收时刻，在同一次导入额外执行一次接收修正和恢复。GLB 覆盖 TH_60、T1_60 及 T2_30、T2_60、T2_120、T2_240。其余三格式复测 T2_60。核对 `validation[片段].ramp` 的实际修改器数、系数摘要、原中点对照、相同网格峰值差和计时。另查两档 `variants` 中的 `keys`、`transition` 及 `corrected`。第二条命令只读现有记录，按源峰位与缩放重建姿势斜坡、形态斜坡、平台和区间外四组。详见[实机验收](../docs/PHASE_FIVE_RAMP.md)。
+
 ## 覆盖计划
 
 [第零阶段](../docs/PHASE_ZERO.md)、[第一阶段](../docs/PHASE_ONE.md)和[第二阶段首批](../docs/PHASE_TWO.md)分别记录已验证范围。以下为分层计划，尚未全部执行。记录格式见[验收模板](../docs/VALIDATION_TEMPLATE.md)。

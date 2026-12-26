@@ -16,15 +16,16 @@ PROTECT_CASES = {f"P{code}_{fps}": (scale, fps)
 SELECT_CASES = {"Q"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 EDGE_CASES = {"R"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
 WINDOW_CASES = {"S"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
-PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES}
+RAMP_CASES = {"T"+case[1:]: timing for case, timing in PROTECT_CASES.items()}
+PLATFORMS = {**PROTECT_CASES, **SELECT_CASES, **EDGE_CASES, **WINDOW_CASES, **RAMP_CASES}
 CASES = {"BLIND": (0, 2049), "KEYS": (1, 2057), "GUIDED": (3, 2093), "CLOCKS": (3, 2093),
          "REDUCE": (3, 3456), "PROTECT": (3, 3456),
-         **{case: (3, 3584 if case in EDGE_CASES or case in WINDOW_CASES else 3456) for case in PLATFORMS}}
+         **{case: (3, 3584 if case in EDGE_CASES or case in (WINDOW_CASES | RAMP_CASES) else 3456) for case in PLATFORMS}}
 WIDTH = 7/4096
 
 
 def side_profile(case):
-    if case in WINDOW_CASES:
+    if case in (WINDOW_CASES | RAMP_CASES):
         return "WINDOW"
     if case in EDGE_CASES:
         return "EDGE"

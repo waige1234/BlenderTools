@@ -1,6 +1,6 @@
 """比较八倍对照和源端补采。GUIDED 比较候选预算，CLOCKS 比较接收时钟，REDUCE 比较邻键补采，
 PROTECT 复核原中点，P{H|1|2}_{30|60|120|240} 组合反向 NLA 缩放与接收时钟。
-将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核，S 增加 WINDOW 与独立边界读数。
+将 P 换成 Q 可在相同时钟下对比 PROTECT 和 SELECT，R 增加 EDGE 与固定奇八分步复核，S 增加 WINDOW 与独立边界读数，T 复用 WINDOW 检查局部斜坡。
 """
 
 import argparse
@@ -174,12 +174,13 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
                                     and not prior_grid.intersection(extra_grid), "独立边界点或窗口负例无效")
                             sections.update(edge_grid=prior_grid, window_audit=extra_grid)
     require(output["plan"]["adaptive"] == declared and (grid or output["blocked"] == "SOURCE_BUDGET")
-            and runs.keys() == limits.keys() | {"base"}
+            and runs.keys() == limits.keys() | ({"base", "ramp"} if data.get("case") in hint_fixture.RAMP_CASES else {"base"})
             and data["blocked"] == ["INVALID_ARGUMENT", "INVALID_HANDOFF", "STALE_PLAN"]
             and inputs["adaptive_handoffs"] == {k: output["adaptive_handoffs"][k][name] for k in limits},
             "补采档位、交接输入或保护用例不符")
     original, control = data["original_keys"], runs["base"]
-    for label, run in runs.items():
+    for variant, run in runs.items():
+        label = "window" if variant == "ramp" else variant
         handoffs, stats = output["handoffs"], None
         if audit is not None:
             control_grid = "audit" if sides else "fine" if clock else "blind"
@@ -211,7 +212,7 @@ def _measure(data, source, output, inputs, name, timing, start, end, grid=None, 
             subsets.extend(k for k in ("hinted", "near_hints", "unseen") if k in actual)
             subsets.extend(sections)
         within = {k: _within(actual[k], limits[label]) if stats and actual[k] else None for k in subsets}
-        results[label] = dict(keys=keys, model=stats, corrected=actual, within=within, restored=True, **status)
+        results[variant] = dict(keys=keys, model=stats, corrected=actual, within=within, restored=True, **status)
     if sides:
         _sides(data, source, output, name, start, end, results, platform=bool(clock))
     return results
@@ -351,24 +352,25 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
         middle = _helper("exchange_side_residual")._schedule(start, end, adaptive)[1][1::2]
     for label, result in results.items():
         run = data["variants"][label]
+        profile = "window" if label == "ramp" else label
         if label != "base":
             stats = result["model"]
             info = stats["neighbors"]
             used = reference["neighbors"]["total"]
-            guarded = label in ("protect", "select", "edge", "window")
-            limit = 3584 if label in ("edge", "window") else 3456
+            guarded = profile in ("protect", "select", "edge", "window")
+            limit = 3584 if profile in ("edge", "window") else 3456
             require(info["seed"] == sorted(seed)
                     and (used <= info["total"] <= limit if guarded else info["total"] == used)
                     and all(stats[k] == reference[k] for k in ("hints", "local", "before", "probes"))
-                    and run["plan"]["timing"]["adaptive"]["timing_risk"] == output["handoff_risks"][label][name],
+                    and run["plan"]["timing"]["adaptive"]["timing_risk"] == output["handoff_risks"][profile][name],
                     "各档选点起点、求值预算或接收键距不符")
             if guarded:
                 guard = info["guard"]
                 actual = result["corrected"]
                 extra = 0
-                if label in ("select", "edge", "window") and "selection_extra" in actual:
+                if profile in ("select", "edge", "window") and "selection_extra" in actual:
                     extra += actual["selection_extra"]["frames"]
-                if label in ("edge", "window") and "edge_extra" in actual:
+                if profile in ("edge", "window") and "edge_extra" in actual:
                     extra += actual["edge_extra"]["frames"]
                 require(actual["held_out"]["frames"] == guard["before"]["count"] == guard["after"]["count"] == 1046
                         and actual["protect_holdout"]["frames"] == guard["holdout"]["count"]
@@ -409,6 +411,23 @@ def _sides(data, source, output, name, start, end, results, *, platform=False):
                 "时间窗、实际补采上限、原键、中点或恢复不符")
         new["window"] = dict(vs_edge=_difference(old, new, ("all", "edge_grid", "odd", "odd_eighth",
                               "window_audit", "protect_holdout", "held_out")), limits=run["limits"], review=reviewed)
+    if "ramp" in results:
+        old, new = results["window"], results["ramp"]
+        runs = data["variants"]
+        run = runs["ramp"]
+        stats = run["plan"]["timing"]["adaptive"]["ramp"]
+        scale = hint_fixture.RAMP_CASES[data["case"]][0] if name == "Return" else 1.
+        review = side_metrics.midpoint_changes(paired["window"], paired["ramp"], middle, adaptive["options"])
+        bench = {k: runs[k]["bench"] for k in ("window", "ramp")}
+        require(run["plan"]["request"]["ramp_scale"] == scale and old["keys"] == new["keys"]
+                and run["keys"] == runs["window"]["keys"] and stats["modifiers"] == run["generators"]
+                and stats["window_modifiers"] == runs["window"]["limits"]
+                and bench["window"]["calls"] == bench["ramp"]["calls"] > 0
+                and all(len(x["ns"]) == 7 and min(x["ns"]) > 0 for x in bench.values())
+                and review["count"] == 1046 and not review["violations"] and not new["midpoint_changes"]["violations"],
+                "斜坡原键、补采、原中点、修改器或计时不符")
+        new["ramp"] = dict(stats, review=review, bench=bench, vs_window=_difference(old, new,
+            ("all", "odd", "odd_eighth", "window_audit", "held_out", "protect_holdout")))
     if platform:
         clip, = [c for c in output["plan"]["clips"] if c["name"] == name]
         risk = output["platform_risks"][name]
@@ -574,6 +593,8 @@ def verify(folder, src):
                     validation[name]["edge"] = results["edge"].pop("edge")
                 if "window" in results:
                     validation[name]["window"] = results["window"].pop("window")
+                if "ramp" in results:
+                    validation[name]["ramp"] = results["ramp"].pop("ramp")
     return dict(format=src["format"], case=src["case"], build=src["build"], processes=pids,
                 validation=validation, removed=removed)
 

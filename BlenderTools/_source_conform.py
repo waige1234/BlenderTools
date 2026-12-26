@@ -124,7 +124,7 @@ def _rotations(samples, times, name, axes, columns):
     return result
 
 
-def source_plan(rig, mesh, meta, grid, groups):
+def source_plan(rig, mesh, meta, grid, groups, ramp_scale=None):
     """在已校时的活动槽内规划同一批时刻，原键与非目标槽保持不动。"""
     adaptive = meta["adaptive"]
     root, samples = adaptive["root"], adaptive["samples"]
@@ -144,14 +144,27 @@ def source_plan(rig, mesh, meta, grid, groups):
         from ._source_window import schedule as window_schedule
         spans = window_schedule(info, meta["fps"]/meta["fps_base"], grid["target_rate"])
 
-    def add(dest, slot, path, values, size):
+    ramps = []
+    if ramp_scale is not None:
+        from . import _clip_ramps
+        context = _clip_ramps.intervals(meta, grid, times, ramp_scale)
+        ratio = grid["target_rate"]/(meta["fps"]/meta["fps_base"])
+
+    def add(dest, slot, path, values, size, *, width, metric, factor=1.):
         for i in range(size):
             extra = {t: _stored(v[i]) for (t, _), v in checked(zip(times, values, strict=True))}
             if any(value is None for value in extra.values()):
                 raise QueryError("ADAPTIVE_SAMPLES", "补采值无法以单精度存储", path=path)
-            if spans:
+            active = spans
+            if ramp_scale is not None:
+                threshold = 5*adaptive["options"][metric]/factor
+                active = _clip_ramps.schedule(context, rows[path, i], extra, ratio, width, threshold)
+                if active:
+                    ramps.append((slot, path, i, active))
+            if active:
                 group = next(g for g in groups.values() if g["additions"] is dest)
-                group.setdefault("windows", {})[slot, path, i] = spans
+                group["ramp"] = ramp_scale is not None
+                group.setdefault("windows", {})[slot, path, i] = active
             if extra:
                 schedule.append((slot, path, i, list(extra.items())))
                 dest[slot, path, i] = extra
@@ -169,7 +182,8 @@ def source_plan(rig, mesh, meta, grid, groups):
                 values.append([_dot(axis, delta)/scale for axis in axes])
         else:
             values = _rotations(samples, times, name, axes, columns)
-        add(additions, handle, path, values, size)
+        add(additions, handle, path, values, size, width=ramp_scale,
+            metric="position_m" if name == root else "angle_rad", factor=unit*scale if name == root else 1.)
 
     if adaptive["shape"] != meta["shape_animated"]:
         raise QueryError("ADAPTIVE_CHANNELS", "片段与补采形态绑定不符")
@@ -186,7 +200,14 @@ def source_plan(rig, mesh, meta, grid, groups):
                        for p in checked(samples))):
             raise QueryError("ADAPTIVE_CHANNELS", "请检查形态通道、参考键、遮罩、锁定、静音及数值范围")
         _columns(rows, path, 1, grid["count"])
-        add(additions, handle, path, [(p["shape"],) for p in samples], 1)
+        add(additions, handle, path, [(p["shape"],) for p in samples], 1, width=1.,
+            metric="shape")
     risk = review(meta["start"], meta["fps"]/meta["fps_base"], grid["target_rate"], samples)
     limits = dict(windows=spans) if info.get("mode") == "WINDOW" else {}
+    if ramp_scale is not None:
+        count = sum(len(r[-1]) for r in ramps)
+        if not 0 < count <= 256:
+            raise QueryError("ADAPTIVE_CHANNELS", "有效斜坡修改器数量须为 1 至 256", count=count)
+        limits = dict(ramp=dict(modifiers=count, channels=len(ramps), digest=digest(ramps),
+                                intervals=context[0], window_modifiers=len(spans)*len(schedule)))
     return dict(**limits, inserted=len(times), scalar_keys=len(times)*len(schedule), digest=digest(schedule), timing_risk=risk)

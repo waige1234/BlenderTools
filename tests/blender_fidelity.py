@@ -319,11 +319,11 @@ def _exercise(fmt, root, source, case, task):
                     readers.append(dict(name=name, profile=profile, clock=clock, pid=data["pid"], elapsed_ms=ms))
     check(all(not (root/p).exists() for p in outputs) and measure()["snapshot"] == before["snapshot"]
           and scene.frame_current == 4 and scene.frame_subframe == .25, "exchange recovery")
-    if task == "PLATFORM" and case in (fixture.EDGE_CASES | fixture.WINDOW_CASES):
+    if task == "PLATFORM" and case in (fixture.EDGE_CASES | fixture.WINDOW_CASES | fixture.RAMP_CASES):
         # 普通恢复快照没有覆盖平台边沿。文件清理后再核对两段所有独立错位读数。
         for clip in CLIPS:
             times = fixture.edge_audit(clip["start"])
-            if case in fixture.WINDOW_CASES:
+            if case in (fixture.WINDOW_CASES | fixture.RAMP_CASES):
                 times.update(fixture.window_audit(clip["start"]))
             prior = outputs["x8"]["measured"][clip["name"]]
             restored = sample.measure(fmt, rig, mesh, times=sorted(times), all_bones=True, precision=True)

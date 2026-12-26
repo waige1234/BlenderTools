@@ -832,6 +832,25 @@ if reply["ok"]:
 - 接收端将 `adaptive_handoffs.window[片段名]` 交给 `plan_clip_conform`，核对 `timing.adaptive.windows` 的 `[起始帧, 结束帧, 锁定帧]`。仅在限定范围将求值时间固定到保留键。每个区间会在根平移、叶骨四元数及已绑定的形态值通道各添加一个 `LIMITS` 修改器。它们是接收端的附加开销，原交换文件不包含这些限制。
 - `conform_clip` 默认预演并恢复。`keep=True` 时保留动作副本，须在同一进程模块用 `restore_clip` 及原令牌恢复。外部改动副本上的键或修改器后会拒绝覆盖。源端文件清理仍使用 `restore_exchange`。严格复核可因平台外的残差而拦截交接。详见[实测与限制](../docs/PHASE_FIVE_WINDOW.md)。
 
+### 接收端窄峰斜坡修正
+
+若局部补采后斜坡两侧仍有直接取键引起的跳变，可在接收端使用同一份 `WINDOW` 交接做两次预检。下面的 `request` 是已核准的 `plan_clip_conform` 参数，包含接收角色 UID、主文件路径、目标帧率及单片段的 `adaptive_handoffs.window` 记录。示例适用于确认源姿势条带为半倍缩放的片段。
+
+```python
+standard = bt.plan_clip_conform(**request)
+adjusted = bt.plan_clip_conform(**request, ramp_scale=0.5)
+if standard["ok"] and adjusted["ok"]:
+    old = standard["data"]["timing"]["adaptive"]
+    new = adjusted["data"]["timing"]["adaptive"]
+    print(old["digest"] == new["digest"], new["ramp"])
+```
+
+- 省略 `ramp_scale` 时沿用原方案。活动动作填 1，简单 NLA 取源端 `plan_clip_exchange` 对应片段的 `scale`，仅支持 0.5、1、2，反向也用正数。形态曲线按场景时间处理。单片段交接不一定能辨别缩放，参数须与源设置核准。改变目标时钟须重新进行源预检。
+- 只支持无换值的 `WINDOW`，以八倍原键及已保留的格外源键为端点。仅处理相邻间距大于 0.0004 且不超过 1/256 源帧的窄段，最多 16 段。使用前须确认这些区间具有相应近键平台和内部线性运动。任意缓动、混合约束或复杂 NLA 未验证。
+- 在接收动作副本上以限定范围的常量生成器淡入，替代全通道时间限制。保留原键、原手柄及全部补采键。局部变化小的分量跳过，相邻段合并相同端点。平台覆盖原中点、键距不足、区间不匹配或修改器总数超出 1 至 256 时拒绝执行。
+- 查 `timing.adaptive.ramp` 的源区间 `intervals`、通道数 `channels`、新旧数量 `modifiers` 和 `window_modifiers` 及安排摘要 `digest`。上层 `timing.adaptive.digest` 仍只标识写入键。源模型和 `timing_risk` 沿用原交接，修正效果需在接收端重读。
+- `conform_clip` 默认预演恢复。需要测量时用独立未保存后台副本及 `keep=True`，在同一进程以 `restore_clip` 恢复。外部修改系数会阻止恢复。生成器仅存在于副本上，原文件无须改写。见[验收数据及开销](../docs/PHASE_FIVE_RAMP.md)。
+
 ### 交接前定位平台与原中点冲突
 
 启用 `PROTECT` 和目标时钟后，两处报告回答不同问题。两者都以源场景帧定位。查询时请标明接收有效帧率。改变接收帧率、动作、槽或条带映射后要重新规划。
