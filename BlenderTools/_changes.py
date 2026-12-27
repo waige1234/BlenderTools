@@ -10,6 +10,7 @@ from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, reso
 from ._queries import _invalid
 from . import _constraint_edit, _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
+from . import _material_edit
 from . import _keyframe_edit, _nla_edit, _support_edit, _transfer
 
 
@@ -188,6 +189,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, _material_edit.MaterialPlan):
+        return _material_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _support_edit.SupportPlan):
         return _support_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _transfer.TransferPlan):
@@ -273,6 +276,7 @@ def model(*, plan, keep=False):
     protected_verified 和 pose_changed。恢复前请保留原动作，即使其使用者为零。
     NLA 只调整指定条带。selected 是条带设置，channels 是混合读数，pose_changed 比较当前帧世界变换。
     跨角色传递在目标动作副本上替换映射曲线。保留两个原动作，恢复前保持源角色、目标及其他绑定不变。
+    材质编辑仅在目标对象槽绑定路径副本，使用 restore_model 取消保留的编辑。
     支撑修正在目标副本的根位置曲线上补键，保护旧键。predicted 为采样预测，after 为当前帧实测。
     """
     if type(keep) is not bool:
@@ -308,6 +312,8 @@ def restore_model(*, token):
                 baseline = _nla_edit.restore(record)
             elif record.get("kind") == "keyframe":
                 baseline = _keyframe_edit.restore(record)
+            elif record.get("kind") == "material":
+                baseline = _material_edit.restore(record)
             elif record.get("kind") == "mesh":
                 baseline = _mesh_edit.restore(record)
             elif record.get("kind") == "curve":

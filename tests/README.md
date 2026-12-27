@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第六阶段第二批材质实测
+
+用两个不同的新目录分别启动工厂后台。除十组 CPU Cycles 渲染，还在独立目录写入并链接本次合成的 linked.blend，核实只读拒绝。回执包含局部路径、隐藏引用、预演中断、外部冲突和恢复结果。脚本不保存当前场景。
+
+```powershell
+python -B -X utf8 tools/run_material_test.py --edit --blender "路径/blender.exe" "本次输出目录"
+python -B -X utf8 tools/run_material_test.py --edit --review "本次输出目录"
+```
+
+查看[实机验收范围](../docs/PHASE_SIX_MATERIAL_EDIT.md)及[离线保护测试](test_material_edit.py)。首批命令继续有效。
+
 ## 第六阶段首批材质实测
 
 在仓库根目录使用 Blender 5.1.2 和不存在的独立输出目录。父目录应已存在。第一条命令启动工厂后台、隔离配置和临时文件，生成三幅合成源图和十张 CPU Cycles 小图。第二条只读取这次的结果。正式验收使用两个新目录分别执行，比较各状态的像素和恢复结果。预期在缺图阶段看到合成 blue.png 不存在的诊断。

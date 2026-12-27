@@ -97,7 +97,72 @@ def review(folder):
                 samples={name: row["samples"] for name, row in rows.items()}, restored=True)
 
 
-def run(blender, output):
+GRAY = (128/255,)*3
+EDITS = dict(before=BLUE, cancelled=BLUE, disconnect=(1, 0, 0), reconnected=BLUE,
+             replace=GRAY, external=BLUE, confirmed=GRAY, restored=BLUE, object=GREEN, after=BLUE)
+
+
+def review_edit(folder):
+    """离线复核第二批的冲突、组路径、插口、对照对象和渲染恢复。"""
+    folder = Path(folder).resolve(strict=True)
+    root = folder/"result"
+    receipt = read(root/"receipt.json")
+    require(read(folder/"exit.json") == dict(pid=receipt["pid"], code=0) and receipt["restored"]
+            and receipt["frames"] == list(EDITS), "incomplete edit receipt")
+    require(sha256((root/"linked.blend").read_bytes()).hexdigest() == receipt["library"], "changed library")
+    plan, events = receipt["plan"], receipt["events"]
+    require([g["instances"] for g in plan["before"]["groups"]] == [2, 2], "path counts")
+    require(plan["copies"] == 3 and plan["args"]["path"] == ["A", "Inner"] and
+            plan["before"]["effective_objects"] == 2 and receipt["preview"]["restored"] and
+            not receipt["preview"]["recovery"], "plan or preview")
+    for name, code in dict(stale="STALE_PLAN", consumed="UNKNOWN_RECOVERY", wrong_type="TYPE_MISMATCH",
+                           wrong_instance="NOT_FOUND", unchanged="NO_CHANGE", hidden="HIDDEN_SLOT",
+                           interrupt="CANCELLED", library="READ_ONLY", timeout="TIMEOUT",
+                           partial="CHANGE_FAILED").items():
+        require(events[name]["code"] == code, name)
+    for name in ("interrupt", "hidden", "partial"):
+        require(events[name]["details"]["restored"], name)
+    for name in ("rewire", "copy_node", "source", "new_user", "new_group_user", "rebind", "during"):
+        event = events[name]
+        require(event["code"] == "RESTORE_CONFLICT" and event["details"]["recovery_started"] is False
+                and not event["details"]["restored"], name)
+    rows, frames = {}, {}
+    for name, expected in EDITS.items():
+        data = (root/("render-"+name+".png")).read_bytes()
+        row = read(root/(name+".json"))
+        require(sha256(data).hexdigest() == row.pop("sha256") and
+                data[16:24] == bytes.fromhex("0000002000000010"), "changed PNG")
+        rows[name], frames[name] = row, raster(data)
+        require(len(row["samples"]) == 2 and all(len(p) == 3 and dist(p, q) < .008
+                for p, q in zip(row["samples"], (expected, BLUE))), name+" pixels")
+        start = rows["before"]
+        nested = name in ("disconnect", "replace", "external", "confirmed")
+        local = nested or name == "object"
+        uid = row["material"]
+        require(row["original"] == start["original"] and (uid != start["original"]) == local and
+                row["slots"] == [["OBJECT" if local else "DATA", uid], ["DATA", start["original"]],
+                                 ["OBJECT", None]] and row["b"] == start["b"] and
+                row["materials"] == start["materials"] + local and row["groups"] == start["groups"] + 2*nested,
+                name+" copies")
+        if local:
+            require(row["after"]["material_uid"] == uid and
+                    row["after"]["group_uids"] == (row["a"] if nested else []) and
+                    all((x != y) == nested for x, y in zip(row["a"], row["b"], strict=True)), name+" path")
+        else:
+            require(row == start and frames[name] == frames["before"], name+" baseline")
+        peers = [s["peer"] for s in row["sockets"] if s["kind"] == "LINK"]
+        ref = plan["args"]["replacement"] if name in ("replace", "confirmed") else plan["before"]["source"]
+        require(len(peers) == (name != "disconnect") and all(p["path"] == ["A", "Inner"] and
+                all(p[k] == v for k, v in ref.items()) for p in peers), name+" link")
+    require(frames["external"] == frames["before"] and frames["replace"] == frames["confirmed"]
+            and len(set(frames.values())) == 4, "expected four different images")
+    for name, value in (("blue", (0, 0, 255)), ("gray", (128, 128, 128)), ("green", (0, 255, 0))):
+        require((root/(name+".png")).read_bytes() == png(value), "changed texture")
+    return dict(pid=receipt["pid"], build=receipt["build"], version=receipt["version"],
+                samples={name: row["samples"] for name, row in rows.items()}, restored=True)
+
+
+def run(blender, output, *, edit=False):
     exe = Path(blender).resolve(strict=True)
     folder = Path(output).resolve()
     folder.mkdir()
@@ -106,7 +171,7 @@ def run(blender, output):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BLENDER_USER_")}
     temp = str(folder/"temp")
     env.update(BLENDER_USER_RESOURCES=str(folder/"profile"), TEMP=temp, TMP=temp, TMPDIR=temp)
-    script = Path(__file__).resolve().parents[1]/"tests/blender_materials.py"
+    script = Path(__file__).resolve().parents[1]/"tests"/("blender_material_edit.py" if edit else "blender_materials.py")
     args = [exe, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode", "--threads", "2",
             "--python-exit-code", "1", "--python", script, "--", folder/"result"]
     with (folder/"console.log").open("xb") as stream:
@@ -115,7 +180,7 @@ def run(blender, output):
     with (folder/"exit.json").open("x") as stream:
         json.dump(dict(pid=proc.pid, code=code), stream)
     require(code == 0, "inspect the retained host log before continuing")
-    return review(folder)
+    return review_edit(folder) if edit else review(folder)
 
 
 if __name__ == "__main__":
@@ -123,6 +188,9 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--blender")
     modes.add_argument("--review", action="store_true")
+    parser.add_argument("--edit", action="store_true", help="第六阶段第二批，局部链接编辑与恢复")
     parser.add_argument("output")
     args = parser.parse_args()
-    print(json.dumps(review(args.output) if args.review else run(args.blender, args.output), allow_nan=False))
+    inspect = review_edit if args.edit else review
+    print(json.dumps(inspect(args.output) if args.review else run(args.blender, args.output, edit=args.edit),
+                     allow_nan=False))

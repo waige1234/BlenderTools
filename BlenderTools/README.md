@@ -483,6 +483,25 @@ def inspect_group(material_uid, row):
 - LINK 为树内连线，INTERFACE 为跨组同标识符的对应关系，BYPASS 为静音节点内部旁路。state 可为 CONNECTED、MUTED、DISABLED、INVALID 或无对端时的空值。linked 是原始插口属性，组边界可有对应关系而没有外部连线。
 - `shader_nodes(check_files=True)` 仅查文件元数据。missing_instances 按展开路径和可达状态计数，images 按图像 UID 去重。has_data 仅表示缓存。图块列前五项，按对象继续分页查 `material_dependencies`。原有导出依赖报告仍按树保守去重，不随本次实例查询改变。参见[渲染验证](../docs/PHASE_SIX_MATERIALS.md)。
 
+## 材质局部编辑与恢复
+
+先用 `material_slots` 核对有效材质和槽号，用 `shader_sockets` 查输入和同树输出。path 是组节点名数组，根树传空数组。下面的名称和标识符来自[双层组样本](../docs/PHASE_SIX_MATERIAL_EDIT.md)，其他文件须用实际读数。
+
+```python
+import BlenderTools as bt
+
+def inspect_change(uid, material_uid, disconnect=False):
+    source = None if disconnect else {"node": "Group Input", "identifier": "Socket_2"}
+    return bt.plan_material_edit(uid=uid, slot=0, material_uid=material_uid,
+                                 path=["A", "Inner"], node="Group Output",
+                                 identifier="Socket_1", replacement=source)
+```
+
+- **只读预检**　`reply["ok"]` 为真后核对 `reply["data"]` 中的 ready、before、change 和 copies。输入须已有唯一连线。显式传 `replacement=None` 断开，替换只接同树同类型输出。预检后放弃只需丢弃计划。
+- **执行**　仅在获授权的可写副本使用 `bt.model(plan=reply["data"])`。默认为实际写入、验证和恢复，可能标脏，after 中的临时 UID 在恢复后失效。要保留传 `keep=True`。用返回的 after.material_uid 重新查局部树。每次复制一个材质和路径上的每层组，其他实例及图像仍共享。DATA 槽切到 OBJECT 后如显露旧引用，返回 HIDDEN_SLOT 并退回原归属。
+- **取消保留**　记录成功回执中的 `data.recovery`，同一文件、进程、视图层和包实例执行 `bt.restore_model(token=token)`。恢复前勿保存重开、清理原材质或重载模块。恢复完成后令牌失效。保护范围内的外部改动会触发 RESTORE_CONFLICT，先检查槽、引用和连线。预演被外部变化打断时还要检查 `error.details.recovery`。不得自动重试或覆盖。
+- 仅限当前视图层内的单场景本地对象模式网格。暂不支持链接库和覆盖、含动画或资产标记的材质与树、超过八层的组、脚本节点、无效连线和多输入目标。按 Cycles 输出检查结构，不执行渲染或修改图像文件。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。

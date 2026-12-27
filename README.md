@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第六阶段第二批已完成[局部材质编辑与恢复](docs/PHASE_SIX_MATERIAL_EDIT.md)。** 新增 `plan_material_edit`，通过 `model` 与 `restore_model` 预演、保留和撤销单槽链接调整。已实测共享材质、嵌套组副本、取消、冲突和实际着色。见[用法](BlenderTools/README.md#材质局部编辑与恢复)。
+
 **第六阶段首批已完成[材质归属与节点检查](docs/PHASE_SIX_MATERIALS.md)。** 五项只读查询可定位有效材质槽、共享对象、嵌套实例和插口路径。已实测双层组、同名输出、静音、颜色空间与缺图。见[用法](BlenderTools/README.md#材质归属与着色节点)。
 
 第五阶段已完成限定范围的[收尾复核](docs/PHASE_FIVE_REVIEW.md)，包含四格式、两个接收端的 FBX 对照和恢复证据。
