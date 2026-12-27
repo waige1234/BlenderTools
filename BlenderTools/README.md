@@ -35,6 +35,41 @@ result = bt.scene()
 
 模块在当前进程缓存，示例不改启动文件。开发期间新加文件若已存在却无法导入，先核对包路径、已加载子模块和该目录的导入缓存。刷新查找器只能重新发现文件，已加载的源码应在干净会话复测。通过 Blender MCP 使用时先查已有专用摘要，需补查时再用 `execute_blender_code`。每次独立请求重新 `import BlenderTools as bt`，将字典赋给 `result`，多项结果用字典包装。
 
+## 游戏资产质量检查
+
+`bt.asset_check()` 在对象模式检查当前场景的原始网格，包括隐藏对象和当前视图层外的对象。传 `uid` 时只检查该对象。共享使用者始终在全文件统计。查询无需选中或激活目标，不创建 UV 或材质，不修复资产。可用 `python -B -X utf8 -m BlenderTools help asset_check` 离线查看分组及默认值。
+
+```python
+import BlenderTools as bt
+
+rules = {"max_triangles": 5000, "max_slots": 4, "max_outside_loops": 0,
+         "max_mesh_objects": 1, "max_material_objects": None}
+step = {"tool": "asset_check", "args": {"rules": rules, "uv_layer": "GameUV", "limit": 10}}
+reply = bt.call(step["tool"], **step["args"])
+if not reply["ok"]:
+    print(reply["error"]["code"])
+else:
+    report = reply["data"]
+    print(report["status"], report["failed_objects"], report["violations"])
+    for row in report["items"]:
+        if not row["passed"]:
+            print(row["object"]["uid"], row["failures"])
+```
+
+`rules` 是扁平字典。省略的键沿用默认值，显式 `None` 停用对应规则。阈值是 0 到 2⁵³−1 的整数，等于上下限时合格。至少保留一项无需 UV 层即可判断的规则。以下按单对象计数，括号内为默认值。未列默认值的规则只报告读数，需显式设置阈值。
+
+| 类别 | 规则和读数 |
+|---|---|
+| 几何 | `min_faces`（1）、`max_vertices`、`max_triangles`、`max_ngons`（超过四角的面）、`max_isolated_vertices`（0）、`max_wire_edges`（0）、`max_degenerate_faces`（0）、`max_non_manifold_edges`（含开放边界）。三角形取原网格实际三角化数量。 |
+| UV | `max_missing_uv`（0，缺层计 1）、`max_uv_layers`、`max_nonfinite_loops`（0）、`max_zero_area_faces`（0）、`max_outside_loops`（严格超出 [0,1] 的有限面角）。默认检查活动层，可按名称指定。缺层时后三项读数为 null，启用的对应规则进入 `skipped`。 |
+| 材质 | `max_slots`、`max_empty_slots`（0，含未分配面的空槽）、`max_unassigned_faces`（0，槽号无效或实际槽为空的面）。同一面可能同时触发空槽和未分配两条规则。 |
+| 共享 | `max_mesh_objects` 按共享该网格的不同对象计。`max_material_objects` 取各有效材质对应对象数的最大值，无材质为 0。包括自身和场景外对象，同一对象重复引用只计一次。被对象槽覆盖的底层材质不计为有效使用。 |
+
+- `epsilon` 默认 1e-6。退化面积阈值为其平方，几何按对象局部单位，UV 按 UV 单位。详细序号按对象 UID 调 `topology`、`uv`、`material_slots` 或按材质 UID 调 `material_users`。
+- `status` 为全范围的 `PASS`、`FAIL` 或 `EMPTY`。无网格时 `passed=None`。零面的网格仍接受检查。每条违规含组名、规则、实测值、阈值。`violations` 按触发的对象和规则组合计数。
+- 按对象名、UID 排序。每次查询重读全范围，按 `offset`、`limit`（1 至 100）返回明细。续页看 `next_offset`，合并前比较 `report_digest`。摘要覆盖配置、整份报告、槽位引用和各槽分配面数。坐标、贴图或着色内容的变化未必改变报告。
+- `bt.batch([step])` 和 `bt.start_task(run_id=..., steps=[step])` 均可用。任务 `SUCCEEDED` 后仍要逐项核对 `task_result` 中的 `items[i]["data"]["status"]`。资产违规不会中断后续步骤。大场景可按 UID 拆成多步以便取消，单次场景检查不按页让出主循环。见[实机对照](../docs/PHASE_NINE_ASSETS.md)。
+
 ## 异步只读任务
 
 在同一个 Blender 进程、同一包实例的主线程中提交。调用前自定本次唯一的 `run_id`，例如用 `uuid`，连接中断后可直接按此标识核查。窗口定时器每轮最多执行一项，后台按需单步推进。不要在窗口中循环等待状态。

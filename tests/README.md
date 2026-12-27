@@ -693,6 +693,15 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第九阶段游戏资产检查
+
+```text
+python -B -X utf8 tools/run_assets_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_assets_test.py --review "同一验收目录"
+```
+
+第一条启动独立工厂后台，保存并重开基线，构建合规与违规样例，复核共享材质使用者、分页摘要、外部改变、恢复和模式保护。随后复用下方任务验收的另一后台和临时窗口，检查规则违规仍继续、目标丢失保留部分结果。每次使用不存在的新目录。第二条仅读回三份回执、基线指纹与退出码。规则边界和无宿主参数预检见 [test_assets.py](test_assets.py)，实测见[第二批验收](../docs/PHASE_NINE_ASSETS.md)。
+
 ## 第八阶段复核与第九阶段任务
 
 ```text

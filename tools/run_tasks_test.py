@@ -43,6 +43,15 @@ def _host(path, mode):
     expected = dict(success="SUCCEEDED", cancel="CANCELLED", expired="TIMED_OUT", failure="FAILED")
     if mode == "MANUAL":
         expected.update(empty="SUCCEEDED", simulation="SUCCEEDED")
+    if "quality" in cases:  # 兼容第九阶段首批保留的历史回执。
+        expected.update(quality="SUCCEEDED", missing="FAILED")
+        quality = [item["data"] for item in cases["quality"]["items"]]
+        missing = cases["missing"]
+        require([r["status"] for r in quality] == ["FAIL", "PASS"]
+                and quality[0]["items"][0]["failures"] ==
+                [dict(group="geometry", rule="max_triangles", actual=12, limit=11)]
+                and missing["task"]["failed_index"] == 1 and missing["task"]["error"]["code"] == "NOT_FOUND"
+                and missing["total"] == 1 and missing["items"][0]["data"] == quality[0], "asset verdict")
     require(cases.keys() == expected.keys(), "cases")
     for key, state in expected.items():
         _case(key, cases[key], mode, state)

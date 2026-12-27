@@ -60,6 +60,13 @@ def common(report):
                     "FAILED")
     yield from task(report, "success", steps, "SUCCEEDED")
     check(report["cases"]["success"]["items"][-1]["data"] == dict(vertices=8, polygons=6), "factory cube")
+    strict = dict(tool="asset_check", args=dict(rules=dict(max_triangles=11)))
+    exact = dict(tool="asset_check", args=dict(rules=dict(max_triangles=12)))
+    yield from task(report, "quality", [strict, exact], "SUCCEEDED")
+    check([item["data"]["status"] for item in report["cases"]["quality"]["items"]] == ["FAIL", "PASS"],
+          "asset verdict")
+    missing = dict(tool="asset_check", args=dict(uid=2**40))
+    yield from task(report, "missing", [strict, missing, exact], "FAILED")
     check(before == fx.snapshot(), "task mutated host")
 
 
