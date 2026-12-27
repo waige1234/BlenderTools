@@ -8,6 +8,9 @@ import threading
 
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
+from ._geometry_nodes import geometry_nodes, geometry_inputs
+from ._geometry_result import geometry_instances, geometry_result
+from ._geometry_attributes import COMPONENTS, DOMAINS, geometry_attributes
 from ._queries import DEFAULT_FIELDS, FIELDS, OBJECT_TYPES, QUERIES
 from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
 from ._plans import PLANNERS
@@ -52,6 +55,10 @@ from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT
                        weight_groups, weights)
 
 QUERIES["modifiers"] = modifiers
+_GEOMETRY_QUERIES = dict(geometry_nodes=geometry_nodes, geometry_inputs=geometry_inputs,
+                         geometry_attributes=geometry_attributes, geometry_instances=geometry_instances,
+                         geometry_result=geometry_result)
+QUERIES.update(_GEOMETRY_QUERIES)
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
 QUERIES["plan_clip_conform"] = plan_clip_conform
 WRITES = dict(WRITES, export_clips=export_clips, restore_exchange=restore_exchange,
@@ -132,6 +139,11 @@ _EXAMPLES = {
     "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
+    "geometry_nodes": {"uid": 1},
+    "geometry_inputs": {"uid": 1, "modifier_uid": 2},
+    "geometry_attributes": {"uid": 1, "component": "INSTANCES"},
+    "geometry_instances": {"uid": 1},
+    "geometry_result": {"uid": 1},
     "udim_tiles": {"image_uid": 3, "required_tiles": [1001, 1002, 1011], "check_files": True},
     "plan_udim_edit": {"uid": 1, "slot": 0, "material_uid": 2, "node": "Image Texture",
                        "image_uid": 3, "tile": 1002, "replacement_uid": 4},
@@ -282,6 +294,8 @@ def help(tool):
                      if tool == "plan_nla_edit"
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
+                     else "Blender 主线程，当前场景网格的原始修改器" if tool in ("geometry_nodes", "geometry_inputs")
+                     else "Blender 主线程，对象模式网格，求值需要当前视图层" if tool in _GEOMETRY_QUERIES
                      else "Blender 主线程，当前文件的 UDIM 图像" if tool == "udim_tiles"
                      else "Blender 主线程，当前文件的材质或着色节点组"
                      if tool in _MATERIAL_QUERIES and tool != "material_slots"
@@ -339,6 +353,11 @@ def help(tool):
             "plan_clip_exchange", "export_clips", "restore_exchange") else {}),
         **({"writes_files": False, "max_depth": 8, "execute": "model", "restore": "restore_model"}
            if tool in ("plan_material_edit", "plan_texture_edit", "plan_udim_edit") else {}),
+        **({"writes_files": False} if tool in _GEOMETRY_QUERIES else {}),
+        **({"limit": [1, 100]} if tool in _GEOMETRY_QUERIES and tool != "geometry_result" else {}),
+        **({"sources": ["ORIGINAL", "EVALUATED"], "components": list(COMPONENTS), "domains": list(DOMAINS),
+            "sample_limit": [0, 16]} if tool == "geometry_attributes" else {}),
+        **({"max_depth": [0, 16]} if tool == "geometry_result" else {}),
         **({"tile": [1001, 2000]} if tool in ("udim_tiles", "plan_udim_edit") else {}),
         **({"execution_temp_files": True} if tool == "plan_udim_edit" else {}),
         **({"writes_files": False, "limit": [1, 100]} if tool in _MATERIAL_QUERIES else {}),

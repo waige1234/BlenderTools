@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第六阶段第五批几何节点实测
+
+在 Blender 5.1.2 的新工厂后台中合成共享三角网格与节点组，依次验证 13 个状态。使用两个不同的新输出目录重复运行。离线复核可直接读取其中任一目录，核对进程、输入标识、属性传播、实例矩阵、世界顶点、逐面顶点集合和恢复情况。
+
+```powershell
+python -B -X utf8 tools/run_geometry_nodes_test.py --blender "路径/blender.exe" "本次输出目录"
+python -B -X utf8 tools/run_geometry_nodes_test.py --review "本次输出目录"
+```
+
+详见[验收记录](../docs/PHASE_SIX_GEOMETRY_NODES.md)、[后台样例](blender_geometry_nodes.py)和[离线边界测试](test_geometry_nodes.py)。
+
 ## 第六阶段第四批多图块实测
 
 使用 Blender 5.1.2 和新的独立目录。工厂后台生成两对象、双层组和四块彩色 UDIM。脚本仅在本次生成的合成文件中注入缺块、损坏及冲突。每轮保留 14 张完整渲染及逐图块读数，另查临时目录清理情况。预期日志含无效图像和主动缺块的诊断。

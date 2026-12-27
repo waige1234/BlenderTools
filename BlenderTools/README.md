@@ -555,6 +555,33 @@ def inspect_udim(uid, material_uid, image_uid, donor_uid):
 
 在已授权的可写副本用 `bt.model(plan=plan["data"])` 预演，传 `keep=True` 保留。两种模式都在新临时目录写入本次组装的图块，打包并清理后挂接独立副本。STAGING_CONFLICT 表示有临时内容需要人工核对，不能盲目删除。保留后可用 after.source.image_uid 核实打包结果。按 `bt.restore_model(token=result["data"]["recovery"])` 在同一会话撤回。遇到 RESTORE_CONFLICT 先查原图、供图、相邻块、引用和设置。撤回缺块修复会还原到缺块现场。
 
+## 几何节点与最终几何
+
+这五项只读查询均以当前场景网格对象的 `uid` 定位。原始配置可在编辑时查，最终输出要求对象模式及当前视图层。使用 Blender 主线程，求值读取当前帧及子帧。可以批量读取，没有应用修改器或实现实例的写入步骤。
+
+```python
+import BlenderTools as bt
+
+def inspect_geometry(uid):
+    stack = bt.geometry_nodes(uid=uid)
+    if not stack["ok"]:
+        return stack
+    steps = [{"tool": "geometry_result", "args": {"uid": uid}},
+             {"tool": "geometry_instances", "args": {"uid": uid, "limit": 5}}]
+    for mod in stack["data"]["items"]:
+        if not mod["missing_group"]:
+            steps.append({"tool": "geometry_inputs",
+                          "args": {"uid": uid, "modifier_uid": mod["modifier_uid"]}})
+    return bt.batch(steps)
+```
+
+- 示例取栈中第一页几何节点修改器。按 `next_offset` 翻页。位置 `index` 含其他类型的修改器，`modifier_uid` 对应同一对象栈内的 `persistent_uid`。组输入用 `identifier` 精确过滤，区分默认值、保存值和命名属性绑定。
+- 先看 `geometry_result` 的 `original`、`direct`、`instances` 和 `expanded.complete`。直接网格为空时仍可能有实例或其他组件。展开统计已包含直接网格，单位为 BU。超出深度、出现外部引用或非网格组件时查看 `expanded.warnings`。
+- `bt.geometry_attributes(uid=uid, source="ORIGINAL", domain="POINT")` 查看基础网格。默认来源是整栈求值，指定 `component="INSTANCES"` 查逻辑实例域。用 `attribute` 选名称，`sample_offset` 和 `sample_limit` 分页取值，标量统计覆盖整列。
+- `geometry_instances` 返回的内部几何 `reference_path` 可交给 `geometry_attributes` 查原型，也可交给 `geometry_instances` 查下一层。路径按引用表索引组成，场景或时间变化后重新读取。根层提供世界矩阵，内层矩阵相对所在集合。
+
+见[实机对照、覆盖范围与计数限制](../docs/PHASE_SIX_GEOMETRY_NODES.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。
