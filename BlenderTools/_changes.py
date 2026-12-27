@@ -276,7 +276,7 @@ def model(*, plan, keep=False):
     protected_verified 和 pose_changed。恢复前请保留原动作，即使其使用者为零。
     NLA 只调整指定条带。selected 是条带设置，channels 是混合读数，pose_changed 比较当前帧世界变换。
     跨角色传递在目标动作副本上替换映射曲线。保留两个原动作，恢复前保持源角色、目标及其他绑定不变。
-    材质编辑仅在目标对象槽绑定路径副本，使用 restore_model 取消保留的编辑。
+    材质编辑仅在目标对象槽绑定路径副本。贴图编辑另建独立打包图像，使用 restore_model 撤销。
     支撑修正在目标副本的根位置曲线上补键，保护旧键。predicted 为采样预测，after 为当前帧实测。
     """
     if type(keep) is not bool:

@@ -502,6 +502,29 @@ def inspect_change(uid, material_uid, disconnect=False):
 - **取消保留**　记录成功回执中的 `data.recovery`，同一文件、进程、视图层和包实例执行 `bt.restore_model(token=token)`。恢复前勿保存重开、清理原材质或重载模块。恢复完成后令牌失效。保护范围内的外部改动会触发 RESTORE_CONFLICT，先检查槽、引用和连线。预演被外部变化打断时还要检查 `error.details.recovery`。不得自动重试或覆盖。
 - 仅限当前视图层内的单场景本地对象模式网格。暂不支持链接库和覆盖、含动画或资产标记的材质与树、超过八层的组、脚本节点、无效连线和多输入目标。按 Cycles 输出检查结构，不执行渲染或修改图像文件。
 
+## 纹理依赖与局部贴图替换
+
+`texture_dependencies` 至少指定 material_uid 或 image_uid 之一，同时给出则取交集。按图像反查覆盖文件内材质实例，不遍历世界、灯光和未被材质使用的孤立组。图像的 users 是直接引用数，nodes 是去重后的节点数，total 是展开路径数。missing 和 mismatches 按匹配的图像 UID 去重，empty 按空图像节点实例计。核对 complete 和 warnings 后再使用结果。分页和 target 与着色查询相同。
+
+```python
+import BlenderTools as bt
+
+def inspect_texture(object_uid, mat_uid, original_uid, donor_uid):
+    uses = bt.texture_dependencies(image_uid=original_uid, check_files=True,
+                                   expected_space="sRGB", offset=0, limit=20)
+    plan = bt.plan_texture_edit(uid=object_uid, slot=0, material_uid=mat_uid,
+                                path=["A", "Inner"], node="Image Texture",
+                                image_uid=original_uid, replacement_uid=donor_uid,
+                                color_space="Non-Color")
+    return uses, plan
+```
+
+示例取自[双层组实测](../docs/PHASE_SIX_TEXTURES.md)。路径和名称要换成本次会话读数。颜色空间按当前配置的名称精确匹配。仅当调用者指定了 expected_space 才判断是否符合预期。check_files 默认为假，开启时只查文件状态。has_data 单列缓存，is_data 表示数据色彩设置。
+
+- 预检读取原图和来源字节计算指纹。image_uid 必须匹配指定图像节点。省略 replacement_uid 则独立复制原图，省略 color_space 则沿用来源。可用当前文件中有效的图像 UID 局部替换缺失的外部图。原图和来源不写回。仅支持本地、未修改的普通单图，外部文件或单个打包数据不超过 128 MiB。其余限制沿用[材质局部编辑](#材质局部编辑与恢复)。
+- 仅在可写副本中将成功计划的完整 data 交给 `bt.model(plan=plan["data"])`。默认实际预演并恢复。传 `keep=True` 保留独立材质、路径上的组和单用户打包图像。after.source 返回 image_uid、color_space、size 和 sha256。替换不修改外部文件。
+- 同会话按 `bt.restore_model(token=result["data"]["recovery"])` 恢复。图像设置、引用、脏像素或受保护文件内容变化会阻止恢复。先核对冲突，勿自动覆盖或清理副本。撤销缺图修复会恢复原缺图绑定，不会生成丢失文件。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。

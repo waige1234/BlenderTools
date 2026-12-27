@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第六阶段第三批纹理实测
+
+使用 Blender 5.1.2 和未占用的新目录。脚本在隔离工厂后台创建合成贴图、共享材质与嵌套节点组。仅对本次生成并核实字节的源图模拟缺失、更改和损坏。预期日志中有不支持的图像格式及蓝图缺失诊断。离线复核检查退出状态、文件指纹、实例、冲突、恢复和 16 张真实渲染图。
+
+```powershell
+python -B -X utf8 tools/run_texture_test.py --blender "路径/blender.exe" "本次输出目录"
+python -B -X utf8 tools/run_texture_test.py --review "本次输出目录"
+```
+
+正式验收使用两个独立输出目录，另复跑前两批。参见[实测结果](../docs/PHASE_SIX_TEXTURES.md)和[离线测试](test_texture_edit.py)。
+
 ## 第六阶段第二批材质实测
 
 用两个不同的新目录分别启动工厂后台。除十组 CPU Cycles 渲染，还在独立目录写入并链接本次合成的 linked.blend，核实只读拒绝。回执包含局部路径、隐藏引用、预演中断、外部冲突和恢复结果。脚本不保存当前场景。

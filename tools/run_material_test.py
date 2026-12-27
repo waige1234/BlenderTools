@@ -162,7 +162,7 @@ def review_edit(folder):
                 samples={name: row["samples"] for name, row in rows.items()}, restored=True)
 
 
-def run(blender, output, *, edit=False):
+def _launch(blender, output, script):
     exe = Path(blender).resolve(strict=True)
     folder = Path(output).resolve()
     folder.mkdir()
@@ -171,7 +171,7 @@ def run(blender, output, *, edit=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BLENDER_USER_")}
     temp = str(folder/"temp")
     env.update(BLENDER_USER_RESOURCES=str(folder/"profile"), TEMP=temp, TMP=temp, TMPDIR=temp)
-    script = Path(__file__).resolve().parents[1]/"tests"/("blender_material_edit.py" if edit else "blender_materials.py")
+    script = Path(__file__).resolve().parents[1]/"tests"/script
     args = [exe, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode", "--threads", "2",
             "--python-exit-code", "1", "--python", script, "--", folder/"result"]
     with (folder/"console.log").open("xb") as stream:
@@ -180,6 +180,11 @@ def run(blender, output, *, edit=False):
     with (folder/"exit.json").open("x") as stream:
         json.dump(dict(pid=proc.pid, code=code), stream)
     require(code == 0, "inspect the retained host log before continuing")
+    return folder
+
+
+def run(blender, output, *, edit=False):
+    folder = _launch(blender, output, "blender_material_edit.py" if edit else "blender_materials.py")
     return review_edit(folder) if edit else review(folder)
 
 

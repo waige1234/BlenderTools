@@ -1,8 +1,9 @@
-"""单个对象槽、单条着色输入链接的预检和局部修改。"""
+"""单个对象槽、单条着色输入链接或单张贴图的预检和局部修改。"""
 
 from copy import deepcopy
 from secrets import token_hex
 
+from . import _textures
 from ._core import QueryError, check_time, checked, recovery_scope
 from ._material_state import defaults, graph, link_key, links, locate, snapshot
 from ._materials import describe, material_users, resolve
@@ -69,7 +70,7 @@ class MaterialPlan:
 
     def __call__(self):
         spec = self.spec
-        _, _, _, obj, slot = locate(spec)
+        bpy, _, _, obj, slot = locate(spec)
         mat = slot.material
         if _uid(mat) != spec["material_uid"]:
             raise QueryError("IDENTITY_MISMATCH", "对象槽有效材质不匹配")
@@ -78,8 +79,19 @@ class MaterialPlan:
         tree = g.trees.get(path)
         if tree is None:
             raise QueryError("NOT_FOUND", "找不到目标组实例路径")
-        previous = _inspect(tree, spec)
-        ready = previous != spec["replacement"]
+        texture = spec["action"] == "TEXTURE_EDIT"
+        if texture:
+            node = tree.nodes.get(spec["node"])
+            if not node or node.type != "TEX_IMAGE" or _uid(node.image) != spec["image_uid"]:
+                raise QueryError("IDENTITY_MISMATCH", "图像纹理节点或图像 UID 不匹配")
+            images = _textures.image_state(bpy, spec)
+            previous, donor = images[spec["image_uid"]], images[spec["replacement_uid"]]
+            _textures._space(node.image, spec["color_space"])
+            ready, change = True, "ISOLATE_IMAGE" if previous == donor else "REPLACE_IMAGE"
+        else:
+            previous = _inspect(tree, spec)
+            ready = previous != spec["replacement"]
+            change = "DISCONNECT" if spec["replacement"] is None else "REPLACE"
         users = material_users(material_uid=mat.session_uid, limit=1)()
         groups = []
         for i in range(1, len(path)+1):
@@ -90,19 +102,18 @@ class MaterialPlan:
         before = dict(link=slot.link, material=describe(mat), data_users=obj.data.users,
                       effective_objects=users["effective_objects"], overridden=users["overridden"],
                       groups=groups, source=previous)
+        guard = snapshot(spec)
+        if texture:
+            before.update(donor=donor, connection=g.status(path, node.outputs),
+                          instances=sum(_uid(n.image) == spec["image_uid"] for n in g.nodes.values()
+                                        if n.type in ("TEX_IMAGE", "TEX_ENVIRONMENT")))
+            guard = digest((guard, images))
         return dict(args=spec, before=before, ready=ready, status="READY" if ready else "NO_CHANGE",
-                    change="DISCONNECT" if spec["replacement"] is None else "REPLACE",
-                    copies=1+len(path) if ready else 0, hidden_slot_check=slot.link == "DATA",
-                    guard=snapshot(spec))
+                    change=change, copies=1+len(path)+int(texture) if ready else 0,
+                    hidden_slot_check=slot.link == "DATA", guard=guard)
 
 
-def plan_material_edit(*, uid, slot, material_uid, node, identifier, replacement, path=()):
-    """预检单一网格对象槽的材质输入链接。path 是根至目标的组节点名列表，最多 8 层。
-
-    node 和 identifier 指已连线的输入，replacement 明确传 None 表示断链，或传同树输出
-    {"node": 名称, "identifier": 标识符}。只复制材质及指定路径上的组，其他组、图像仍共享。
-    DATA 槽需在写入时检查隐藏的 OBJECT 引用。将完整 data 交给 model，默认预演后恢复。
-    """
+def _target(uid, slot, material_uid, node, path):
     _validate_uid("uid", uid)
     _validate_uid("material_uid", material_uid)
     if type(slot) is not int or not 0 <= slot < 32767:
@@ -112,6 +123,33 @@ def plan_material_edit(*, uid, slot, material_uid, node, identifier, replacement
     for part in path:
         _text("path", part)
     _text("node", node)
+    return dict(uid=uid, slot=slot, material_uid=material_uid, path=list(path), node=node)
+
+
+def plan_texture_edit(*, uid, slot, material_uid, node, image_uid, replacement_uid=None, color_space=None, path=()):
+    """预检单一图像纹理节点的独立打包副本。image_uid 必须匹配当前图像，replacement_uid 指已载入的来源。
+
+    省略替换来源时复制原图。color_space 默认沿用来源，只修改副本。读取文件或打包字节核对指纹，
+    不写文件。允许用有效来源局部修复缺失的外部单图。通过 model 预演或保留，restore_model 恢复。
+    """
+    target = _target(uid, slot, material_uid, node, path)
+    _validate_uid("image_uid", image_uid)
+    if replacement_uid is not None:
+        _validate_uid("replacement_uid", replacement_uid)
+    if color_space is not None:
+        _text("color_space", color_space)
+    return MaterialPlan(dict(action="TEXTURE_EDIT", **target, image_uid=image_uid,
+                             replacement_uid=replacement_uid or image_uid, color_space=color_space))
+
+
+def plan_material_edit(*, uid, slot, material_uid, node, identifier, replacement, path=()):
+    """预检单一网格对象槽的材质输入链接。path 是根至目标的组节点名列表，最多 8 层。
+
+    node 和 identifier 指已连线的输入，replacement 明确传 None 表示断链，或传同树输出
+    {"node": 名称, "identifier": 标识符}。只复制材质及指定路径上的组，其他组、图像仍共享。
+    DATA 槽需在写入时检查隐藏的 OBJECT 引用。将完整 data 交给 model，默认预演后恢复。
+    """
+    target = _target(uid, slot, material_uid, node, path)
     _text("identifier", identifier)
     if replacement is not None:
         if type(replacement) is not dict or set(replacement) != {"node", "identifier"}:
@@ -119,8 +157,7 @@ def plan_material_edit(*, uid, slot, material_uid, node, identifier, replacement
         for k, v in replacement.items():
             _text(k, v)
         replacement = replacement.copy()
-    return MaterialPlan(dict(action="MATERIAL_EDIT", uid=uid, slot=slot, material_uid=material_uid,
-                             path=list(path), node=node, identifier=identifier, replacement=replacement))
+    return MaterialPlan(dict(action="MATERIAL_EDIT", **target, identifier=identifier, replacement=replacement))
 
 
 def _match(value):
@@ -128,7 +165,8 @@ def _match(value):
         raise QueryError("CHANGE_MISMATCH", "材质副本与预期不符")
 
 
-def _prepare(mat, spec, copies):
+def _prepare(bpy, mat, record):
+    spec, copies = record["spec"], record["copies"]
     duplicate = mat.copy()
     copies.append(duplicate.session_uid)
     tree = duplicate.node_tree
@@ -143,6 +181,9 @@ def _prepare(mat, spec, copies):
         instance.node_tree = child
         _match(instance.node_tree == child and child != original)
         tree = child
+    if spec["action"] == "TEXTURE_EDIT":
+        record["image"] = _textures.isolate(bpy, record, tree.nodes[spec["node"]], record["before"]["donor"])
+        return duplicate
     target = _socket(tree, spec, False)
     old, = target.links
     expected = links(tree)
@@ -168,7 +209,7 @@ def _verify(mat, duplicate, spec, copies, before):
             continue
         _match(other != tree and (not p or other.session_uid == copies[len(p)]))
         expected = links(tree)
-        if p == path:
+        if p == path and spec["action"] == "MATERIAL_EDIT":
             tail = spec["node"], spec["identifier"]
             old = before["source"]
             expected.remove((old["node"], old["identifier"], *tail))
@@ -184,6 +225,22 @@ def _remove(bpy, copies):
         item = resolve(blocks, uid, "COPY")
         _match(not item.users and not item.use_fake_user)
         blocks.remove(item, do_unlink=False)
+
+
+def _guard(record, *, restored=False, preparing=False):
+    spec = record["spec"]
+    signature = snapshot(spec, () if restored else record["copies"])
+    if spec["action"] == "TEXTURE_EDIT":
+        bpy = locate(spec)[0]
+        images = _textures.image_state(bpy, spec, None if restored else record["image_copy"])
+        if preparing:
+            # 挂接会改变使用者数量，不应改变旧图或供图的其他属性和源字节。
+            for key in ("source", "donor"):
+                old = record["before"][key]
+                if dict(images[old["uid"]], users=old["users"]) != old:
+                    raise QueryError("STALE_PLAN", "复制期间图像源发生变化")
+        return digest((signature, images))
+    return signature
 
 
 def _rollback(record):
@@ -202,20 +259,24 @@ def _rollback(record):
         # 切换归属后尚未完成赋值就被中断。保留显露的隐藏引用。
         slot.link = "DATA"
     _remove(bpy, copies)
+    if "image_copy" in record:
+        image = resolve(bpy.data.images, record["image_copy"], "IMAGE")
+        _match(not image.users and not image.use_fake_user)
+        bpy.data.images.remove(image, do_unlink=False)
     layer.update()
-    if snapshot(spec) != record["baseline"]:
+    if _guard(record, restored=True) != record["baseline"]:
         raise QueryError("RESTORE_FAILED", "材质槽、引用或节点树未恢复")
     return record["before"]
 
 
 def _check(record):
     try:
-        if snapshot(record["spec"], record["copies"]) == record["expected"]:
+        if _guard(record) == record["expected"]:
             return
     except Exception as exc:
         if isinstance(exc, QueryError) and exc.code == "TIMEOUT":
             raise
-    raise QueryError("RESTORE_CONFLICT", "材质、槽位、节点树或使用者已变化，未执行恢复",
+    raise QueryError("RESTORE_CONFLICT", "材质、槽位、节点树、图像、文件或使用者已变化，未执行恢复",
                      restored=False, recovery_started=False)
 
 
@@ -244,7 +305,7 @@ def execute(run, supplied, keep, pending):
     try:
         with recovery_scope():
             original = slot.material
-            duplicate = _prepare(original, spec, copies)
+            duplicate = _prepare(bpy, original, record)
             _verify(original, duplicate, spec, copies, before)
             record["binding"] = True
             if slot.link == "DATA":
@@ -257,10 +318,10 @@ def execute(run, supplied, keep, pending):
             _match(duplicate.users == 1)
             for uid in copies[1:]:
                 _match(resolve(bpy.data.node_groups, uid, "COPY").users == 1)
-            record["expected"] = snapshot(spec, copies)
+            record["expected"] = _guard(record, preparing=True)
         layer.update()
         _check(record)
-        after = dict(link="OBJECT", material_uid=copies[0], group_uids=copies[1:], source=spec["replacement"])
+        after = dict(link="OBJECT", material_uid=copies[0], group_uids=copies[1:], source=record.get("image", spec.get("replacement")))
         result = dict(action=spec["action"], uid=spec["uid"], before=before, after=after,
                       restored=False, recovery=None)
         digest(result)
