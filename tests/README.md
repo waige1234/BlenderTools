@@ -336,6 +336,19 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第七阶段第三批短序列
+
+常规测试和 Windows 真实中断各用全新目录。后者复用单帧专用控制台，只向本次隔离后台发送一次 Ctrl+C。先核对取消事件、已完成文件和回执，再启动第二个后台重建相同样例并补渲。复查模式仅读取证据。
+
+```powershell
+python -B -X utf8 tools/run_sequence_test.py --blender "路径/blender.exe" "序列新目录"
+python -B -X utf8 tools/run_sequence_test.py --review "序列新目录"
+python -B -X utf8 tools/run_sequence_interrupt.py --blender "路径/blender.exe" "中断新目录"
+python -B -X utf8 tools/run_sequence_interrupt.py --review "中断新目录"
+```
+
+见[合成与缺帧样例](blender_sequence.py)、[两进程中断样例](blender_sequence_interrupt.py)、[离线用例](test_sequence.py)与[验收记录](../docs/PHASE_SEVEN_SEQUENCE.md)。
+
 ## 第七阶段第二批单帧事务
 
 用两个全新目录独立运行常规验收，原目录留作离线复核。测试会故意用空目录挡住本次暂存主图，控制台出现一次无法保存的错误属于预期。复核器要求这次调用失败、两个分支文件保留且场景恢复。

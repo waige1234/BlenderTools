@@ -20,7 +20,7 @@ def _group(bpy, uid):
     return resolve(bpy.data.node_groups, uid, "TREE")
 
 
-def _guard(originals, copies=()):
+def _guard(originals, copies=(), *, session=True):
     bpy, scene, layer = _host()
     local(scene)
     r = scene.render
@@ -30,7 +30,7 @@ def _guard(originals, copies=()):
     for uid in checked([*originals, *copies]):
         tree = _group(bpy, uid)
         groups.append((_tree(tree), [(l.is_muted, l.is_valid) for l in checked(tree.links)]))
-    return digest((os.getpid(), bpy.data.filepath, _uid(scene), layer.name, owners, layers,
+    return digest((os.getpid() if session else None, bpy.data.filepath, _uid(scene), layer.name, owners, layers,
                    scene.frame_current, scene.frame_subframe, _uid(scene.camera), r.filepath,
                    r.image_settings.file_format, r.image_settings.color_mode, r.image_settings.color_depth,
                    r.use_file_extension, r.engine, r.use_compositing, r.use_multiview, r.use_sequencer,

@@ -26,7 +26,7 @@ def identity(path):
     return [info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)]
 
 
-def destination(raw):
+def destination(raw, *, allow_existing=False):
     folder = Path(raw)
     reserved = os.path.isreserved(folder) if hasattr(os.path, "isreserved") else folder.is_reserved()
     _require(folder.is_absolute() and not raw.startswith(("//", "\\\\")) and folder.name
@@ -34,7 +34,7 @@ def destination(raw):
     try:
         for parent in folder.parents:
             identity(parent)
-        _require(not os.path.lexists(folder) and folder.resolve() == folder)
+        _require((allow_existing or not os.path.lexists(folder)) and folder.resolve() == folder)
         return folder, identity(folder.parent)
     except (OSError, ValueError) as error:
         raise QueryError("UNSAFE_OUTPUT", "无法核准输出父目录") from error
@@ -47,10 +47,11 @@ def _separate(bpy, raw, folder):
             _require(not path.resolve().is_relative_to(folder))
 
 
-def layout(bpy, scene, graph, raw):
+def layout(bpy, scene, graph, raw, *, frame=None, allow_existing=False):
     render = scene.render
-    folder, parent = destination(raw)
-    _require(render.image_settings.file_format == "PNG" and not render.use_multiview and scene.frame_current >= 0)
+    folder, parent = destination(raw, allow_existing=allow_existing)
+    frame = scene.frame_current if frame is None else frame
+    _require(render.image_settings.file_format == "PNG" and not render.use_multiview and frame >= 0)
     _separate(bpy, render.filepath, folder)
     targets = ["main.png"]
     branches = []
@@ -63,7 +64,7 @@ def layout(bpy, scene, graph, raw):
         for item in checked(node.file_output_items):
             fmt = item.format if item.override_node_format else node.format
             _require(fmt.file_format == "PNG" and _plain(item.name))
-            targets.append(_item_name(prefix, item.name, "PNG", False, scene.frame_current))
+            targets.append(_item_name(prefix, item.name, "PNG", False, frame))
             _require(len(targets) <= 65)
         branches.append(dict(path=list(path), node=name, prefix=prefix))
     _require(len({n.casefold() for n in targets}) == len(targets) and

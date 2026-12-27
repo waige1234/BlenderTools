@@ -20,6 +20,8 @@ from ._queries import DEFAULT_FIELDS, FIELDS, OBJECT_TYPES, QUERIES
 from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
 from ._plans import PLANNERS
 from ._changes import WRITES
+from ._sequence_plan import plan_render_sequence
+from ._sequence import render_sequence, restore_sequence
 from ._still import plan_render_still, render_still, restore_still
 from ._repair import MESH_PLANNERS
 from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
@@ -71,10 +73,12 @@ QUERIES.update(_COMPOSITOR_QUERIES)
 _RENDER_QUERIES = dict(cameras=cameras, lights=lights, world_environment=world_environment,
                        render_settings=render_settings)
 QUERIES.update(_RENDER_QUERIES)
+QUERIES["plan_render_sequence"] = plan_render_sequence
 QUERIES["plan_render_still"] = plan_render_still
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
 QUERIES["plan_clip_conform"] = plan_clip_conform
-WRITES = dict(WRITES, render_still=render_still, restore_still=restore_still,
+WRITES = dict(WRITES, render_sequence=render_sequence, restore_sequence=restore_sequence,
+              render_still=render_still, restore_still=restore_still,
               export_clips=export_clips, restore_exchange=restore_exchange,
               conform_clip=conform_clip, restore_clip=restore_clip)
 QUERIES.update(exchange_formats=exchange_formats, plan_export=plan_export,
@@ -159,6 +163,9 @@ _EXAMPLES = {
     "lights": {"limit": 10},
     "world_environment": {"check_files": True},
     "render_settings": {},
+    "plan_render_sequence": {"scene_uid": 1, "output_dir": "/path/parent", "frames": [1, 2, 3]},
+    "render_sequence": {"plan": "<plan_render_sequence 的完整 data>"},
+    "restore_sequence": {"token": "<render_sequence 恢复冲突凭据>"},
     "plan_render_still": {"scene_uid": 1, "output_dir": "/path/new"},
     "render_still": {"plan": "<plan_render_still 的完整 data>"},
     "restore_still": {"token": "<render_still 恢复冲突凭据>"},
@@ -311,8 +318,9 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("独立未保存的 Blender 后台，CPU Cycles" if tool in ("render_still", "restore_still")
-                     else "Blender 主线程，当前场景" if tool == "plan_render_still"
+        "requires": ("独立未保存的 Blender 后台，CPU Cycles" if tool in ("render_still", "restore_still",
+                                                                          "render_sequence", "restore_sequence")
+                     else "Blender 主线程，当前场景" if tool in ("plan_render_still", "plan_render_sequence")
                      else "未保存的独立后台接收场景，同一包实例" if tool in ("conform_clip", "restore_clip")
                      else "对象模式，完整片段与预期接收对象" if tool == "plan_clip_conform"
                      else "同一后台进程，完整文件回执" if tool == "restore_exchange"
@@ -394,6 +402,9 @@ def help(tool):
         **({"writes_files": False, "renders": False, "execution_creates_directory": True,
             "max_depth": 8, "execute": "model", "restore": "restore_model"}
            if tool == "plan_compositor_edit" else {}),
+        **({"writes_files": tool == "render_sequence", "renders": tool == "render_sequence",
+            "execute": "render_sequence", "restore": "restore_sequence", "automatic_restore": True,
+            "max_frames": 32} if tool in ("plan_render_sequence", "render_sequence", "restore_sequence") else {}),
         **({"writes_files": tool == "render_still", "renders": tool == "render_still",
             "execute": "render_still", "restore": "restore_still", "automatic_restore": True}
            if tool in ("plan_render_still", "render_still", "restore_still") else {}),

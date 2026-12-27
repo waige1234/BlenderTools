@@ -51,7 +51,7 @@ def _expected(graph, layout, active, main):
     return expected
 
 
-def _inspect(args):
+def _inspect(args, *, allow_existing=False):
     bpy, scene, graph, info = inspect(args["scene_uid"], 8)
     if not info["current"]:
         raise QueryError("IDENTITY_MISMATCH", "仅允许当前场景")
@@ -73,7 +73,7 @@ def _inspect(args):
         raise QueryError("UNSUPPORTED_RENDER", "仅支持整帧、无边界裁切和渲染缓存的 RGB 或 RGBA 设置")
     if settings["total"] > 100 or any(q(limit=1)()["total"] > 100 for q in (cameras, lights)):
         raise QueryError("RENDER_LIMIT", "相机、灯光、视图层分别最多 100 个")
-    layout = paths.layout(bpy, scene, graph, args["output_dir"])
+    layout = paths.layout(bpy, scene, graph, args["output_dir"], allow_existing=allow_existing)
     formats = _expected(graph, layout, active, r.image_settings)
     originals = sorted({_uid(t) for t in graph.trees.values()})
     copies = trees._branches(graph, (), layout) if graph.trees else []
@@ -129,16 +129,20 @@ def restore_still(*, token):
 
     def restore():
         with _exclusive():
-            if token not in _pending:
-                raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已用过")
-            record = _pending[token]
-            check_time()
-            with recovery_scope():
-                _recover(record)
-                del _pending[token]
-                retained = files.release_empty(record["layout"], record["stamp"])
-                return dict(restored=True, staging=record["layout"]["directory"] if retained else None)
+            return _restore_pending(token)
     return restore
+
+
+def _restore_pending(token):
+    if token not in _pending:
+        raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已用过")
+    record = _pending[token]
+    check_time()
+    with recovery_scope():
+        _recover(record)
+        del _pending[token]
+        retained = files.release_empty(record["layout"], record["stamp"])
+        return dict(restored=True, staging=record["layout"]["directory"] if retained else None)
 
 
 def _invoke(bpy):

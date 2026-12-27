@@ -50,6 +50,7 @@ class ApiTests(unittest.TestCase):
                           "texture_dependencies", "plan_texture_edit", "udim_tiles", "plan_udim_edit",
                           "geometry_nodes", "geometry_inputs", "geometry_instances", "geometry_attributes",
                           "geometry_result", "plan_geometry_input_edit", "plan_compositor_edit",
+                          "plan_render_sequence", "render_sequence", "restore_sequence",
                           "plan_render_still", "render_still", "restore_still",
                           "cameras", "lights", "world_environment", "render_settings",
                           "compositor", "compositor_nodes", "compositor_sockets", "compositor_outputs",
@@ -62,7 +63,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(row["signature"], doc["signature"])
             self.assertEqual(doc["read_only"], tool not in (
                 "model", "restore_model", "export_clips", "restore_exchange", "conform_clip", "restore_clip",
-                "render_still", "restore_still"))
+                "render_still", "restore_still", "render_sequence", "restore_sequence"))
             self.assertEqual(doc["batch"], doc["read_only"])
             self.assertTrue(set(doc["default_fields"]) <= set(doc["fields"]))
             self.assertTrue(doc["description"])

@@ -36,19 +36,20 @@ def _monitor(proc, folder):
         json.dump(dict(pid=proc.pid, sender=os.getpid(), sent=True), stream)
 
 
-def _worker(blender, output):
+def _worker(blender, output, sequence=False):
     require(_members() == {os.getpid()}, "requires isolated console")
     signal.signal(signal.SIGINT, lambda *args: None)
-    _background(blender, output, "blender_still_interrupt.py", _monitor)
+    script = "blender_sequence_interrupt.py" if sequence else "blender_still_interrupt.py"
+    _background(blender, output, script, _monitor)
 
 
-def launch(blender, output):
+def launch(blender, output, *, sequence=False):
     require(os.name == "nt", "Windows only")
     config = subprocess.STARTUPINFO()
     config.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     config.wShowWindow = subprocess.SW_HIDE
     subprocess.run([sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), "--worker",
-                    str(Path(blender).resolve(strict=True)), str(Path(output).absolute())],
+                    str(Path(blender).resolve(strict=True)), str(Path(output).absolute())] + (["--sequence"] if sequence else []),
                    startupinfo=config, creationflags=subprocess.CREATE_NEW_CONSOLE, check=True)
 
 
@@ -72,10 +73,11 @@ if __name__ == "__main__":
     mode.add_argument("--blender")
     mode.add_argument("--worker", help=argparse.SUPPRESS)
     mode.add_argument("--review", action="store_true")
+    parser.add_argument("--sequence", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("output")
     args = parser.parse_args()
     if args.worker:
-        _worker(args.worker, args.output)
+        _worker(args.worker, args.output, args.sequence)
     else:
         if args.blender:
             launch(args.blender, args.output)

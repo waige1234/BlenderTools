@@ -709,6 +709,31 @@ def recover_conflict(recovery):
 - 仅 `RESTORE_CONFLICT` 有待核对的场景冲突。保留 `error.details.recovery`，在同一进程和模块中确认外部变化已消除后传给 `restore_still`。该操作只恢复现场，成功后凭据失效。已经开始恢复却失败时人工核对原树、路径与副本。
 - 本批支持对象模式 CPU Cycles、非负整数帧、单视图全幅 RGB 或 RGBA PNG。合成分支与主图同尺寸。实际读回、终止条件和限制见[验收记录](../docs/PHASE_SEVEN_STILL.md)。
 
+## 短帧序列预检与续渲
+
+沿用[单帧](#单帧预检与可恢复渲染)限制。传入**已有**本地绝对父目录和 1 至 32 个不同的非负整帧，按列表顺序执行。每帧独立目录，默认如 `frame_000002/main.png`，也可用同长度的 `names` 指定单层目录名。整批最多 512 张、合计 2.56 亿像素，另有单帧限制。
+
+```python
+import BlenderTools as bt
+
+def inspect_sequence(scene_uid, parent, resume=None, source_id=None):
+    return bt.plan_render_sequence(scene_uid=scene_uid, output_dir=str(parent),
+                                   frames=[2, 4, 5, 7], resume=resume, source_id=source_id)
+
+def execute_checked_sequence(plan_data):
+    return bt.render_sequence(plan=plan_data, timeout=240)
+
+def recover_sequence_conflict(token):
+    return bt.restore_sequence(token=token)
+```
+
+1. 预检不切帧。核对 `data.ready`、`blockers`、`items` 的相机标记、目录、文件规格和状态。仅将完整、确认过的 `data` 交给执行入口。它会切帧，先全部求值再逐张调用单帧事务，最后恢复原帧与原相机。整批共享时限，同步渲染不能被时限抢占。
+2. 保留成功的 `data.resume` 或停止时的 `error.details.resume`，核对 `rendered`、`skipped`、`restored` 和失败帧。若有 `recovery`，先在同一进程和包实例核对并撤回外部变化，再交给 `restore_sequence`。检查 `staging` 及 `cause` 中保留的文件。恢复不重渲或删除文件。
+3. 确认现场恢复、旧任务已停止，再以相同参数和完整回执重新预检。只有 `MISSING` 可补，`COMPLETE` 跳过。无凭据占用、目录内缺文件或内容变化都阻止整批写入，不自动采信旧图。已有目录即使空也不补写。
+4. 默认同进程。若需跨进程，首次就提供稳定的 `source_id`，由调用方核实场景、资产和依赖版本。构建、身份、配置、起始状态、父目录和逐帧求值摘要仍需匹配。摘要不能穷尽几何、材质、脚本和外部资源。回执由调用方本地保存，强杀导致回执丢失时需人工核对。
+
+见[相机切换与真实中断实验](../docs/PHASE_SEVEN_SEQUENCE.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。
