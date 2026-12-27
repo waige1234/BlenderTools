@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第六阶段第六批几何节点输入实测
+
+使用两个独立的新目录，在工厂后台为共享网格的两个对象建立同一个节点组。复核器从样例的点坐标、各点缩放值和拓扑设置重算世界顶点，同时检查对照对象、逐面几何、属性、取消、冲突及恢复。
+
+```powershell
+python -B -X utf8 tools/run_geometry_input_test.py --blender "路径/blender.exe" "本次输出目录"
+python -B -X utf8 tools/run_geometry_input_test.py --review "本次输出目录"
+```
+
+见[后台样例](blender_geometry_input_edit.py)、[离线测试](test_geometry_input_edit.py)与[实机记录](../docs/PHASE_SIX_GEOMETRY_INPUT.md)。
+
 ## 第六阶段第五批几何节点实测
 
 在 Blender 5.1.2 的新工厂后台中合成共享三角网格与节点组，依次验证 13 个状态。使用两个不同的新输出目录重复运行。离线复核可直接读取其中任一目录，核对进程、输入标识、属性传播、实例矩阵、世界顶点、逐面顶点集合和恢复情况。

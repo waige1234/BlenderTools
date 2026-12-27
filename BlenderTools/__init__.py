@@ -8,6 +8,7 @@ import threading
 
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
+from ._geometry_input_edit import plan_geometry_input_edit
 from ._geometry_nodes import geometry_nodes, geometry_inputs
 from ._geometry_result import geometry_instances, geometry_result
 from ._geometry_attributes import COMPONENTS, DOMAINS, geometry_attributes
@@ -94,6 +95,7 @@ PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_material_edit"] = plan_material_edit
 PLANNERS["plan_texture_edit"] = plan_texture_edit
 PLANNERS["plan_udim_edit"] = plan_udim_edit
+PLANNERS["plan_geometry_input_edit"] = plan_geometry_input_edit
 PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
 PLANNERS["plan_weight_edit"] = plan_weight_edit
@@ -144,6 +146,8 @@ _EXAMPLES = {
     "geometry_attributes": {"uid": 1, "component": "INSTANCES"},
     "geometry_instances": {"uid": 1},
     "geometry_result": {"uid": 1},
+    "plan_geometry_input_edit": {"uid": 1, "modifier_uid": 2, "group_uid": 3,
+                                 "identifier": "Socket_2", "value": 1.5},
     "udim_tiles": {"image_uid": 3, "required_tiles": [1001, 1002, 1011], "check_files": True},
     "plan_udim_edit": {"uid": 1, "slot": 0, "material_uid": 2, "node": "Image Texture",
                        "image_uid": 3, "tile": 1002, "replacement_uid": 4},
@@ -353,6 +357,8 @@ def help(tool):
             "plan_clip_exchange", "export_clips", "restore_exchange") else {}),
         **({"writes_files": False, "max_depth": 8, "execute": "model", "restore": "restore_model"}
            if tool in ("plan_material_edit", "plan_texture_edit", "plan_udim_edit") else {}),
+        **({"writes_files": False, "execute": "model", "restore": "restore_model", "attribute_domain": "POINT"}
+           if tool == "plan_geometry_input_edit" else {}),
         **({"writes_files": False} if tool in _GEOMETRY_QUERIES else {}),
         **({"limit": [1, 100]} if tool in _GEOMETRY_QUERIES and tool != "geometry_result" else {}),
         **({"sources": ["ORIGINAL", "EVALUATED"], "components": list(COMPONENTS), "domains": list(DOMAINS),

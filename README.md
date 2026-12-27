@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第六阶段第六批已完成[几何节点局部输入调整](docs/PHASE_SIX_GEOMETRY_INPUT.md)。** `plan_geometry_input_edit` 预检常量或点域属性绑定，配合 `model` 和 `restore_model` 调整单一修改器，保护共享节点组。见[用法](BlenderTools/README.md#几何节点输入调整与恢复)。
+
 **第六阶段第五批已完成[几何节点与最终几何检查](docs/PHASE_SIX_GEOMETRY_NODES.md)。** 五项只读查询区分原网格、求值网格与实例，支持按标识符查组输入、按引用路径查原型和属性域。见[用法](BlenderTools/README.md#几何节点与最终几何)。
 
 **第六阶段第四批已完成[UDIM 检查与局部替换](docs/PHASE_SIX_UDIM.md)。** `udim_tiles` 检查编号和缺块，`plan_udim_edit` 配合 `model` 和 `restore_model` 隔离整组、替换指定图块并恢复。见[用法](BlenderTools/README.md#多图块检查与局部替换)。

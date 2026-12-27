@@ -582,6 +582,33 @@ def inspect_geometry(uid):
 
 见[实机对照、覆盖范围与计数限制](../docs/PHASE_SIX_GEOMETRY_NODES.md)。
 
+## 几何节点输入调整与恢复
+
+从 `geometry_nodes` 取目标修改器的 `modifier_uid` 和 `group.uid`，从 `geometry_inputs` 取输入 `identifier`。对象 UID 必须同时提供，修改器 ID 在不同对象上可能重复。组接口名称也可能重复。
+
+```python
+import BlenderTools as bt
+
+def inspect_change(uid, mod, identifier, **change):
+    return bt.plan_geometry_input_edit(uid=uid, modifier_uid=mod["modifier_uid"],
+                                       group_uid=mod["group"]["uid"], identifier=identifier, **change)
+
+# 单选 value=1.5、value=False、value=[1, 2, 3]、value=[1, 0, 0, 1] 或 attribute="strength"。
+# 确认已获写入授权后，在同一个 Blender 进程中使用完整的预检 data。
+def preview(reply):
+    if reply["ok"] and reply["data"]["status"] == "READY":
+        return bt.model(plan=reply["data"])
+    return reply
+```
+
+预检只读，`NO_CHANGE` 无需执行。预演会实际写入再恢复，可能标脏文件。需保留时用 `bt.model(plan=reply["data"], keep=True)`，保存成功回执中的 `data.recovery`。在原模块会话中按相反顺序调用 `bt.restore_model(token=token)`。成功后凭据失效。
+
+- 调整只触及一个修改器的既有输入。切到常量时保留停用的属性名，切到属性时保留常量。原网格和共享组继续共用。仅支持可见普通输入。命名属性限无启用前序修改器、支持字段、同类型且无重名顶点组的公开点属性。
+- 比较 `before` 和 `after`。几何表示变化看 `geometry_changed`，公开命名属性变化看 `attributes_changed`。两者可独立变化。输入改变不保证在当前分支产生可见效果。
+- 旧计划或外部冲突发生时，核对目标值、组、使用者、场景时间、活动对象和选区。遇到 `RESTORE_CONFLICT` 保留现场和原凭据。若在预演或执行中检测到冲突，另查 `error.details.recovery`。切勿自动覆盖外部改动或重复执行。若提示 `recovery_started=True`，先核对实际状态。
+
+详见[实测结果和保护范围](../docs/PHASE_SIX_GEOMETRY_INPUT.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。
