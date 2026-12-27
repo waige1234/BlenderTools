@@ -336,6 +336,25 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第七阶段首批静帧对照
+
+用两个独立新目录分别运行。脚本仅在工厂后台临时场景建立三物体对照，核验 16 张 RGB8 PNG、相机和光照设置、输出及恢复。复核器还会比对宿主取样与独立解码、计算亮像素位置以及预测漫反射和背景颜色。
+
+```powershell
+python -B -X utf8 tools/run_render_test.py --blender "路径/blender.exe" "本次新目录"
+python -B -X utf8 tools/run_render_test.py --review "本次新目录"
+```
+
+见[后台样例](blender_render.py)、[离线测试](test_render.py)和[验收记录](../docs/PHASE_SEVEN_RENDER.md)。
+
+## 第六阶段八批复核
+
+依次传入以下八批各自生成的独立原目录。复核时保留原路径及回执。每套共 92 个状态和 98 张实际输出图，输入贴图另计。见[覆盖和限制](../docs/PHASE_SIX_REVIEW.md)。
+
+```powershell
+python -B -X utf8 tools/review_phase_six.py batch1 batch2 batch3 batch4 batch5 batch6 batch7 batch8
+```
+
 ## 第六阶段第八批合成局部编辑实测
 
 在两个独立新目录分别运行。每轮在未保存的工厂后台场景中建立共享根树和两级组，检查预演、保留、取消、冲突、恢复及 7 组实际输出。复核时保留原目录，核对 20 张 PNG 的完整像素、指纹、文件清单和输入连接。

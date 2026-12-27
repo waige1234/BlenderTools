@@ -8,6 +8,7 @@ import threading
 
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
+from ._render import cameras, lights, render_settings, world_environment
 from ._compositor_edit import plan_compositor_edit
 from ._geometry_input_edit import plan_geometry_input_edit
 from ._compositor import compositor, compositor_nodes, compositor_sockets
@@ -66,6 +67,9 @@ QUERIES.update(_GEOMETRY_QUERIES)
 _COMPOSITOR_QUERIES = dict(compositor=compositor, compositor_nodes=compositor_nodes,
                            compositor_sockets=compositor_sockets, compositor_outputs=compositor_outputs)
 QUERIES.update(_COMPOSITOR_QUERIES)
+_RENDER_QUERIES = dict(cameras=cameras, lights=lights, world_environment=world_environment,
+                       render_settings=render_settings)
+QUERIES.update(_RENDER_QUERIES)
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
 QUERIES["plan_clip_conform"] = plan_clip_conform
 WRITES = dict(WRITES, export_clips=export_clips, restore_exchange=restore_exchange,
@@ -148,6 +152,10 @@ _EXAMPLES = {
     "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
+    "cameras": {},
+    "lights": {"limit": 10},
+    "world_environment": {"check_files": True},
+    "render_settings": {},
     "compositor": {},
     "compositor_nodes": {"node_type": "R_LAYERS"},
     "compositor_sockets": {"node": "Group Output", "direction": "INPUT"},
@@ -312,6 +320,7 @@ def help(tool):
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
                      else "Blender 主线程，当前场景和本地合成节点树" if tool == "plan_compositor_edit"
+                     else "Blender 主线程，当前或指定场景，读取原始渲染配置" if tool in _RENDER_QUERIES
                      else "Blender 主线程，当前或指定场景，读取原始合成配置" if tool in _COMPOSITOR_QUERIES
                      else "Blender 主线程，当前场景网格的原始修改器" if tool in ("geometry_nodes", "geometry_inputs")
                      else "Blender 主线程，对象模式网格，求值需要当前视图层" if tool in _GEOMETRY_QUERIES
@@ -377,6 +386,8 @@ def help(tool):
         **({"writes_files": False, "renders": False, "execution_creates_directory": True,
             "max_depth": 8, "execute": "model", "restore": "restore_model"}
            if tool == "plan_compositor_edit" else {}),
+        **({"writes_files": False, "renders": False, "limit": [1, 100]} if tool in _RENDER_QUERIES else {}),
+        **({"max_depth": [0, 32]} if tool == "world_environment" else {}),
         **({"writes_files": False, "renders": False, "limit": [1, 100], "max_depth": [0, 32]}
            if tool in _COMPOSITOR_QUERIES else {}),
         **({"writes_files": False} if tool in _GEOMETRY_QUERIES else {}),

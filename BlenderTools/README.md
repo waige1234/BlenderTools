@@ -664,6 +664,28 @@ def undo_change(recovery):
 - `keep=True` 保留现场。记下 `data.recovery`，另用 `compositor_outputs(include_paths=True, check_files=True)` 核对主图、文件目标及占用状态。工具不渲染，不提供重复写入许可。仅在同进程、同模块、相同上下文调用恢复，保留原树。恢复删除无引用副本和空隔离目录，保留渲染文件。
 - `RESTORE_CONFLICT` 时先核对原树、副本、使用者、帧、输出配置和目录。保留令牌，若预演或执行中出现外部变化，另查 `error.details.recovery`。恢复已开始时遇错须人工核对，不盲重试。详见[实测和限制](../docs/PHASE_SIX_COMPOSITOR_EDIT.md)。
 
+## 相机灯光世界与渲染设置
+
+下列四项均只读，不切场景、不刷新依赖图或发起渲染。可指定 `scene_uid`，省略时读取当前场景。分页每次 1 至 100 项，按 `next_offset` 继续。
+
+```python
+import BlenderTools as bt
+
+result = bt.batch([
+    {"tool": "cameras", "args": {}},
+    {"tool": "lights", "args": {"limit": 10}},
+    {"tool": "world_environment", "args": {"check_files": True}},
+    {"tool": "render_settings", "args": {"check_files": True}},
+])
+```
+
+- `cameras` 用 `render_camera` 查渲染相机，另看 `active_object` 和 `viewport`。交互仅查当前窗口至多 16 个 3D 视口。后台和非当前场景的视口为 null。标记按帧、名称、相机 UID 列出，遇同帧多标记仍以场景实际指向为准。相机平面四角为局部坐标，镜头及传感器用毫米。
+- `lights` 分开列出数据使用者数、对象渲染开关、图层成员和可渲染集合路径。方向取世界矩阵的负 Z 轴，点光无定向光束。各灯型能量不可直接比较。角度为弧度。
+- `lights` 和 `world_environment` 可用 `layer` 指定视图层名称。省略时，当前场景取活动层，其他场景不推断活动层。世界查询区分 `scene_world`、`override` 和 `world`。按 `path` 查看环境贴图、天空和背景，`max_depth` 默认 8，最高 32。已链接插口的默认值不能代表当前着色值。
+- `render_settings` 按视图层分页，核对引擎、采样、分辨率、边界裁切、曝光和输出覆盖。整帧尺寸见 `resolution_full`，静帧候选见 `output.still`，不要用 `frame_path` 推断静帧。默认隐藏完整路径，显式 `include_paths=True` 可显示。`check_files` 只检查元数据。空风险列表不代表允许写入，文件分支另查 `compositor_outputs`。
+
+见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。

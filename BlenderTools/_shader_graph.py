@@ -54,7 +54,7 @@ def _index(sockets):
 class Graph:
     """每个插口都有独立可达状态。组边界只连接相同标识符，静音节点只走内部旁路。"""
 
-    def __init__(self, tree, depth, target):
+    def __init__(self, tree, depth, target, *, shader_output="OUTPUT_MATERIAL"):
         self.nodes = {}
         self.trees = {}
         self.warnings = set()
@@ -63,7 +63,7 @@ class Graph:
         self.links = self.invalid = self.muted = self.disabled = 0
         self.sockets = 0
         outputs, expanded, active_groups = [], set(), defaultdict(int)
-        root_type = "GROUP_OUTPUT" if target == "COMPOSITOR" else "OUTPUT_MATERIAL"
+        root_type = "GROUP_OUTPUT" if target == "COMPOSITOR" else shader_output
         for path, current, node in walk(tree, depth, self.warnings):
             self.nodes[path, node.name] = node
             self.trees[path] = current

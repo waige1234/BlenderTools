@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第七阶段首批已完成[相机、灯光、世界与渲染设置检查](docs/PHASE_SEVEN_RENDER.md)。** 第六阶段[八批复核](docs/PHASE_SIX_REVIEW.md)和[进入条件](docs/PHASE_SEVEN_PREREQUISITES.md)通过。新增四个只读入口，用 16 组静帧验证取景、光照、视图层世界覆盖和曝光。见[用法](BlenderTools/README.md#相机灯光世界与渲染设置)。
+
 **第六阶段第八批已完成[共享合成树局部编辑](docs/PHASE_SIX_COMPOSITOR_EDIT.md)。** 预检单条输入，在当前场景的独立副本上替换或断开连接，隔离主图与所有文件分支。见[调用与恢复](BlenderTools/README.md#合成节点局部编辑)。
 
 **第六阶段第七批已完成[合成节点只读检查](docs/PHASE_SIX_COMPOSITOR.md)。** 区分视图层来源、共享组实例、主图与文件输出分支，检查静帧路径、帧号和同名目标。见[用法](BlenderTools/README.md#合成节点只读检查)。
