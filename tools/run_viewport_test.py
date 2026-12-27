@@ -17,7 +17,7 @@ else:
     from run_render_test import decode
 
 
-def launch(blender, output):
+def launch(blender, output, *, bake=False):
     exe = Path(blender).resolve(strict=True)
     root = Path(output).resolve()
     root.mkdir()
@@ -26,10 +26,12 @@ def launch(blender, output):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BLENDER_USER_")}
     temp = str(root/"temp")
     env.update(BLENDER_USER_RESOURCES=str(root/"prefs"), TEMP=temp, TMP=temp, TMPDIR=temp)
-    script = Path(__file__).resolve().parents[1]/"tests"/"blender_viewport.py"
+    script = Path(__file__).resolve().parents[1]/"tests"/("blender_bake_window.py" if bake else "blender_viewport.py")
     args = [exe, "--factory-startup", "--disable-autoexec", "--offline-mode", "--no-window-focus",
             "-noaudio", "-p", "30", "30", "940", "720", "--threads", "2",
             "--python-exit-code", "1", "--python", script, "--", root/"result"]
+    if bake:
+        args.insert(1, "--enable-event-simulate")
     with (root/"log.txt").open("xb") as log:
         process = subprocess.Popen(args, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
         code = process.wait(timeout=240)

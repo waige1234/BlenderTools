@@ -686,6 +686,28 @@ result = bt.batch([
 
 见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
 
+## 独立副本烘焙与恢复
+
+仅在另起的、未保存的临时实例中执行。后台示例要求已选中唯一的活动网格，已设 CPU Cycles、RGB8 PNG，两个有面的材质槽共用一张活动目标图。目录须已存在且为本地绝对路径。多个目标按槽首次出现顺序各给一个新文件名。
+
+```python
+import BlenderTools as bt
+
+def bake_atlas(object_uid, output_dir):
+    p = bt.plan_bake_execution(object_uid=object_uid, output_dir=output_dir,
+                               uv_layer="Atlas", filenames=["atlas.png"], timeout=60)
+    if not p["ok"] or not p["data"]["ready"]:
+        return p
+    return bt.bake(plan=p["data"], timeout=60)
+```
+
+查看 `data.report` 与 `data.blockers`。只读预检不占目录，执行时重算整个计划。旧的 `plan_bake` 仍只做检查。执行限定静态网格、根层材质树、已加载的本地图像、自身 EMIT。目标是全新图像，源图保持原样。保存到独占暂存目录，恢复后再交付，成功时检查 `data.restored`、`files` 与 `delivered`。
+
+- 另起 `--factory-startup` 工厂窗口时预检显式传 `interactive=True`。若 `bake` 返回 `data.status == "RUNNING"`，保留 `data.job`，让出主循环，稍后在同一模块实例调用 `bt.finish_bake(job=job, timeout=60)`。仍在运行就等下一轮。按 Esc 后也必须收尾。不要忙等、重发、切换文件或卸载模块。
+- 出错查 `error.details`。遇到 `RESTORE_CONFLICT` 先核对并由改动者解除冲突，再用 `bt.restore_bake(token=details["recovery"])` 只恢复副本现场。已开始清场的 `RESTORE_FAILED` 须人工核对。
+- 保存中断保留非空暂存，未交付。若交付阶段中断，核对 `staging`、`delivered` 与 `remaining`，解决路径冲突且现场一致后，凭返回的 `resume` 调用 `bt.resume_bake(token=details["resume"])`。只补交，绝不重烘。已交付文件不能被替换。
+- 凭据只在原进程同一模块实例有效。超时不能抢占同步操作符，后台 Ctrl+C 也不能可靠判定取消。需要可验证取消时用独立窗口。见[实机结果与边界](../docs/PHASE_SEVEN_BAKE_EXECUTION.md)。
+
 ## 烘焙只读预检
 
 `plan_bake` 检查当前场景中的一个原始网格。首批范围为 CPU Cycles、自身表面 EMIT、材质根树活动图像纹理和独立新图。通过时 `ready=True` 表示满足已检查的副本条件。**原图一律保留，工具不会烘焙、加载缺图、写文件、改变选区或切换 UV。** 结果不能传给 `model`。

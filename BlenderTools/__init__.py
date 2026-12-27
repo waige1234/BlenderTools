@@ -21,6 +21,8 @@ from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
 from ._plans import PLANNERS
 from ._changes import WRITES
 from ._bake import plan_bake
+from ._bake_state import plan_bake_execution
+from ._bake_execute import bake, finish_bake, restore_bake, resume_bake
 from ._viewports import viewports
 from ._viewport_edit import plan_viewport, apply_viewport, restore_viewport
 from ._sequence_plan import plan_render_sequence
@@ -76,12 +78,14 @@ QUERIES.update(_COMPOSITOR_QUERIES)
 _RENDER_QUERIES = dict(cameras=cameras, lights=lights, world_environment=world_environment,
                        render_settings=render_settings)
 QUERIES.update(_RENDER_QUERIES)
+QUERIES["plan_bake_execution"] = plan_bake_execution
 QUERIES.update(viewports=viewports, plan_viewport=plan_viewport, plan_bake=plan_bake)
 QUERIES["plan_render_sequence"] = plan_render_sequence
 QUERIES["plan_render_still"] = plan_render_still
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
 QUERIES["plan_clip_conform"] = plan_clip_conform
-WRITES = dict(WRITES, apply_viewport=apply_viewport, restore_viewport=restore_viewport,
+WRITES = dict(WRITES, bake=bake, finish_bake=finish_bake, restore_bake=restore_bake, resume_bake=resume_bake,
+              apply_viewport=apply_viewport, restore_viewport=restore_viewport,
               render_sequence=render_sequence, restore_sequence=restore_sequence,
               render_still=render_still, restore_still=restore_still,
               export_clips=export_clips, restore_exchange=restore_exchange,
@@ -168,6 +172,11 @@ _EXAMPLES = {
     "lights": {"limit": 10},
     "world_environment": {"check_files": True},
     "render_settings": {},
+    "plan_bake_execution": {"object_uid": 1, "output_dir": "/path/parent"},
+    "bake": {"plan": "<plan_bake_execution 的完整 data>"},
+    "finish_bake": {"job": "<bake 返回的 job>"},
+    "restore_bake": {"token": "<恢复冲突的 recovery>"},
+    "resume_bake": {"token": "<交付中断的 resume>"},
     "plan_bake": {"object_uid": 1, "uv_layer": "UVMap"},
     "viewports": {"limit": 5},
     "plan_viewport": {"view_id": "<viewports 返回的 view_id>", "mode": "SCENE", "zoom": 10},
@@ -328,7 +337,9 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("当前场景，原始网格。报告独立副本烘焙条件" if tool == "plan_bake"
+        "requires": ("独立未保存后台或显式指定的工厂窗口，CPU Cycles，同一包实例"
+                     if tool in ("plan_bake_execution", "bake", "finish_bake", "restore_bake", "resume_bake")
+                     else "当前场景，原始网格。报告独立副本烘焙条件" if tool == "plan_bake"
                      else "当前交互窗口，普通 3D 视口，对象模式" if tool in ("plan_viewport", "apply_viewport", "restore_viewport")
                      else "当前场景，后台无交互视口" if tool == "viewports"
                      else "独立未保存的 Blender 后台，CPU Cycles" if tool in ("render_still", "restore_still",
@@ -415,6 +426,10 @@ def help(tool):
         **({"writes_files": False, "renders": False, "execution_creates_directory": True,
             "max_depth": 8, "execute": "model", "restore": "restore_model"}
            if tool == "plan_compositor_edit" else {}),
+        **({"writes_files": tool in ("bake", "finish_bake", "resume_bake"), "bakes": tool == "bake",
+            "execute": "bake", "finish": "finish_bake", "restore": "restore_bake", "resume": "resume_bake",
+            "scope": "ISOLATED_COPY", "max_slots": 32}
+           if tool in ("plan_bake_execution", "bake", "finish_bake", "restore_bake", "resume_bake") else {}),
         **({"writes_files": False, "renders": False, "bakes": False, "execute": None,
             "max_slots": 32, "limit": [1, 100], "scope": "ISOLATED_COPY"} if tool == "plan_bake" else {}),
         **({"writes_files": False, "renders": False, "execute": "apply_viewport",

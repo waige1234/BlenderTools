@@ -336,6 +336,19 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第七阶段第六批烘焙执行
+
+[离线保护](test_bake_execution.py)、[后台副本](blender_bake_execution.py)、[工厂窗口](blender_bake_window.py)和[独立复读器](../tools/run_bake_execution_test.py)配套使用。下列前两条各需一个不存在的新目录。第二条另启独立窗口，显式允许 Blender 事件模拟，仅向该窗口的运行中任务发送 Esc。后两条只复核已有证据。
+
+```sh
+python -B -X utf8 tools/run_bake_execution_test.py --blender "路径/blender.exe" "后台新目录"
+python -B -X utf8 tools/run_bake_execution_test.py --blender "路径/blender.exe" --window "窗口新目录"
+python -B -X utf8 tools/run_bake_execution_test.py --review "后台新目录"
+python -B -X utf8 tools/run_bake_execution_test.py --review --window "窗口新目录"
+```
+
+后台注入第二张保存失败与交付占位，保留暂存图及外部文件供复读。核对源图、材质、UV、活动对象、像素、首张交付身份和重复凭据。窗口验证原生取消后在同一窗口成功重做独立样例。见[验收记录](../docs/PHASE_SEVEN_BAKE_EXECUTION.md)。
+
 ## 第七阶段第五批烘焙预检
 
 每轮用全新目录。测试脚本只在工厂后台创建独立网格、材质与新图后执行 Cycles EMIT。离线核对模式不启动 Blender。故障注入发生在烘焙完成、保存前。

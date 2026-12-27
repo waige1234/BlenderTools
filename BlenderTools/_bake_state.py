@@ -1,0 +1,146 @@
+"""独立烘焙计划与签名。跨调用只保存普通值，重新按 UID 核准宿主对象。"""
+
+from array import array
+from hashlib import sha256
+import os
+from pathlib import Path
+import sys
+
+from . import _bake, _material_state as materials
+from ._core import QueryError, checked
+from ._materials import resolve
+from ._plans import _geometry_id, digest
+from ._queries import _host, _invalid, _uid
+from ._shaders import _text
+from ._textures import file_hash, inspect_image
+
+
+def _require(ok, code="UNSUPPORTED_BAKE"):
+    if not ok:
+        raise QueryError(code, "独立烘焙的来源、设置或身份不符合要求")
+
+
+def _mesh(mesh):
+    values = []
+    for layer in checked(mesh.uv_layers):
+        uv = array("f", [0])*len(layer.uv)*2
+        if uv:
+            layer.uv.foreach_get("vector", uv)
+        values.append((layer.name, layer.active, layer.active_render, sha256(uv).hexdigest()))
+    return (_uid(mesh), mesh.name, mesh.users, _geometry_id(mesh), values,
+            [_uid(m) for m in mesh.materials])
+
+
+def _object(obj):
+    return (_uid(obj), obj.name, obj.users, obj.active_material_index,
+            [list(v) for v in obj.matrix_world], obj.hide_render,
+            [(s.link, _uid(s.material)) for s in obj.material_slots], _mesh(obj.data))
+
+
+def _image(bpy, image, budget):
+    materials.local(image)
+    _require(image.has_data and not getattr(image, "animation_data", None) and not image.asset_data and
+             image.source in ("GENERATED", "FILE") and not image.use_multiview
+             and image.type in ("UV_TEST", "IMAGE"), "UNSUPPORTED_BAKE_IMAGE")
+    px = _bake._pixels(image, list(image.size), budget)
+    _require(px["status"] in ("UNIFORM", "VARIED"), "BAKE_PIXEL_LIMIT")
+    raw = None
+    if image.source == "FILE":
+        if image.packed_file:
+            raw = inspect_image(bpy, image)["sha256"]
+        else:
+            path = Path(bpy.path.abspath(image.filepath, library=image.library))
+            _require(path.is_absolute() and path.is_file() and not path.is_symlink(), "IMAGE_UNAVAILABLE")
+            raw = file_hash(path)
+    return (_uid(image), image.name, image.source, image.filepath, image.is_dirty, image.is_float,
+            list(image.size), image.colorspace_settings.name, image.alpha_mode, px["sha256"], raw)
+
+
+def _material(mat):
+    tree = mat.node_tree
+    return (materials._stamp(mat), materials._tree(tree), tree.nodes.active.name if tree.nodes.active else None)
+
+
+def source(uid):
+    bpy, scene, layer = _host()
+    obj = resolve(scene.objects, uid, "OBJECT")
+    for block in (scene, obj, obj.data):
+        materials.local(block)
+    _require(obj.type == "MESH" and not obj.data.is_editmode and not obj.data.shape_keys
+             and not obj.modifiers and not obj.constraints and not obj.parent and not obj.animation_data
+             and not obj.data.animation_data and len(obj.users_scene) == 1)
+    mats, images = {}, {}
+    budget = [4194304]
+    for slot in checked(obj.material_slots):
+        mat = slot.material
+        _require(mat is not None)
+        if _uid(mat) in mats:
+            continue
+        graph = materials.graph(mat)
+        _require(len(graph.trees) == 1 and not any(node.type == "GROUP" for node in graph.nodes.values()),
+                 "UNSUPPORTED_BAKE_GROUP")
+        mats[_uid(mat)] = _material(mat)
+        for node in checked(mat.node_tree.nodes):
+            if node.type in ("TEX_IMAGE", "TEX_ENVIRONMENT") and node.image:
+                image = node.image
+                if _uid(image) not in images:
+                    images[_uid(image)] = _image(bpy, image, budget)
+    r, view = scene.render, scene.view_settings
+    _require(not view.use_curve_mapping and not r.use_multiview, "UNSUPPORTED_BAKE_COLOR")
+    settings = (r.filepath, r.engine, r.image_settings.file_format, r.image_settings.color_mode,
+                r.image_settings.color_depth, r.dither_intensity, view.view_transform, view.look,
+                view.exposure, view.gamma, scene.display_settings.display_device,
+                scene.cycles.samples, scene.cycles.device,
+                r.bake.use_clear, r.bake.target, r.bake.save_mode, r.bake.use_selected_to_active, r.bake.margin)
+    return digest((os.getpid(), bpy.data.filepath, _uid(scene), _uid(bpy.context.workspace), layer.name,
+                   bpy.context.mode, scene.frame_current, scene.frame_subframe, _uid(scene.camera),
+                   _object(obj), mats, images, settings))
+
+
+def selection():
+    bpy, _, layer = _host()
+    return [_uid(layer.objects.active), sorted(_uid(x) for x in checked(bpy.context.selected_objects))]
+
+
+def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None, interactive=False):
+    """先做 plan_bake，再核对源图缓冲、磁盘或打包内容、材质树、UV、几何与设备。只读，不预留输出。
+
+    默认独立未保存后台。interactive=True 仅用于独立工厂窗口的原生异步任务，须调用 finish_bake。
+    仅支持静态本地网格、根层材质树、CPU Cycles 自身 EMIT、RGB8 PNG。按首次出现顺序一图一文件。
+    """
+    _text("output_dir", output_dir)
+    if type(interactive) is not bool:
+        _invalid("interactive", "需要布尔值")
+    inspect = _bake.plan_bake(object_uid=object_uid, uv_layer=uv_layer, output_dir=output_dir,
+                              filenames=filenames, inspect_pixels=True)
+    args = dict(object_uid=object_uid, output_dir=output_dir, uv_layer=uv_layer,
+                filenames=list(filenames) if filenames is not None else None, interactive=interactive)
+
+    def read():
+        info = inspect()
+        bpy, scene, _ = _host()
+        blockers = set(info["blockers"])
+        if bpy.data.filepath or bpy.app.background == interactive:
+            blockers.add("ISOLATED_SESSION_REQUIRED")
+        flags = sys.argv[:sys.argv.index("--")] if "--" in sys.argv else sys.argv
+        if interactive and ("--factory-startup" not in flags
+                            or not bpy.context.window or bpy.context.screen.is_animation_playing):
+            blockers.add("FACTORY_WINDOW_REQUIRED")
+        fmt = scene.render.image_settings
+        if fmt.file_format != "PNG" or fmt.color_mode != "RGB" or fmt.color_depth != "8":
+            blockers.add("RGB8_PNG_REQUIRED")
+        if any(not row["size"] or row["pixels"]["status"] not in ("UNIFORM", "VARIED")
+               for row in info["images"]):
+            blockers.add("UNVERIFIED_BAKE_PIXELS")
+        if any(row["faces"] == 0 for row in info["slots"]["items"]):
+            blockers.add("UNUSED_SLOT")
+        guard = None
+        if not blockers:
+            try:
+                guard = source(object_uid)
+            except QueryError as error:
+                if error.code == "TIMEOUT":
+                    raise
+                blockers.add(error.code)
+        return dict(args=args, ready=not blockers, blockers=sorted(blockers), guard=guard, report=info)
+    return read
