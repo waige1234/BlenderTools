@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第八阶段首批已完成[物理模拟与缓存只读检查](docs/PHASE_EIGHT_PHYSICS.md)。** [第七阶段六批复核](docs/PHASE_SEVEN_REVIEW.md)和[进入条件](docs/PHASE_EIGHT_PREREQUISITES.md)通过。新增刚体与物理系统、布料、毛发、缓存归属和已有求值结果查询。实测跳帧、连续计算、烘焙与重新加载的差异。见[调用说明](BlenderTools/README.md#物理模拟与缓存只读检查)。
+
 **第七阶段第六批已完成[独立副本烘焙与恢复](docs/PHASE_SEVEN_BAKE_EXECUTION.md)。** 执行前复查源图、材质和路径，在独立副本上烘焙，恢复后再交付。已在工厂窗口验证 Esc 取消，在后台验证多图交付中断后只补交缺图。见[调用与恢复](BlenderTools/README.md#独立副本烘焙与恢复)。
 
 **第七阶段第五批已完成[烘焙只读预检与副本实测](docs/PHASE_SEVEN_BAKE.md)。** `plan_bake` 核对 UV、材质槽、活动图像、共享使用者、已有内容和目录权限。独立后台样例验证两层 UV 烘焙的像素与恢复。见[使用说明](BlenderTools/README.md#烘焙只读预检)。

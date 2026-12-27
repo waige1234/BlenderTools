@@ -336,6 +336,18 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第八阶段首批物理模拟
+
+[离线测试](test_physics.py)验证参数、缓存槽与标志、查询范围和批量预检。[独立后台样例](blender_physics.py)仅通过[专用启动器](../tools/run_physics_test.py)在新目录执行。第一个命令创建临时工厂实例，生成两份本次专用的 blend 文件，保留回执。其余命令离线复读。
+
+```sh
+python -B -X utf8 tools/run_physics_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_physics_test.py --review "独立新目录"
+python -B -X utf8 tools/review_phase_seven.py "首批" "第二批" "第三批" "第四批" "第五批" "第六批"
+```
+
+[第七阶段复读器](../tools/review_phase_seven.py)按批次接收六个根目录。每个前缀各有后缀 1、2 的两轮运行目录，依次为 `final`、`complete/cancel`、`seq/interrupt`、`gui`、`full`、`full/window`，斜线分隔同一根目录内的前缀。详见[复核记录](../docs/PHASE_SEVEN_REVIEW.md)与[本批实测](../docs/PHASE_EIGHT_PHYSICS.md)。
+
 ## 第七阶段第六批烘焙执行
 
 [离线保护](test_bake_execution.py)、[后台副本](blender_bake_execution.py)、[工厂窗口](blender_bake_window.py)和[独立复读器](../tools/run_bake_execution_test.py)配套使用。下列前两条各需一个不存在的新目录。第二条另启独立窗口，显式允许 Blender 事件模拟，仅向该窗口的运行中任务发送 Esc。后两条只复核已有证据。

@@ -686,6 +686,31 @@ result = bt.batch([
 
 见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
 
+## 物理模拟与缓存只读检查
+
+在 Blender 主线程调用。前四项默认检查当前场景，可按 `object_uid` 筛选。第五项必须指定对象。均支持 `offset` 和 `limit`（1 至 100），从 `data.next_offset` 继续。多个条目可能属于同一对象。
+
+```python
+import BlenderTools as bt
+
+def inspect_simulation(uid):
+    return bt.batch([
+        {"tool": "physics"},
+        {"tool": "cloth", "args": {"object_uid": uid}},
+        {"tool": "hair"},
+        {"tool": "simulation_caches", "args": {"object_uid": uid}},
+        {"tool": "simulation_result", "args": {"object_uid": uid, "limit": 8}},
+    ])
+```
+
+- `physics` 返回重力、帧率、单位比例、RNA 能力、刚体世界与逐系统条目。刚体的集合归属、启用、运动学设置分别判断。部分系统仅标出修改器。
+- `cloth` 返回质量、刚度、碰撞、固定组及原网格正权重顶点数。编辑模式不统计权重。正权重数量不能直接证明固定效果。
+- `hair` 分开列出 CURVES 的原曲线、点、表面和 UV，粒子毛发的设置、种子及动力学开关，以及发射器配置。
+- `simulation_caches` 按所属世界、对象、修改器与槽定位。指定世界集合内对象时包含对应的世界级缓存。用 `active` 判当前槽。保留烘焙中、已烘焙、过期及跳帧各标志。摘要优先提示进行中、过期、跳帧。时间范围仅按场景帧加子帧比较。路径为原始配置，未探测磁盘。几何节点条目仅报告配置及 bake_id。
+- `simulation_result` 读当前视图层已有依赖图的世界矩阵及求值网格顶点或曲线点。索引属于求值数据。传 `particle_system="系统名"` 改读求值粒子位置或毛发键首尾原生坐标。没有可用求值副本时返回错误。时间是查询时的场景时钟，依赖图可能尚未刷新。
+
+这些入口不切帧、不触发烘焙或清理。缓存返回 `playback_verified=False` 表示没有做回放试验。遇到过期、跳帧或不确定状态时，在独立副本逐帧对照。见[实机差异](../docs/PHASE_EIGHT_PHYSICS.md)。
+
 ## 独立副本烘焙与恢复
 
 仅在另起的、未保存的临时实例中执行。后台示例要求已选中唯一的活动网格，已设 CPU Cycles、RGB8 PNG，两个有面的材质槽共用一张活动目标图。目录须已存在且为本地绝对路径。多个目标按槽首次出现顺序各给一个新文件名。

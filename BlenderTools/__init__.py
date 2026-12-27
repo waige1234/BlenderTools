@@ -23,6 +23,8 @@ from ._changes import WRITES
 from ._bake import plan_bake
 from ._bake_state import plan_bake_execution
 from ._bake_execute import bake, finish_bake, restore_bake, resume_bake
+from ._physics import physics, cloth, hair, simulation_result
+from ._simulation_caches import simulation_caches
 from ._viewports import viewports
 from ._viewport_edit import plan_viewport, apply_viewport, restore_viewport
 from ._sequence_plan import plan_render_sequence
@@ -78,6 +80,9 @@ QUERIES.update(_COMPOSITOR_QUERIES)
 _RENDER_QUERIES = dict(cameras=cameras, lights=lights, world_environment=world_environment,
                        render_settings=render_settings)
 QUERIES.update(_RENDER_QUERIES)
+_PHYSICS_QUERIES = dict(physics=physics, cloth=cloth, hair=hair, simulation_caches=simulation_caches,
+                        simulation_result=simulation_result)
+QUERIES.update(_PHYSICS_QUERIES)
 QUERIES["plan_bake_execution"] = plan_bake_execution
 QUERIES.update(viewports=viewports, plan_viewport=plan_viewport, plan_bake=plan_bake)
 QUERIES["plan_render_sequence"] = plan_render_sequence
@@ -168,6 +173,8 @@ _EXAMPLES = {
     "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
+    "physics": {}, "cloth": {}, "hair": {}, "simulation_caches": {},
+    "simulation_result": {"object_uid": 1, "limit": 5},
     "cameras": {},
     "lights": {"limit": 10},
     "world_environment": {"check_files": True},
@@ -360,6 +367,8 @@ def help(tool):
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
                      else "Blender 主线程，当前场景和本地合成节点树" if tool == "plan_compositor_edit"
+                     else "当前视图层已有求值结果，不推进时间" if tool == "simulation_result"
+                     else "当前场景的原始模拟配置及缓存标志" if tool in _PHYSICS_QUERIES
                      else "Blender 主线程，当前或指定场景，读取原始渲染配置" if tool in _RENDER_QUERIES
                      else "Blender 主线程，当前或指定场景，读取原始合成配置" if tool in _COMPOSITOR_QUERIES
                      else "Blender 主线程，当前场景网格的原始修改器" if tool in ("geometry_nodes", "geometry_inputs")
@@ -442,6 +451,8 @@ def help(tool):
         **({"writes_files": tool == "render_still", "renders": tool == "render_still",
             "execute": "render_still", "restore": "restore_still", "automatic_restore": True}
            if tool in ("plan_render_still", "render_still", "restore_still") else {}),
+        **({"writes_files": False, "bakes": False, "advances_time": False, "limit": [1, 100]}
+           if tool in _PHYSICS_QUERIES else {}),
         **({"writes_files": False, "renders": False, "limit": [1, 100]} if tool in _RENDER_QUERIES else {}),
         **({"max_depth": [0, 32]} if tool == "world_environment" else {}),
         **({"writes_files": False, "renders": False, "limit": [1, 100], "max_depth": [0, 32]}
