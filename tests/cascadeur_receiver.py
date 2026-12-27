@@ -1,6 +1,7 @@
 """合成 FBX 台架。由本机官方 run_script 分次执行，每次只做一个阶段。"""
 
 import hashlib
+import json
 import os
 
 import csc
@@ -43,27 +44,72 @@ def capture(view):
                 raw=[p[:3].tolist() for p in mesh.positions()], points=points, tracks=tracks, context=context())
 
 
-def receive(stage, pid, *, base=None, blank=None, expected=None, path=None, sha=None, case=None):
+def workspace(views, active, now):
+    # 只持久化已有页的摘要指纹，避免把其他作品的路径、选择或轨道内容写入回执。
+    signatures = []
+    for view in views:
+        row = [ct.Scene.info(view), ct.Scene.selection(view), ct.Timeline.info(view), ct.Timeline.layers(view)]
+        signatures.append(hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest())
+    if not signatures or len(set(signatures)) != len(signatures):
+        raise ValueError("Missing or ambiguous tabs")
+    return dict(signatures=signatures, active=views.index(active), play=now["play"], pid=now["pid"])
+
+
+def locate(original, current):
+    """保留原有页的相对次序，仅接受一个可辨别的新页。"""
+    extra = [i for i, item in enumerate(current) if item not in original]
+    if len(extra) != 1 or len(set(original)) != len(original) or not original:
+        raise ValueError("Cannot identify temporary tab")
+    i, = extra
+    if current[:i]+current[i+1:] != original:
+        raise ValueError("Original tab changed")
+    return i
+
+
+def receive(stage, pid, *, base=None, blank=None, expected=None, path=None, sha=None, case=None,
+            preserve_tabs=False):
     now = context()
     if now["pid"] != pid or now["jobs"] or now["workflow"] or now["play"]["playing"]:
         raise ValueError("Wrong or busy host")
     manager = csc.app.get_application().get_scene_manager()
     scenes = list(manager.scenes())
+    active = manager.current_scene()
     if stage == "inspect":
-        if len(scenes) != 1 or now["info"]["path"] or now["info"]["object_count"] or now["play"]["fps"] != 30:
+        if now["play"]["fps"] != 30:
+            raise ValueError("Expected a 30 fps host")
+        if preserve_tabs:
+            return dict(context=workspace(scenes, active, now))
+        if len(scenes) != 1 or now["info"]["path"] or now["info"]["object_count"]:
             raise ValueError("Expected a single empty unsaved tab at 30 fps")
         return dict(context=now, anchor=state(scenes[0]))
-    anchor = scenes[0]
-    if state(anchor) != base["anchor"]:
-        raise ValueError("Original tab changed")
+    before = base["context"]
+    count = len(before["signatures"]) if preserve_tabs else 1
+    if len(scenes) != count + int(stage != "new"):
+        raise ValueError("Unexpected tab count")
+    if preserve_tabs:
+        guard = workspace(scenes, active, now)
+        if stage == "new":
+            originals = scenes
+        else:
+            index = locate(before["signatures"], guard["signatures"])
+            originals = scenes[:index]+scenes[index+1:]
+        anchor = originals[before["active"]]
+    else:
+        index, anchor, guard = 1, scenes[0], now
+        if state(anchor) != base["anchor"]:
+            raise ValueError("Original tab changed")
     if stage == "new":
-        if now != base["context"]:
+        if active != anchor or guard != before:
             raise ValueError("Workspace changed")
         ct.Scene.new(activate=True)
-        return state(manager.current_scene())
-    if len(scenes) != 2 or now["tabs"][1]["path"]:
+        created = list(manager.scenes())
+        view = manager.current_scene()
+        if view in scenes or [v for v in created if v != view] != scenes or len(created) != count+1:
+            raise ValueError("Could not identify new tab")
+        return state(view)
+    view = scenes[index]
+    if view.get_path_name() or now["play"]["fps"] != 30:
         raise ValueError("Unexpected tab")
-    view = scenes[1]
     if stage == "close":
         if manager.current_scene() != anchor or state(view) != expected:
             raise ValueError("Cannot confirm parked tab")
@@ -84,6 +130,8 @@ def receive(stage, pid, *, base=None, blank=None, expected=None, path=None, sha=
         return dict(receipt=ct.FBX.import_scene(path, take=0, set_offset=True, scene=view), takes=takes)
     if stage == "read":
         data = capture(view)
+        if preserve_tabs:
+            data["context"] = dict(pid=pid, play=now["play"])
         names = {"BT_Gauge"} if case == "gauge" else {"BT_Rig", "BT_Skin", "Root", "Tip"}
         if [x["id"] for x in data["temp"]["layers"]] != [x["id"] for x in blank["layers"]]:
             raise ValueError("Temporary layer identity changed")

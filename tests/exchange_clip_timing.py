@@ -8,9 +8,9 @@ import struct
 import zlib
 
 try:
-    from tools import run_dependency_test as files
+    import tools.run_dependency_test as files
 except ModuleNotFoundError as exc:
-    if exc.name != "tools":
+    if exc.name not in {"tools", "tools.run_dependency_test"}:
         raise
     import run_dependency_test as files  # 直接运行 tools 下的脚本
 

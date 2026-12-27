@@ -336,6 +336,33 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段收尾复测
+
+[二十九批验收评估](../docs/PHASE_FIVE_REVIEW.md)与[材质前置检查](../docs/PHASE_SIX_PREREQUISITES.md)需要不同证据。下例使用 PowerShell。先设置本机的 `$blender`、`$engine`（Engine 目录）、`$ut`、`$ct`（包含 CascadeurTools 的安装根）、`$cascadeurPid`、`$root` 和 `$lab`。两个输出目录均需不存在，使用独立绝对路径，UE 工程目录用短路径。各段出错立即停下核对现场。不要在旧目录重放。只对可信本机样本、获准的测试会话运行。
+
+```powershell
+New-Item -ItemType Directory -Path $root -ErrorAction Stop
+foreach ($fmt in 'FBX','GLTF','GLB','USD') {
+    python -B -X utf8 tools/run_fidelity_test.py --blender $blender --format $fmt --output "$root/clip-$fmt"
+    if ($LASTEXITCODE) { throw $fmt }
+    python -B -X utf8 tools/run_image_exchange_test.py $blender "$root/image-$fmt" $fmt
+    if ($LASTEXITCODE) { throw $fmt }
+}
+New-Item -ItemType Directory -Path "$root/node/result" -ErrorAction Stop
+& $blender --background --factory-startup --disable-autoexec --offline-mode --threads 2 --python-exit-code 1 --python tests/blender_node_prerequisites.py -- "$root/node/result"
+if ($LASTEXITCODE) { throw "node" }
+```
+
+再按下文 UE 交换的条件准备 C++ 环境，按 Cascadeur 交换的条件核准实例、服务和空闲状态。第二条复用第一条生成的七份 FBX，不再启动 Blender。默认限单个空白页。只有本次允许切换页且已有页空闲时才追加 `--preserve-tabs`。该选项核对所有原页的摘要、选区、帧位、轨道与顺序，单独创建测试页并恢复活动页。不能保证未检查属性没有变化。检测到新增、丢失、改动或身份歧义时停止，核实临时页归属后再分次处理。最后一条仅离线复核。
+
+```powershell
+python -B -X utf8 tools/run_unreal_exchange_test.py $blender $engine $ut $lab
+if ($LASTEXITCODE) { throw "Unreal" }
+python -B -X utf8 tools/run_cascadeur_exchange_test.py $blender $ct $cascadeurPid "$root/cascadeur" --from-export "$lab/source"
+if ($LASTEXITCODE) { throw "Cascadeur" }
+python -B -X utf8 tools/review_phase_five.py $root $lab $ut
+```
+
 ## 第五阶段第二十九批 UE 交换
 
 在 Windows 上准备 Blender 5.1.2、安装版 UE 5.8.4、匹配的 C++ 工具链和本机 UnrealTools 源码。最后一个参数使用不存在的短路径，父目录需已存在。测试会建立独立工程、编译该工程内的 UnrealToolsReadback、启动工厂 Blender 和两个离屏 UE 编辑器进程，并保留本次工程和所有本机回执。不修改现有工程，不需要开启 MCP 服务。
