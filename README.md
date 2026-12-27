@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第五阶段已完成限定范围的[收尾复核](docs/PHASE_FIVE_REVIEW.md)。** 四格式校正与纹理损耗、两个接收端的 FBX 对照和恢复证据已分开记录。下一步是[第六阶段的材质与节点检查](docs/PHASE_SIX_PREREQUISITES.md)。
+**第六阶段首批已完成[材质归属与节点检查](docs/PHASE_SIX_MATERIALS.md)。** 五项只读查询可定位有效材质槽、共享对象、嵌套实例和插口路径。已实测双层组、同名输出、静音、颜色空间与缺图。见[用法](BlenderTools/README.md#材质归属与着色节点)。
+
+第五阶段已完成限定范围的[收尾复核](docs/PHASE_FIVE_REVIEW.md)，包含四格式、两个接收端的 FBX 对照和恢复证据。
 
 **第五阶段第二十九批加入 Blender → Unreal Engine 的 FBX 验证。** 用非对称标尺测出坐标映射，独立核对骨架、动画时钟、单节点播放及实际蒙皮。见[实测与边界](docs/PHASE_FIVE_UNREAL.md)和[验证步骤](tests/README.md)。
 

@@ -42,6 +42,8 @@ from ._clip_exchange import plan_clip_exchange, export_clips, restore_exchange
 from ._clip_conform import plan_clip_conform, conform_clip, restore_clip
 from ._exchange_clips import plan_animation_export
 from ._exchange_materials import material_dependencies
+from ._materials import material_slots, material_users
+from ._shaders import TARGETS as SHADER_TARGETS, shader_instances, shader_nodes, shader_sockets
 from ._exchange_formats import AXES, FORMATS, SCOPES, exchange_formats
 from ._weights import (GROUP_KINDS, WEIGHT_DEFAULT_FIELDS, WEIGHT_FIELDS, WEIGHT_ISSUES,
                        weight_groups, weights)
@@ -53,6 +55,9 @@ WRITES = dict(WRITES, export_clips=export_clips, restore_exchange=restore_exchan
               conform_clip=conform_clip, restore_clip=restore_clip)
 QUERIES.update(exchange_formats=exchange_formats, plan_export=plan_export,
                material_dependencies=material_dependencies, plan_animation_export=plan_animation_export)
+_MATERIAL_QUERIES = dict(material_slots=material_slots, material_users=material_users,
+                         shader_instances=shader_instances, shader_nodes=shader_nodes, shader_sockets=shader_sockets)
+QUERIES.update(_MATERIAL_QUERIES)
 QUERIES.update(curve=curve, curve_points=curve_points)
 QUERIES["sculpt"] = sculpt
 FIELDS["sculpt"] = SCULPT_FIELDS
@@ -119,6 +124,11 @@ _EXAMPLES = {
     "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
+    "material_slots": {"object_uid": 1},
+    "material_users": {"material_uid": 1},
+    "shader_instances": {"group_uid": 1},
+    "shader_nodes": {"material_uid": 1, "node_type": "TEX_IMAGE"},
+    "shader_sockets": {"material_uid": 1, "path": [], "node": "Principled BSDF", "direction": "INPUT"},
     "plan_animation_export": {"object_uid": 1, "format": "FBX"},
     "plan_export": {"format": "GLB", "scope": "SELECTED", "animation": True, "sample_step": 1},
     "scene": {"fields": ["scene", "layer", "active", "selected"]},
@@ -256,6 +266,8 @@ def help(tool):
                      if tool == "plan_nla_edit"
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
+                     else "Blender 主线程，当前文件的材质或着色节点组"
+                     if tool in _MATERIAL_QUERIES and tool != "material_slots"
                      else "Blender 主线程，当前文件的动作，槽句柄仅在所属动作内有效"
                      if tool in _animation.ACTION_FIELDS or tool in _fcurves.CURVE_FIELDS
                      else "Blender 主线程，当前视图层内的对象模式传统曲线" if tool == "plan_curve_edit"
@@ -308,6 +320,9 @@ def help(tool):
             "plan_export", "exchange_formats", "plan_animation_export", "plan_clip_exchange") else {}),
         **({"writes_files": tool in WRITES} if tool in (
             "plan_clip_exchange", "export_clips", "restore_exchange") else {}),
+        **({"writes_files": False, "limit": [1, 100]} if tool in _MATERIAL_QUERIES else {}),
+        **({"max_depth": [0, 32]} if tool in ("shader_instances", "shader_nodes", "shader_sockets") else {}),
+        **({"targets": list(SHADER_TARGETS)} if tool in ("shader_nodes", "shader_sockets") else {}),
         **({"writes_files": False} if tool in ("plan_animation_export", "material_dependencies",
                                               "plan_clip_conform", "conform_clip", "restore_clip") else {}),
         **({"scopes": list(SCOPES), "axes": list(AXES), "sample_step": [1, 120],

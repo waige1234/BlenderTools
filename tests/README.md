@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第六阶段首批材质实测
+
+在仓库根目录使用 Blender 5.1.2 和不存在的独立输出目录。父目录应已存在。第一条命令启动工厂后台、隔离配置和临时文件，生成三幅合成源图和十张 CPU Cycles 小图。第二条只读取这次的结果。正式验收使用两个新目录分别执行，比较各状态的像素和恢复结果。预期在缺图阶段看到合成 blue.png 不存在的诊断。
+
+```powershell
+python -B -X utf8 tools/run_material_test.py --blender "路径/blender.exe" "本次输出目录"
+python -B -X utf8 tools/run_material_test.py --review "本次输出目录"
+```
+
+查看 [材质实测](../docs/PHASE_SIX_MATERIALS.md)。保留 console.log、exit.json 与 result 下的 PNG、逐项查询及恢复回执。中断后先查进程、文件清单和已执行状态，不重复使用原目录。离线边界见[材质查询测试](test_material_queries.py)。
+
 ## 第五阶段收尾复测
 
 [二十九批验收评估](../docs/PHASE_FIVE_REVIEW.md)与[材质前置检查](../docs/PHASE_SIX_PREREQUISITES.md)需要不同证据。下例使用 PowerShell。先设置本机的 `$blender`、`$engine`（Engine 目录）、`$ut`、`$ct`（包含 CascadeurTools 的安装根）、`$cascadeurPid`、`$root` 和 `$lab`。两个输出目录均需不存在，使用独立绝对路径，UE 工程目录用短路径。各段出错立即停下核对现场。不要在旧目录重放。只对可信本机样本、获准的测试会话运行。

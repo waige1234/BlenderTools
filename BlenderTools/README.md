@@ -441,6 +441,48 @@ def review_density(pair, source_action_uid, source_slot_handle, target_action_ui
 - `offset`、`limit` 分页查看 `items` 或受阻时的 `conflicts`。`NO_CHANGE` 表示无需插键。仅将核准的完整 `READY` 计划交给 `bt.model(plan=plan)` 预演，或用 `keep=True` 保留并立即记录 `data.recovery`。原键、手柄和非目标槽按单点修正规则保护。根位置改变会带动整棵下级骨架，多点冲突不会自动改关节角度。
 - 恢复前回到原执行现场并调用 `bt.restore_model(token=token)`。若在保留的副本上继续收紧容限，使用当前动作 UID 和实际槽重新预检。前一层新增键也受保护。先恢复新一层，再核对并恢复上一层。
 
+## 材质归属与着色节点
+
+先从 `objects` 取得当前场景对象 UID。下例在宿主内按需读第一页。对象换场景、重命名节点或重新加载文件后要重新查询。路径用节点名数组传递，保留包含斜杠的原始名字。
+
+```python
+import BlenderTools as bt
+
+def inspect_material(object_uid, slot_index=0):
+    slots = bt.material_slots(object_uid=object_uid, offset=slot_index, limit=1)
+    if not slots["ok"] or not slots["data"]["items"]:
+        return slots
+    mat = slots["data"]["items"][0]["material"]
+    if mat is None:
+        return slots
+    return bt.batch([
+        {"tool": "material_users", "args": {"material_uid": mat["uid"]}},
+        {"tool": "shader_nodes", "args": {"material_uid": mat["uid"], "check_files": True}},
+    ])
+
+def inspect_group(material_uid, row):
+    # row 取自 shader_nodes(node_type="GROUP")，先确认 group 不为空。
+    return bt.batch([
+        {"tool": "shader_instances", "args": {"group_uid": row["group"]["uid"]}},
+        {"tool": "shader_sockets", "args": dict(material_uid=material_uid,
+            node=row["name"], path=row["path"], direction="OUTPUT")},
+    ])
+```
+
+| 查询 | 范围与身份 |
+|---|---|
+| `material_slots(object_uid=...)` | 当前场景对象，原始零基槽。owner 是实际链接对象或数据块，material 为有效材质，data_material 为底层数据槽。编辑中的网格及非网格不报告面数。未使用修改器求值结果 |
+| `material_users(material_uid=...)` | 全文件对象槽，含场景外对象。effective 表示有效，backing 表示底层数据引用，二者可同时为真。data_slots 按数据 UID 和槽去重。ID.users 另含非对象引用 |
+| `shader_instances(group_uid=...)` | 全文件材质树，包含未连接实例。path 含组节点本身。不同材质下的同一路径分别返回。未查世界、灯光及独立孤立组内部引用 |
+| `shader_nodes(material_uid=...)` | 从一个材质根展开。path 只含外层组名，进入该节点时再追加 name。node_type 可传 GROUP、TEX_IMAGE 等 RNA 类型。instances 是该组树在本材质中出现的次数 |
+| `shader_sockets(material_uid=..., path=[], node=...)` | 节点名在所在树内解析。按 direction 和 identifier 匹配，允许显示名称相同。每个对端一行，无连接的插口也有一行。sockets 计插口，total 计明细行 |
+
+五项均为只读，支持 `offset`、`limit` 和 `next_offset`，默认每页 20，最多 100。组树按实例展开，`max_depth` 默认 8，允许 0 到 32。0 只查根树。检查 `shader_instances.complete` 或 `shader_nodes`、`shader_sockets` 的 `graph.complete` 与警告。超过深度、缺失组、环或接口不匹配时，结果可能不完整。单材质展开上限为 2 万节点、10 万插口和 10 万连线，全文件组查询最多访问 10 万节点，超过返回 GRAPH_LIMIT。分页限制回传量，汇总仍需遍历。
+
+- 着色路径默认以 CYCLES 为目标，可改为 EEVEE 或通用输出 ALL。专用活动输出优先，缺少时回落通用输出。OUTPUT 代表结构可达，POSSIBLE 代表可能相关，UNUSED 代表未连通，UNKNOWN 表示证据不足。没有执行着色器或预测每个像素。
+- LINK 为树内连线，INTERFACE 为跨组同标识符的对应关系，BYPASS 为静音节点内部旁路。state 可为 CONNECTED、MUTED、DISABLED、INVALID 或无对端时的空值。linked 是原始插口属性，组边界可有对应关系而没有外部连线。
+- `shader_nodes(check_files=True)` 仅查文件元数据。missing_instances 按展开路径和可达状态计数，images 按图像 UID 去重。has_data 仅表示缓存。图块列前五项，按对象继续分页查 `material_dependencies`。原有导出依赖报告仍按树保守去重，不随本次实例查询改变。参见[渲染验证](../docs/PHASE_SIX_MATERIALS.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。
