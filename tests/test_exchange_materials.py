@@ -144,7 +144,7 @@ class Materials(unittest.TestCase):
 
     def test_sequence_partial_tiles_dirty_image_and_filename_collision(self):
         tiles = image(22, "//tiles.<UDIM>.png", "TILED", packed=True)
-        tiles.tiles = [1001, 1002]
+        tiles.tiles = [NS(number=1001), NS(number=1002)]
         seq = image(23, "//frames001.png", "SEQUENCE")
         seq.is_dirty = True
         self.attach(tex(tiles), tex(seq), tex(image(24, "//other/frames001.PNG")))
@@ -154,6 +154,74 @@ class Materials(unittest.TestCase):
         self.assertEqual([i["image"]["status"] for i in r["items"]], ["TILED", "SEQUENCE", "EXISTS"])
         self.assertEqual((r["packed"], r["external"]), (0, 3))
         self.assertTrue({"DIRTY_IMAGE", "CHECK_IMAGE_SOURCE", "TEXTURE_NAME_COLLISION"} <= set(r["warnings"]))
+
+    def tiled(self, packed=(), path="//Tiles.<UDIM>.png"):
+        value = image(19, path, "TILED")
+        value.tiles = [NS(number=1011), NS(number=1001)]
+        value.packed_files = [NS(tile_number=t) for t in packed]
+        self.attach(tex(value), tex(value))
+        return value
+
+    def test_partial_tiles_check_only_external_and_report_off_page(self):
+        self.tiled([1001])
+        with patch("os.stat", side_effect=FileNotFoundError) as stat:
+            r = self.read(limit=1, tile_limit=1, check_files=True)
+        stat.assert_called_once()
+        self.host.path.abspath.assert_called_once_with("//Tiles.1011.png", library=None)
+        tiles = r["items"][0]["image"]["tiles"]
+        self.assertEqual((r["missing"], r["tile_total"], r["missing_tiles"]), (1, 2, 1))
+        self.assertEqual((tiles["packed"], tiles["next_offset"], tiles["missing"]), (1, 1, 1))
+        self.assertEqual(tiles["items"], [dict(number=1001, file="Tiles.1001.png", status="PACKED")])
+        self.assertEqual(r["blockers"], ["MISSING_TEXTURE"])
+
+    def test_uvtile_indices_and_no_disk_by_default(self):
+        image = self.tiled(path="//Tiles.<UVTILE>.png")
+        image.tiles.append(NS(number=1020))
+        with patch("os.stat", side_effect=AssertionError):
+            r = self.read(tile_offset=1, tile_limit=2)
+        tiles = r["items"][0]["image"]["tiles"]
+        self.assertEqual([t["file"] for t in tiles["items"]], ["Tiles.u1_v2.png", "Tiles.u10_v2.png"])
+        self.assertEqual((tiles["unchecked"], tiles["next_offset"]), (3, None))
+
+    def test_ambiguous_packs_are_not_complete(self):
+        for packed in ([1001, 1001], [1001, 1002], [1001, 1011, 1001], [1001, None]):
+            self.tiled(packed)
+            with patch("os.stat", side_effect=AssertionError):
+                r = self.read(check_files=True)
+            self.assertEqual((r["packed"], r["external"], r["missing"]), (0, 1, 0))
+            self.assertIn("UNRESOLVED_TEXTURE", r["warnings"])
+        self.tiled([1011, 1001])
+        with patch("os.stat", side_effect=AssertionError):
+            r = self.read(check_files=True)
+        self.assertEqual((r["packed"], r["external"]), (1, 0))
+        self.assertEqual(r["items"][0]["image"]["tiles"]["packed"], 2)
+
+    def test_ambiguous_template_and_multiview_do_not_invent_paths(self):
+        for path in ("//1001.png", "//<UDIM>/test.png", "//a.<UDIM>.<UVTILE>.png", ""):
+            self.tiled(path=path)
+            with patch("os.stat", side_effect=AssertionError):
+                r = self.read(check_files=True)
+            self.assertIn("UNRESOLVED_TEXTURE", r["warnings"])
+            self.assertFalse(r["blockers"])
+        self.tiled([1001, 1011]).use_multiview = True
+        self.assertFalse(self.read()["packed"])
+
+    def test_tile_validation(self):
+        for kwargs in (dict(tile_offset=-1), dict(tile_limit=False), dict(tile_offset=1.5),
+                       dict(tile_limit=0), dict(tile_limit=101)):
+            with self.assertRaises(QueryError):
+                self.read(**kwargs)
+
+    def test_targets_only_active_links_and_bounded_detail(self):
+        node, out = tex(image(14)), output()
+        links = [link(node, out) for _ in range(9)]
+        for i, edge in enumerate(links):
+            edge.to_socket = NS(identifier=str(i))
+            edge.from_socket = NS(identifier="Color")
+        self.obj.material_slots = [slot(5, tree([node, out], [link(node, out, muted=True), *links]))]
+        row, = self.read()["items"]
+        self.assertEqual((row["target_total"], len(row["targets"])), (9, 8))
+        self.assertEqual(row["targets"][7], dict(output="Color", input="7", type="OUTPUT_MATERIAL", connected=True))
 
     def test_group_reuse_and_cycle_without_recursive_expansion(self):
         inner, final = tex(image(30)), NS(type="GROUP_OUTPUT", is_active_output=True)

@@ -75,6 +75,17 @@ class ExchangePlan(unittest.TestCase):
         keys.animation_data = binding(34, target.path_from_id()+".value", 19)
         return keys
 
+    def test_packed_single_file_is_unsafe_for_fbx_copy(self):
+        img = block("Packed", 84, source="FILE", packed_file=object(), filepath="//packed.png")
+        tex = NS(type="TEX_IMAGE", name="Color", image=img)
+        out = NS(type="OUTPUT_MATERIAL", is_active_output=True)
+        edge = NS(is_valid=True, is_muted=False, from_node=tex, to_node=out)
+        tree = NS(nodes=[tex, out], links=[edge], animation_data=None)
+        mat = block("Mat", 85, node_tree=tree, animation_data=None)
+        self.body.material_slots = [NS(material=mat)]
+        self.assertIn("FBX_PACKED_COPY_RISK", self.read(format="FBX")["blockers"])
+        self.assertFalse(self.read(format="GLB")["blockers"])
+
     def test_input_closed_intervals_unsafe_names_and_types(self):
         bad = [None, (), [], [request(str(i)) for i in range(17)], [1], [dict(request(), path="")],
                [request(), request("fiRst", 11, 19)], [request(), request("Return", 9, 19)],

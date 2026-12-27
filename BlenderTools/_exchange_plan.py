@@ -232,7 +232,7 @@ def plan_clip_exchange(*, format, clips, axis_forward=None, axis_up=None, gltf_n
             "UNASSIGNED_SLOT", "EMPTY_ACTION_SLOT", "ABSOLUTE_SHAPE_KEYS", "CHAINED_SHAPE_KEYS",
             "MUTED_SHAPE", "SHAPE_MASK", "CHECK_SHAPE_PATH", "UNRESOLVED_TEXTURE", "MISSING_TEXTURE",
             "DIRTY_IMAGE", "TEXTURE_NAME_COLLISION", "CHECK_IMAGE_SOURCE", "MISSING_NODE_GROUP",
-            "CHECK_TEXTURE_PATH", "EMPTY_TEXTURE_NODE",
+            "CHECK_TEXTURE_PATH", "EMPTY_TEXTURE_NODE", "FBX_PACKED_COPY_RISK",
         })
         scale = correction["source_scale"]
         if original["units"]["system"] == "NONE" or not isfinite(scale) or scale <= 0:

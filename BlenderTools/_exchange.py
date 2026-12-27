@@ -124,10 +124,17 @@ def _describe(obj, scene, layer, ids, grid, root_bone, bpy, fmt, check_files):
     if obj.type == "MESH" or getattr(obj, "material_slots", None):
         materials = material_report(bpy, obj, limit=1, check_files=check_files)
         warnings.update(materials["warnings"])
+        if fmt == "FBX" and materials["packed"]:
+            warnings.add("FBX_PACKED_COPY_RISK")
+        if materials["tile_total"] and fmt in ("GLTF", "GLB"):
+            warnings.add("GLTF_TILE_UV_RISK")
+        if materials["tile_total"] and fmt == "FBX":
+            warnings.add("FBX_TILE_COPY_RISK")
         reasons.update(materials["blockers"])
         out["materials"] = {k: materials[k] for k in ("total", "images", "external", "examples")}
         out["textures"] = {k: materials[k] for k in ("slots", "empty_slots", "packed", "generated",
-                                                      "missing", "empty_nodes", "unused", "references")}
+                                                      "missing", "empty_nodes", "unused", "references",
+                                                      "tile_total", "missing_tiles")}
     clips = clip_report(scene, obj, fmt, limit=1)
     warnings.update(clips["warnings"])
     reasons.update(clips["blockers"])
@@ -179,7 +186,7 @@ def plan_export(*, format, scope="SELECTED", root_uid=None, root_bone=None, anim
     对照实际选区，不自动扩展绑定范围。root_bone 可指定根骨。axis_forward 与 axis_up 同时指定。
     start/end 默认场景范围，指定时核对是否一致。sample_step 以帧为单位，FBX 可为小数。读取实际绑定槽的原键，
     另报 NLA、驱动及采样风险。offset、limit 仅分页展示，检查始终覆盖完整范围。
-    check_files=True 时查询外部纹理的文件状态。gltf_native_axes=True 仅供保留源轴的对照，
+    check_files=True 时查外部文件与已声明图块。gltf_native_axes=True 仅供保留源轴的对照，
     不做常规 Y 向上转换。多动作按场景求值。gltf_split_objects=True 按对象拆开动画，
     复读时形态键动作可能未启用。详查 material_dependencies 与 plan_animation_export。
     """
@@ -252,7 +259,9 @@ def plan_export(*, format, scope="SELECTED", root_uid=None, root_bone=None, anim
             dependencies.update(bindings=row["clips"]["total"], nla=row["clips"]["nla_total"],
                                 shape_curves=row["clips"]["shape"]["curves"],
                                 external_images=row.get("materials", {}).get("external", 0),
-                                missing_images=row.get("textures", {}).get("missing", 0))
+                                missing_images=row.get("textures", {}).get("missing", 0),
+                                tile_total=row.get("textures", {}).get("tile_total", 0),
+                                missing_tiles=row.get("textures", {}).get("missing_tiles", 0))
             blockers.update(row["blockers"])
             warnings.update(row["warnings"])
             for item in row["animation"]:

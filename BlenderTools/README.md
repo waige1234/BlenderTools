@@ -492,7 +492,11 @@ def dependencies(mesh_uid, rig_uid, fmt="GLB", check_files=False):
     ])
 ```
 
-- `material_dependencies` 按材质槽和图像节点分页。`total` 计明细行，`materials` 和 `images` 在该对象内按身份去重。沿有效连接回溯活动输出，标记直接关联 `OUTPUT`、组内等不确定路径 `POSSIBLE` 与未接入节点 `UNUSED`。不会加载、渲染、打包或改写图像。已打包或生成图像无需匹配外部单文件。序列、部分打包的多图块、未保存工程的相对路径需单独确认。`EXISTS` 只说明找到普通文件，不能证明可解码或与缓存相同。接入输出的纹理明确缺失时 `MISSING_TEXTURE` 阻断预检。
+- `material_dependencies` 按材质槽和图像节点分页。`total` 计明细行，`materials` 和 `images` 在该对象内按身份去重。沿有效连接回溯活动输出，标记直接关联 `OUTPUT`、组内等不确定路径 `POSSIBLE` 与未接入节点 `UNUSED`。不会加载、渲染、打包或改写图像。已打包或生成图像无需匹配外部单文件。序列与未保存工程的相对路径需单独确认。`EXISTS` 只说明找到普通文件，不能证明可解码或与缓存相同。接入输出的纹理明确缺失时 `MISSING_TEXTURE` 阻断预检。
+- 每行 `targets` 最多列 8 个有效、未静音的下游连接，含输出插口、下一节点类型、输入插口及该节点能否到达活动输出。`target_total` 为完整数量。这些连接无法保证导出器保留组内运算。
+- `bt.material_dependencies(object_uid=mesh_uid, check_files=True, tile_offset=0, tile_limit=5)` 按图像分别返回 `image.tiles`。按已声明编号升序翻页，`tile_limit` 可取 1 到 100。只展开文件名中的单个 `<UDIM>` 或 `<UVTILE>`。按编号核对打包记录，其余块按需查文件。重复、未知编号或多视图标成不确定。主行仍用 `TILED` 或 `PACKED`，各块看 `items[].status`。未声明的图块不在检查范围内。
+- `tile_total`、`missing_tiles` 统计当前对象全部图像的声明块数与明确缺块数。缺块按图像去重后也计入 `missing`。只有明确连接到输出的缺图会阻断 `plan_export`，其余路径告警。导出报告的 `dependency_counts` 跨对象累加，共享图像可能重复。`CHECK_TILE_TRANSFER` 提醒复读核对，详见[四格式实测](../docs/PHASE_FIVE_IMAGES.md)。
+- 当前 FBX 预设复制外部文件且不内嵌。遇到打包图像，`plan_export` 提示 `FBX_PACKED_COPY_RISK`，严格的 `plan_clip_exchange` 会阻断，即使同名外部文件仍存在也无法据此确认内容一致。多图块另提示 `FBX_TILE_COPY_RISK` 或 `GLTF_TILE_UV_RISK`。后者适用于 glTF 和 GLB，需复核所有材质的 UV。
 - `plan_animation_export` 按对象、数据和形态键所有者列出活动动作与 NLA 条带引用，含静音和未分配槽。`total` 计绑定，`action_total` 按动作 UID 去重，`slot_total` 按动作与槽去重。`key_range` 为槽的动作时间，`strip_range` 为场景时间。`disabled` 仅描述明确的关闭状态。`shape` 检查相对关系、遮罩、静音、驱动与绑定槽的原键，不求最终贡献。未绑定动作不计入。两项新入口均支持 `offset` 和 `limit`，每页 1 至 100 行，默认 20。
 - `plan_export` 的 `dependency_counts` 汇总各对象的绑定、NLA、形态通道、外部与缺失图像数。共享图像在每个引用对象内各计一次。`items` 给出 `textures` 和 `clips` 摘要。详细动作预检描述默认场景策略，当前格式实际选项以 `plan_export` 的 `profile.options` 为准。`MULTIPLE_ACTIONS` 表示同一对象范围存在多个动作，场景采样不保证保留独立片段。
 - FBX 遇到形态键时报告 `FBX_MODIFIERS_DISABLED`，预设在全范围关闭导出时应用网格修改器，需核实其他修改器。纹理使用复制模式，USD 生成相对贴图引用。glTF 和 GLB 默认合并场景动画，`gltf_split_objects=True` 会按对象拆分，接收端可能只激活其中一段。`gltf_native_axes=True` 关闭 Y 向上转换，仅用于核对源轴，不能指定任意轴。比例非 1 时关注 `CHECK_UNITS` 和 `VERIFY_PHYSICAL_SCALE`。参见[四种格式复读差异](../docs/PHASE_FIVE_DEPENDENCIES.md)。

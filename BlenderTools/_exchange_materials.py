@@ -17,6 +17,7 @@ def _key(value):
 def _textures(tree, warnings):
     """每张节点树只扫一次。组内多个输出和静音旁路只判可能相关，不猜具体求值分支。"""
     pending, seen, images = [tree], set(), []
+    targets = defaultdict(list)
     inputs, uncertain, todo = defaultdict(list), set(), []
     while pending:
         check_time()
@@ -44,7 +45,10 @@ def _textures(tree, warnings):
                 images.append((current, node))
         for link in checked(getattr(current, "links", ())):
             if link.is_valid and not link.is_muted:
-                inputs[_key(link.to_node)].append(_key(link.from_node))
+                source = _key(link.from_node)
+                inputs[_key(link.to_node)].append(source)
+                if link.from_node.type in ("TEX_IMAGE", "TEX_ENVIRONMENT") or getattr(link.from_node, "image", None) is not None:
+                    targets[source].append(link)
     if not todo:
         warnings.add("NO_MATERIAL_OUTPUT")
     rank = {}
@@ -59,7 +63,11 @@ def _textures(tree, warnings):
         todo.extend((source, level) for source in checked(inputs[ident]))
     for current, node in checked(images):
         level = 0 if getattr(node, "mute", False) else rank.get(_key(node), 0)
-        yield current, node, ("UNUSED", "POSSIBLE", "OUTPUT")[level]
+        links = targets[_key(node)]
+        sockets = [dict(output=getattr(getattr(l, "from_socket", None), "identifier", None),
+                        type=l.to_node.type, input=getattr(getattr(l, "to_socket", None), "identifier", None),
+                        connected=_key(l.to_node) in rank) for l in links[:8]]
+        yield current, node, ("UNUSED", "POSSIBLE", "OUTPUT")[level], sockets, len(links)
 
 
 def _file_status(bpy, image, path, check_files):
@@ -85,14 +93,60 @@ def _file_status(bpy, image, path, check_files):
         return "ACCESS_ERROR"
 
 
-def _image_info(bpy, image, check_files):
+_MISSING = {"MISSING", "NOT_FILE", "NO_PATH"}
+_UNKNOWN = {"ACCESS_ERROR", "UNSAVED_RELATIVE", "UNRESOLVED"}
+
+
+def _basename(path):
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _tile_path(path, number):
+    # 仅展开文件名中唯一的占位符，不猜测目录、数字文件名或缺失的编号。
+    tokens = ("<UDIM>", "<UVTILE>")
+    if sum(path.count(t) for t in tokens) != 1 or not any(t in _basename(path) for t in tokens):
+        return None
+    v, u = divmod(number-1001, 10)
+    return path.replace(tokens[0], str(number)).replace(tokens[1], f"u{u+1}_v{v+1}")
+
+
+def _tiles(bpy, image, path, check_files, offset, limit, packed_count):
+    numbers = sorted(t.number for t in checked(image.tiles))
+    packed = [getattr(p, "tile_number", None) for p in checked(image.packed_files)]
+    ids = set(packed)
+    ambiguous = (not numbers or len(numbers) != len(set(numbers)) or
+                 len(ids) != packed_count or not ids.issubset(numbers) or getattr(image, "use_multiview", False))
+    counts = defaultdict(int)
+    items = []
+    for index, number in enumerate(checked(numbers)):
+        filename = _tile_path(path, number)
+        if ambiguous:
+            status = "UNRESOLVED"
+        elif number in ids:
+            status = "PACKED"
+        elif filename is None:
+            status = "UNRESOLVED"
+        else:
+            status = _file_status(bpy, image, filename, check_files)
+        counts[status] += 1
+        if offset <= index < offset+limit:
+            items.append(dict(number=number, file=_basename(filename) if filename else None, status=status))
+    return dict(total=len(numbers), packed=counts["PACKED"], exists=counts["EXISTS"],
+                unchecked=counts["UNCHECKED"], missing=sum(counts[k] for k in _MISSING),
+                unresolved=sum(counts[k] for k in _UNKNOWN), ambiguous=ambiguous,
+                offset=offset, limit=limit, items=items,
+                next_offset=offset+limit if offset+limit < len(numbers) else None)
+
+
+def _image_info(bpy, image, check_files, tile_offset, tile_limit):
     source = image.source
     path = getattr(image, "filepath", "")
     packed_count = len(getattr(image, "packed_files", ())) or int(image.packed_file is not None)
     packed = bool(packed_count)
-    tiled = source == "TILED"
-    if tiled:
-        packed = packed and packed_count >= len(image.tiles)
+    tiles = None
+    if source == "TILED":
+        tiles = _tiles(bpy, image, path, check_files, tile_offset, tile_limit, packed_count)
+        packed = not tiles["ambiguous"] and tiles["packed"] == tiles["total"]
     if packed:
         status = "PACKED"
     elif source == "FILE" or source == "MOVIE":
@@ -101,7 +155,7 @@ def _image_info(bpy, image, check_files):
         # 不把序列首帧、UDIM 模板或当前帧缓存当成全套文件。
         status = source
     # Windows 的 basename 会把 Blender 的 //目录/图片 误作 UNC 共享根。
-    return dict(_ref(image), source=source, status=status, file=path.replace("\\", "/").rsplit("/", 1)[-1],
+    return dict(_ref(image), source=source, status=status, file=_basename(path), tiles=tiles,
                 relative=path.startswith("//"), packed=packed, packed_count=packed_count,
                 external=not packed and source in {"FILE", "MOVIE", "TILED", "SEQUENCE"},
                 dirty=getattr(image, "is_dirty", False),
@@ -109,7 +163,7 @@ def _image_info(bpy, image, check_files):
                 alpha_mode=getattr(image, "alpha_mode", None))
 
 
-def material_report(bpy, obj, *, offset=0, limit=20, check_files=False):
+def material_report(bpy, obj, *, offset=0, limit=20, check_files=False, tile_offset=0, tile_limit=5):
     """按实际槽与图像节点列明细。汇总按材质及图像身份去重，保留原导出摘要的 total。"""
     warnings, blockers = set(), set()
     materials, images, external = {}, {}, []
@@ -129,7 +183,7 @@ def material_report(bpy, obj, *, offset=0, limit=20, check_files=False):
                 materials[key] = list(_textures(mat.node_tree, warnings)) if mat.node_tree else []
             nodes = materials[key]
         # 即使没有图像节点也保留槽位。共用材质的多个槽分别列出。
-        for tree, node, connection in checked(nodes or [(None, None, "NONE")]):
+        for tree, node, connection, targets, count in checked(nodes or [(None, None, "NONE", [], 0)]):
             info = None
             if connection == "UNUSED":
                 unused += 1
@@ -142,7 +196,7 @@ def material_report(bpy, obj, *, offset=0, limit=20, check_files=False):
             elif node is not None:
                 image = node.image
                 if image.session_uid not in images:
-                    info = images[image.session_uid] = _image_info(bpy, image, check_files)
+                    info = images[image.session_uid] = _image_info(bpy, image, check_files, tile_offset, tile_limit)
                     if info["external"]:
                         warnings.add("EXTERNAL_IMAGES")
                         external.append(image)
@@ -152,49 +206,61 @@ def material_report(bpy, obj, *, offset=0, limit=20, check_files=False):
                         names.add(name)
                     if info["dirty"]:
                         warnings.add("DIRTY_IMAGE")
+                    if info["tiles"]:
+                        warnings.add("CHECK_TILE_TRANSFER")
                     if info["source"] != "FILE":
                         warnings.add("CHECK_IMAGE_SOURCE")
                 info = images[image.session_uid]
-                if info["status"] in {"MISSING", "NOT_FILE", "NO_PATH"}:
+                tiles = info["tiles"]
+                if info["status"] in _MISSING or (tiles and tiles["missing"]):
                     (blockers if connection == "OUTPUT" else warnings).add("MISSING_TEXTURE")
-                elif info["status"] in {"ACCESS_ERROR", "UNSAVED_RELATIVE", "UNRESOLVED"}:
+                if info["status"] in _UNKNOWN or (tiles and (tiles["ambiguous"] or tiles["unresolved"])):
                     warnings.add("UNRESOLVED_TEXTURE")
             if offset <= references < offset+limit:
                 items.append(dict(slot=index, link=getattr(slot, "link", None),
                                   material=_ref(mat) if hasattr(mat, "session_uid") else None,
                                   tree=getattr(tree, "name", None), node=getattr(node, "name", None),
-                                  connection=connection, image=info))
+                                  connection=connection, targets=targets, target_total=count, image=info))
             references += 1
     more = offset + limit < references
     return dict(total=len(materials), slots=len(obj.material_slots), empty_slots=empty_slots,
                 images=len(images), external=len(external), examples=[_ref(i) for i in _ordered(external)[:5]],
                 packed=sum(i["packed"] for i in checked(images.values())),
                 generated=sum(i["source"] == "GENERATED" for i in checked(images.values())),
-                missing=sum(i["status"] in {"MISSING", "NOT_FILE", "NO_PATH"} for i in checked(images.values())),
+                missing=sum(i["status"] in _MISSING or bool(i["tiles"] and i["tiles"]["missing"])
+                            for i in checked(images.values())),
+                tile_total=sum(i["tiles"]["total"] for i in checked(images.values()) if i["tiles"]),
+                missing_tiles=sum(i["tiles"]["missing"] for i in checked(images.values()) if i["tiles"]),
                 empty_nodes=empty_nodes, unused=unused, check_files=check_files,
                 warnings=sorted(warnings-blockers), blockers=sorted(blockers), references=references,
                 items=items, offset=offset, limit=limit, next_offset=offset+limit if more else None, truncated=more)
 
 
-def material_dependencies(*, object_uid, offset=0, limit=20, check_files=False):
+def material_dependencies(*, object_uid, offset=0, limit=20, check_files=False, tile_offset=0, tile_limit=5):
     """检查当前场景对象的原始材质槽、组内图像节点、打包状态和外部依赖。不改选区或载入图片。
 
     total 为按槽与节点分页的行数，无图片时仍列出该槽。materials 与 images 分别按身份去重。
     OUTPUT 是到活动输出的节点连接，POSSIBLE 表示经过组或静音旁路，UNUSED 表示未接入。
-    check_files=True 才查询单文件元数据。序列、UDIM、复杂节点及格式转换须另验。
+    targets 最多列 8 个直接下游插口。tile_offset 和 tile_limit 按图像分别分页已声明的 UDIM。
+    check_files=True 才查询单文件与明确图块路径的元数据。序列、复杂节点及格式转换须另验。
     """
     _validate_uid("object_uid", object_uid)
     if type(offset) is not int or offset < 0:
         _invalid("offset", "offset 须为非负整数")
     if type(limit) is not int or not 1 <= limit <= 100:
         _invalid("limit", "limit 须为 1 到 100 的整数")
+    if type(tile_offset) is not int or tile_offset < 0:
+        _invalid("tile_offset", "tile_offset 须为非负整数")
+    if type(tile_limit) is not int or not 1 <= tile_limit <= 100:
+        _invalid("tile_limit", "tile_limit 须为 1 到 100 的整数")
     if type(check_files) is not bool:
         _invalid("check_files", "check_files 须为布尔值")
 
     def read():
         bpy, scene, layer = _host()
         obj = _target(scene, layer, None, object_uid, expected=None)
-        report = material_report(bpy, obj, offset=offset, limit=limit, check_files=check_files)
+        report = material_report(bpy, obj, offset=offset, limit=limit, check_files=check_files,
+                                 tile_offset=tile_offset, tile_limit=tile_limit)
         report.update(object=_ref(obj), materials=report["total"], total=report["references"])
         return report
     return read

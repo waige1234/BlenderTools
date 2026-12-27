@@ -198,6 +198,24 @@ class ExportReport(unittest.TestCase):
         self.assertEqual(report["items"][0]["type"], "ARMATURE")
         self.assertEqual(self.plan()["items"][0]["textures"]["references"], 1)
 
+    def test_texture_transfer_risks_follow_export_profile_and_hidden_rows(self):
+        image = block("File", 45, source="FILE", packed_file=object(), filepath="//packed.png")
+        tex = NS(type="TEX_IMAGE", name="Albedo", image=image)
+        out = NS(type="OUTPUT_MATERIAL", is_active_output=True)
+        edge = NS(is_valid=True, is_muted=False, from_node=tex, to_node=out)
+        self.body.material_slots = [NS(material=block("Mat", 46, node_tree=NS(nodes=[tex, out], links=[edge])))]
+        self.assertIn("FBX_PACKED_COPY_RISK", self.plan(format="FBX", offset=2)["warnings"])
+        self.assertNotIn("FBX_PACKED_COPY_RISK", self.plan(format="GLB")["warnings"])
+        image.source, image.filepath = "TILED", "//tex.<UDIM>.png"
+        image.tiles = [NS(number=1001), NS(number=1011)]
+        image.packed_files = [NS(tile_number=1001), NS(tile_number=1011)]
+        for fmt in ("GLTF", "GLB", "FBX", "USD"):
+            r = self.plan(format=fmt, offset=2)
+            self.assertEqual(r["dependency_counts"]["tile_total"], 2)
+            self.assertEqual("GLTF_TILE_UV_RISK" in r["warnings"], fmt in ("GLTF", "GLB"))
+            self.assertEqual("FBX_TILE_COPY_RISK" in r["warnings"], fmt == "FBX")
+            self.assertIn("CHECK_TILE_TRANSFER", r["warnings"])
+
     def test_readonly_entries_have_examples_and_paging(self):
         for name in ("material_dependencies", "plan_animation_export"):
             info = bt.help(name)

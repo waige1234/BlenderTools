@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段第二十七批材质与多图块
+
+从项目根目录执行，每次指定全新目录，父目录须已存在。格式可换为 `FBX`、`GLTF`、`USD`。
+
+```powershell
+python -B -X utf8 tools/run_image_exchange_test.py "路径/blender.exe" "新目录" GLB
+python -B -X utf8 tools/review_image_exchange.py "新目录"
+```
+
+运行器只在新目录创建合成 PNG。单图打包后删除对应源文件，导出后核实其余源文件身份并逐个移除。接收端另起工厂进程，禁用自动执行，单独设置用户资源及临时目录。保留交换包和 JSON 供核对。通过条件与已知损耗见[实测](../docs/PHASE_FIVE_IMAGES.md)。
+
 ## 第五阶段第二十六批两级旋转骨链和近键时钟
 
 ```sh
