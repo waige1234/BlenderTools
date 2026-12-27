@@ -69,6 +69,11 @@ class PackageFixture(unittest.TestCase):
 
 
 class PackageTests(PackageFixture):
+    def test_single_playback(self):
+        data = self.ok(bt.plan_cache_playback(directory=str(self.src), manifest=self.m, frames=[3, 2, 1]))
+        self.assertEqual(data["counts"], dict(MATCH=1, MISSING=1, CONTENT_MISMATCH=1))
+        self.assertEqual(data["movements"], dict(FIRST=1, BACKWARD=2))
+
     def test_pages(self):
         self.assertTrue(self.inspect(self.donor)["complete"])
         page = self.inspect(self.src, limit=1)
@@ -323,3 +328,71 @@ class SlotTests(PackageFixture):
         guard = contents(self.out)
         self.error(bt.restore_cache_copy(token=token), "RESTORE_CONFLICT")
         self.assertEqual(contents(self.out), guard)
+
+    def playback(self, frames, **opts):
+        return self.ok(bt.plan_cache_playback(directory=str(self.src), manifest=self.m, frames=frames, **opts))
+
+    def test_disjoint_windows(self):
+        report = self.playback([0, 1, 3, 5, 8, 9])
+        self.assertEqual(report["windows"], [dict(start=1, end=3, slots=[self.a]),
+                                             dict(start=4, end=7, slots=[]),
+                                             dict(start=8, end=8, slots=[self.b])])
+        self.assertEqual(report["items"][3]["states"], {self.a: "AFTER_END", self.b: "BEFORE_START"})
+        self.assertEqual(report["error_count"], 3)
+        self.assertFalse(report["playback_verified"])
+
+    def test_overlap_endpoint(self):
+        row = self.m["slots"][1]
+        row.update(frame_start=3, frame_end=3)
+        del self.m["digest"]
+        self.m["digest"] = digest(self.m)
+        report = self.playback([3])
+        self.assertEqual(report["windows"][-1], dict(start=3, end=3, slots=[self.a, self.b]))
+        self.assertEqual(report["items"][0]["states"], {self.a: "MATCH", self.b: "MISSING"})
+
+    def test_order_and_page_context(self):
+        frames = [2, 3, 8, 1, 1, 8]
+        report = self.playback(frames, offset=3, limit=2)
+        self.assertEqual([r["delta"] for r in report["items"]], [-7, 0])
+        self.assertEqual(report["movements"], dict(FIRST=1, NEXT=1, JUMP=2, BACKWARD=1, REPEAT=1))
+        self.assertEqual(report["counts"]["MISSING"], 4)
+        self.assertEqual(report["counts"]["CONTENT_MISMATCH"], 1)
+        self.assertEqual(report["next_offset"], 5)
+        self.assertEqual(report["items"], self.playback(frames)["items"][3:5])
+
+    def test_off_path_damage_blocks(self):
+        result = self.playback([3])
+        self.assertEqual(result["counts"], dict(MATCH=1, BEFORE_START=1))
+        self.assertFalse(result["complete"])
+        self.assertFalse(self.out.exists())
+
+    def test_neighbor_risks(self):
+        start, middle, after = self.playback([1, 2, 9])["items"]
+        self.assertIsNone(start["risks"][self.a]["prior_match"])
+        self.assertEqual(middle["risks"][self.a]["next_match"], 3)
+        self.assertEqual(after["risks"], {self.b: dict(reason="END_FRAME_UNAVAILABLE",
+                                                       prior_match=None, next_match=None)})
+        self.assertEqual(after["states"][self.b], "AFTER_END")
+
+    def test_bad_orders(self):
+        for frames in ([], [True], [0.5], "1", [1, None], [1]*4097, [-1048575], [1048575]):
+            self.error(bt.plan_cache_playback(directory=str(self.src), manifest=self.m, frames=frames),
+                       "INVALID_ARGUMENT")
+
+    def test_extra_entry_and_header(self):
+        (self.src/self.path).write_bytes(b"broken")
+        (self.src/"unexpected").write_bytes(b"extra")
+        report = self.playback([8])
+        self.assertEqual(report["issues"], ["EXTRA_ROOT_ENTRY"])
+        self.assertEqual(report["items"][0]["states"][self.b], "INVALID_HEADER")
+
+    def test_full_package_outside(self):
+        report = self.ok(bt.plan_cache_playback(directory=str(self.donor), manifest=self.m, frames=[-5, 100]))
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["counts"], dict(BEFORE_START=2, AFTER_END=2))
+        self.assertEqual(report["checked_frames"], 4)
+
+    def test_max_order(self):
+        report = self.playback([1]*4096, offset=4095)
+        self.assertEqual(report["movements"], dict(FIRST=1, REPEAT=4095))
+        self.assertEqual(report["items"][0]["motion"], "REPEAT")

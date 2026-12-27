@@ -26,6 +26,7 @@ from ._bake_execute import bake, finish_bake, restore_bake, resume_bake
 from ._physics import physics, cloth, hair, simulation_result
 from ._cache_preflight import plan_cache_impact, plan_cache_invalidation
 from ._cache_package import cache_manifest, cache_package, cache_slots_manifest
+from ._cache_playback import plan_cache_playback
 from ._cache_repair import plan_cache_repair, repair_cache_copy, restore_cache_copy
 from ._simulation_caches import simulation_caches
 from ._viewports import viewports
@@ -89,9 +90,10 @@ QUERIES.update(_PHYSICS_QUERIES)
 _CACHE_PLANS = dict(plan_cache_impact=plan_cache_impact, plan_cache_invalidation=plan_cache_invalidation)
 QUERIES.update(_CACHE_PLANS)
 QUERIES.update(cache_manifest=cache_manifest, cache_slots_manifest=cache_slots_manifest,
-               cache_package=cache_package, plan_cache_repair=plan_cache_repair)
+               cache_package=cache_package, plan_cache_repair=plan_cache_repair,
+               plan_cache_playback=plan_cache_playback)
 _PACKAGE_TOOLS = {"cache_manifest", "cache_slots_manifest", "cache_package", "plan_cache_repair",
-                  "repair_cache_copy", "restore_cache_copy"}
+                  "plan_cache_playback", "repair_cache_copy", "restore_cache_copy"}
 QUERIES["plan_bake_execution"] = plan_bake_execution
 QUERIES.update(viewports=viewports, plan_viewport=plan_viewport, plan_bake=plan_bake)
 QUERIES["plan_render_sequence"] = plan_render_sequence
@@ -186,6 +188,7 @@ _EXAMPLES = {
     "cache_slots_manifest": {},
     "cache_manifest": {"object_uid": 1, "modifier_uid": 1},
     "cache_package": {"directory": "/path/package", "manifest": "<可信清单>"},
+    "plan_cache_playback": {"directory": "/path/package", "manifest": "<可信清单>", "frames": [1, 8, 4]},
     "plan_cache_repair": {"source": "/path/input", "donor": "/path/verified",
                           "output_dir": "/path/new", "manifest": "<可信清单>"},
     "repair_cache_copy": {"plan": "<plan_cache_repair 的完整 data>"},

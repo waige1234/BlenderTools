@@ -747,6 +747,23 @@ def plan_one(source, donor, output_dir, manifest, owner):
 - 按上一节的 `make_copy` 执行并单独保管每一步的 `recovery`。**若 complete 为假，禁止回放**。可用该部分修复包作为下一次预检的 source 并指定另一个新目录。未选槽逐字节保留，原本缺失的帧仍缺失。恢复仅回退对应副本本次修复的帧，任一槽外改都会阻断撤回。
 - 最多 32 个槽，4096 帧和 64 MiB 为每个包的合计上限。仅接收普通本地、步长 1 的已烘焙命名布料磁盘缓存。文件名冲突不会自动改名。非活动槽的 `outdated` 标志会保留，需独立回放验证。参见[实测与限制](../docs/PHASE_EIGHT_SLOTS.md)。
 
+## 缓存帧段与非连续回放预检
+
+`plan_cache_playback` 可在普通 Python 里对照旧版单槽清单或新版多槽清单。不会启动 Blender、加载文件或切帧。不同槽无共同帧时，也可用 `cache_slots_manifest` 建单。仍要求每槽自己帧段内的工程与缓存完整。
+
+```python
+import BlenderTools as bt
+
+def check_seek(directory, manifest):
+    return bt.plan_cache_playback(directory=directory, manifest=manifest,
+                                  frames=[16, 12, 8, 11, 12, 12, 19, 22, 24],
+                                  offset=0, limit=20, timeout=30)
+```
+
+- `frames` 为 1 至 4096 个整数帧。保持输入顺序与重复值。按请求步分页，`step` 从 0 开始，`delta` 相对整条序列的上一步，`motion` 区分首次、单步向前、跳进、回退与重复。
+- 用 `slots` 对照 `slot_id` 与具体归属。`windows` 按帧段起止切分闭区间，仅表示时间覆盖。同一修改器的槽仍须分别回放。每步 `states` 区分 `BEFORE_START`、`AFTER_END`、`MATCH` 及包检查中的三类帧错误。`risks` 提供最近的前后匹配帧，槽末帧缺失或损坏时对后续请求提示 `END_FRAME_UNAVAILABLE`。
+- `error_count` 是整包问题文件数，`counts` 按请求步和槽计数，包含重复请求。`complete` 核对整包，即使请求路径避开故障也不能放行残包。`MATCH` 只表示对应文件通过核对。邻帧仅供排查，无法据此确定宿主读盘、插值、保持或重算。参见[实机对照](../docs/PHASE_EIGHT_RANGES.md)。
+
 ## 点缓存影响与失效预检
 
 两个入口均支持 `batch`，只出报告，不写入、不预留、不烘焙。可传 `offset` 和 `limit`（1 至 100）。范围和磁盘风险在分页前计算，`entry`、`target` 和 `disk.conflicts` 是本次完整清单的序号，不可跨次当作身份。

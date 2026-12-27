@@ -103,7 +103,7 @@ def _slot_summary(m, errors):
 
 def cache_slots_manifest():
     """为可信独立源中全部命名布料磁盘槽建立清单。保持活动槽与帧不变，最多 32 槽。
-    slot_id 绑定场景、对象、修改器与槽序号。outdated 是源标志，须另验非活动槽回放。
+    slot_id 绑定场景、对象、修改器与槽序号。可跨不同帧段建单，outdated 是源标志，须另验回放。
     """
     def read():
         bpy, scene, layer = _host()
@@ -116,7 +116,8 @@ def cache_slots_manifest():
         slots = []
         for row in selected:
             owner = row["owner"]
-            allowed = {"ALREADY_BAKED", "CACHE_FILES_PRESENT"}
+            # 建单核验每个槽的完整帧段，无需所有槽在当前帧同时生效。
+            allowed = {"ALREADY_BAKED", "CACHE_FILES_PRESENT", "OUTSIDE_RANGE"}
             if not row["active"]:
                 allowed.add("OUTDATED")
             if (row["other_scene"] or owner["kind"] != "CLOTH" or not row["disk"]

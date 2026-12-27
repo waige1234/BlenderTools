@@ -674,3 +674,12 @@ python -B -X utf8 tools/run_cache_slots_test.py --review "独立新目录"
 ```
 
 仅用于新建本地目录，启动两个隔离工厂后台。构造同路径冲突后重开基线，烘焙两个对象各两槽。分两次在不同新目录修复缺帧和同名错帧。接收进程只加载完整验证后的独立回放副本。对照所有世界顶点、未选缓存、文件身份和撤回结果。保留本轮样例供复核，`--review` 只读。见[实测记录](../docs/PHASE_EIGHT_SLOTS.md)。
+
+## 第八阶段第五批帧段与回放
+
+```text
+python -B -X utf8 tools/run_cache_ranges_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_cache_ranges_test.py --review "独立新目录"
+```
+
+在全新本地目录生成四个不同帧段的布料槽。仅源进程加载本轮生成的受控缺帧、换帧和未烘焙对照。每次重开后按连续和非连续路径采样。分步选槽修复，独立接收进程只打开完整验证后的回放副本。退出后逆序撤回，保留证据供只读复核。见[实测记录](../docs/PHASE_EIGHT_RANGES.md)。

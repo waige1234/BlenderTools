@@ -45,10 +45,10 @@ def copy_frames(src, dst):
                 runner.copy_file(src/cache.name/file, cache/file)
 
 
-def produce(root):
+def build(root, ranges):
     scene = bpy.data.scenes.new("BT_Slots")
     bpy.context.window.scene = scene
-    scene.frame_end = 16
+    scene.frame_end = max(end for _, end in ranges.values())
     fx.extra(scene)
     north = scene.objects["Sheet"]
     north.name = "North"
@@ -60,11 +60,13 @@ def produce(root):
     for obj in (north, south):
         mod = obj.modifiers["Fabric"]
         mod.point_cache.name = obj.name+"A"
-        mod.point_cache.frame_end = 16
+        pc = mod.point_cache
+        pc.frame_start, pc.frame_end = ranges[pc.name]
         with bpy.context.temp_override(point_cache=mod.point_cache):
             check(bpy.ops.ptcache.add.poll() and bpy.ops.ptcache.add() == {"FINISHED"}, "add")
         mod.point_cache.name = obj.name+"B"
-        mod.point_cache.frame_end = 16
+        pc = mod.point_cache
+        pc.frame_start, pc.frame_end = ranges[pc.name]
     scene.frame_set(1)
     path = runner.branch(root, "work")
     fixture = fx.store(path)
@@ -88,6 +90,12 @@ def produce(root):
             with bpy.context.temp_override(point_cache=pc):
                 check(bpy.ops.ptcache.bake.poll() and bpy.ops.ptcache.bake(bake=True) == {"FINISHED"}, "bake")
     scene.frame_set(1)
+    return scene, path, fixture, collisions
+
+
+def produce(root):
+    ranges = {name+suffix: (1, 16) for name in OBJECTS for suffix in "AB"}
+    scene, path, _, collisions = build(root, ranges)
     saved = runner.branch(root, "good")
     signature = fx.store(saved)
     copy_frames(path.parent, saved.parent)
