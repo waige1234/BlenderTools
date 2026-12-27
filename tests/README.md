@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第八阶段第二批缓存预检
+
+[离线契约](test_cache.py)、[实机样例](blender_cache.py)及[复读器](../tools/run_cache_test.py)。仅通过启动器在不存在的新目录执行。会启用新建布料的内部磁盘缓存，在独立工厂后台烘焙并重开本次自产的临时文件。脚本故意验证宿主删除一个自建占位文件的行为，随后由备份复原。不会切换刚体世界的磁盘开关。
+
+```sh
+python -B -X utf8 tools/run_cache_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_cache_test.py --review "独立新目录"
+```
+
+第二条离线核验场景基线、目标范围、输入变化、冲突、逐文件指纹及三帧全部布料点与刚体高度。复测使用新的独立目录。见[验收说明](../docs/PHASE_EIGHT_CACHE.md)。
+
 ## 第八阶段首批物理模拟
 
 [离线测试](test_physics.py)验证参数、缓存槽与标志、查询范围和批量预检。[独立后台样例](blender_physics.py)仅通过[专用启动器](../tools/run_physics_test.py)在新目录执行。第一个命令创建临时工厂实例，生成两份本次专用的 blend 文件，保留回执。其余命令离线复读。

@@ -686,6 +686,30 @@ result = bt.batch([
 
 见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
 
+## 点缓存影响与失效预检
+
+两个入口均支持 `batch`，只出报告，不写入、不预留、不烘焙。可传 `offset` 和 `limit`（1 至 100）。范围和磁盘风险在分页前计算，`entry`、`target` 和 `disk.conflicts` 是本次完整清单的序号，不可跨次当作身份。
+
+```python
+import BlenderTools as bt
+
+world = bt.plan_cache_impact()  # 默认当前刚体世界的活动槽
+first = bt.plan_cache_invalidation(inspect_content=True, timeout=30)
+if first["ok"]:
+    baseline = first["data"]["snapshot"]
+    # 同进程、同场景、同文件，稍后以相同磁盘检查模式比较
+    later = bt.plan_cache_invalidation(baseline=baseline, inspect_content=True, timeout=30)
+
+def cloth_scope(cloth_row):
+    return bt.plan_cache_impact(object_uid=cloth_row["object"]["uid"],
+                                modifier_uid=cloth_row["modifier"]["persistent_uid"])
+```
+
+- `cloth_row` 来自 `bt.cloth()` 的 `data.items`。可再传 `slot` 指定槽序号。备用槽会报 `INACTIVE_TARGET`。默认目标不存在时返回 `NO_TARGET`。目标以外的活动点缓存列为潜在连带项，刚体指向布料标注 `BAKE_RISK`，反向标注 `EVALUATION_RISK`。其余组合不推断。节点缓存单列，其他场景的独立磁盘槽参与路径对照。
+- `plan_cache_invalidation` 的 `changed` 比较时钟和重力、刚体世界、系统设置、布料、基础几何与局部变换、固定组权重、缓存布局、宿主标志和磁盘清单。逐槽查 `risks`，同时看 `is_baked`、`is_outdated` 与 `is_frame_skip`。首次没有基线时 `compared=False`。快照用于同会话变化检测，重开后请重新取基线。
+- 默认检查本地已保存工程中有明确名称、步长为 1 的普通布料点缓存，按名称、帧及缓存索引核对文件。`inspect_content=True` 额外读取文件头及 SHA-256。名限 1 至 48 位英数字、下划线或连字符，帧 1 至 999999，索引 0 至 99。最多 4096 个候选文件、4096 项目录清单、64 MiB 内容预算。重定向、外部缓存、布局不明、文件不安全或超预算均提示风险。未验证压缩数据语义。
+- **遇到 `UNBAKED_DISK_FILES_AT_RISK`，切换或重开工程前先在宿主管理目录外核对独立备份。** 实测重开会删除未烘焙槽同名文件。空风险列表不授予执行许可，也不证明能够回放。不要在用户文件试切刚体世界磁盘缓存。[实测范围与限制](../docs/PHASE_EIGHT_CACHE.md)。
+
 ## 物理模拟与缓存只读检查
 
 在 Blender 主线程调用。前四项默认检查当前场景，可按 `object_uid` 筛选。第五项必须指定对象。均支持 `offset` 和 `limit`（1 至 100），从 `data.next_offset` 继续。多个条目可能属于同一对象。

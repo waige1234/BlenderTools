@@ -50,6 +50,7 @@ class ApiTests(unittest.TestCase):
                           "texture_dependencies", "plan_texture_edit", "udim_tiles", "plan_udim_edit",
                           "geometry_nodes", "geometry_inputs", "geometry_instances", "geometry_attributes",
                           "geometry_result", "plan_geometry_input_edit", "plan_compositor_edit",
+                          "plan_cache_impact", "plan_cache_invalidation",
                           "physics", "cloth", "hair", "simulation_caches", "simulation_result",
                           "plan_bake_execution", "bake", "finish_bake", "restore_bake", "resume_bake",
                           "plan_bake", "viewports", "plan_viewport", "apply_viewport", "restore_viewport",
