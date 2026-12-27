@@ -23,7 +23,7 @@ def contents(root):
     return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
-class PackageTests(unittest.TestCase):
+class PackageFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -67,6 +67,8 @@ class PackageTests(unittest.TestCase):
     def run_repair(self):
         return self.ok(bt.repair_cache_copy(plan=self.plan()))["recovery"]
 
+
+class PackageTests(PackageFixture):
     def test_pages(self):
         self.assertTrue(self.inspect(self.donor)["complete"])
         page = self.inspect(self.src, limit=1)
@@ -221,3 +223,103 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(contents(self.out), contents(self.donor))
         self.ok(bt.restore_cache_copy(token=token))
         self.assertEqual(contents(self.out), contents(self.src))
+
+
+class SlotTests(PackageFixture):
+    def setUp(self):
+        super().setUp()
+        one = {k: self.m[k] for k in packages._OWNER | {"frames"}}
+        one.update(active=True, outdated=False)
+        two = dict(one, slot=0, name="Cloth", index=1, active=False, outdated=True,
+                   frame_start=8, frame_end=8, frames=[sha256(frame(8)).hexdigest()])
+        self.m = {k: self.m[k] for k in packages._COMMON}
+        self.m.update(format=packages.SLOTS_FORMAT, slots=[one, two])
+        for row in self.m["slots"]:
+            row["slot_id"] = packages._slot_id(self.m["scene"], row)
+        self.m["digest"] = digest(self.m)
+        self.a, self.b = one["slot_id"], two["slot_id"]
+        self.args.update(manifest=self.m, slot_ids=[self.a])
+        self.path = Path("blendcache_sim")/disk.filename(two, 8)
+        (self.donor/self.path).write_bytes(frame(8))
+
+    def test_ownership_and_paging(self):
+        report = self.inspect(self.src, offset=2, limit=1)
+        self.assertEqual(report["items"][0]["slot_id"], self.b)
+        self.assertEqual([x["errors"] for x in report["slots"]], [2, 1])
+        self.assertEqual(report["checked_frames"], 4)
+        self.assertTrue(self.inspect(self.donor)["complete"])
+
+    def test_selection_required(self):
+        for invalid in (None, True, [], self.a, [0], [self.a, self.a], [self.a, "unknown"]):
+            self.error(bt.plan_cache_repair(**dict(self.args, slot_ids=invalid)), "INVALID_ARGUMENT")
+
+    def test_invalid_slot_ownership(self):
+        for changes in (dict(slot=1), dict(active=True), dict(name="../path"), dict(vertices=12),
+                        dict(index=False), dict(slot_id="0"*64), dict(outdated=1),
+                        dict(name="CLOTH", index=0, frame_start=3, frame_end=3)):
+            m = deepcopy(self.m)
+            row = m["slots"][1]
+            row.update(changes)
+            if "slot" in changes:
+                row["slot_id"] = packages._slot_id(m["scene"], row)
+            del m["digest"]
+            m["digest"] = digest(m)
+            self.error(bt.cache_package(directory=str(self.src), manifest=m), "INVALID_ARGUMENT")
+
+    def test_global_budget(self):
+        for module, attr, limit in ((disk, "MAX_FILES", 3), (packages, "MAX_SLOTS", 1)):
+            with patch.object(module, attr, limit):
+                self.error(bt.cache_package(directory=str(self.src), manifest=self.m), "INVALID_ARGUMENT")
+
+    def test_projected_size(self):
+        (self.src/self.path).write_bytes(frame(9)+b"extra")
+        with patch.object(disk, "MAX_BYTES", sum(map(len, contents(self.donor).values()))):
+            self.assertEqual(self.plan()["blockers"], ["PACKAGE_LIMIT"])
+
+    def test_partial_restore(self):
+        plan = self.plan()
+        self.assertEqual([x["selected"] for x in plan["slots"]], [True, False])
+        result = self.ok(bt.repair_cache_copy(plan=json.loads(json.dumps(plan))))
+        self.assertEqual((result["repaired"], result["remaining"], result["complete"]), (2, 1, False))
+        self.assertFalse((self.out/self.path).exists())
+        self.assertEqual(self.inspect(self.out)["total"], 1)
+        self.ok(bt.restore_cache_copy(token=result["recovery"]))
+        self.assertEqual(contents(self.src), contents(self.out))
+
+    def test_both_slots(self):
+        plan = self.plan(slot_ids=[self.b, self.a])
+        self.assertEqual((plan["count"], plan["remaining"]), (3, 0))
+        result = self.ok(bt.repair_cache_copy(plan=plan))
+        self.assertTrue(result["complete"])
+        self.assertEqual(contents(self.out), contents(self.donor))
+        self.ok(bt.restore_cache_copy(token=result["recovery"]))
+        self.assertEqual(contents(self.src), contents(self.out))
+
+    def test_selected_healthy(self):
+        (self.src/self.path).write_bytes(frame(8))
+        self.assertEqual(self.plan(slot_ids=[self.b])["blockers"], ["NOTHING_TO_REPAIR"])
+
+    def test_unselected_donor_damage(self):
+        (self.donor/self.path).write_bytes(frame(7))
+        self.assertEqual(self.plan()["blockers"], ["DONOR_MISMATCH"])
+
+    def test_unselected_appears_after_plan(self):
+        plan = self.plan()
+        (self.src/self.path).write_bytes(frame(8))
+        self.error(bt.repair_cache_copy(plan=plan), "STALE_PLAN")
+        self.assertFalse(self.out.exists())
+
+    def test_changed_selection(self):
+        plan = self.plan()
+        plan["args"]["slot_ids"] = [self.b]
+        self.error(bt.repair_cache_copy(plan=plan), "STALE_PLAN")
+        self.assertFalse(self.out.exists())
+
+    def test_unselected_changed_before_restore(self):
+        (self.src/self.path).write_bytes(frame(7))
+        token = self.run_repair()
+        self.assertEqual((self.out/self.path).read_bytes(), frame(7))
+        (self.out/self.path).write_bytes(frame(6))
+        guard = contents(self.out)
+        self.error(bt.restore_cache_copy(token=token), "RESTORE_CONFLICT")
+        self.assertEqual(contents(self.out), guard)

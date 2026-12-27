@@ -26,6 +26,16 @@ def _layout(source, donor, output):
     return dict(directory=output, parent=parent)
 
 
+def _partition(args, errors):
+    selected = args.get("slot_ids")
+    if selected is None:
+        return errors, []
+    changes, remaining = [], []
+    for row in errors:
+        (changes if row["slot_id"] in selected else remaining).append(row)
+    return changes, remaining
+
+
 def _inspect(args, capture=False):
     m = args["manifest"]
     layout = _layout(args["source"], args["donor"], args["output_dir"])
@@ -34,23 +44,46 @@ def _inspect(args, capture=False):
     blockers = list(src["problems"])
     if good["problems"] or good["errors"]:
         blockers.append("DONOR_MISMATCH")
-    if not src["errors"]:
+    changes, remaining = _partition(args, src["errors"])
+    if not changes:
         blockers.append("NOTHING_TO_REPAIR")
-    names = [x["file"] for x in src["errors"]]
-    longest = Path(layout["directory"])/package._folder(m)/package.disk.filename(m, m["frame_end"])
-    if len(os.fsencode(longest)) >= 250:
+    folder = Path(layout["directory"])/package._folder(m)
+    if any(len(os.fsencode(folder/name)) >= 250 for _, _, name in package.entries(m)):
         blockers.append("PATH_TOO_LONG")
-    plan = dict(args=args, ready=not blockers, blockers=blockers, count=len(names),
-                sample=src["errors"][:10], guard=digest([layout, src["guard"], good["guard"]]))
+    projected = sum(s[2] for s in src["stamps"].values())
+    if "DONOR_MISMATCH" not in blockers:
+        for row in changes:
+            name = row["file"]
+            projected += good["stamps"][name][2] - (src["stamps"][name][2] if name in src["stamps"] else 0)
+        if projected > package.disk.MAX_BYTES:
+            blockers.append("PACKAGE_LIMIT")
+    plan = dict(args=args, ready=not blockers, blockers=blockers, count=len(changes),
+                sample=changes[:10], guard=digest([layout, src["guard"], good["guard"]]))
+    if "slots" in m:
+        plan.update(remaining=len(remaining), unselected_sample=remaining[:10],
+                    **package._slot_summary(m, src["errors"]))
+        for row in plan["slots"]:
+            row["selected"] = row["slot_id"] in args["slot_ids"]
     return plan, layout, src, good
 
 
-def plan_cache_repair(*, source, donor, output_dir, manifest):
+def plan_cache_repair(*, source, donor, output_dir, manifest, slot_ids=None):
     """离线检查受损包与完整供体。要求同一可信工程、独立本地路径和不存在的新目录。
-    返回完整 data 供 repair_cache_copy 使用。仅补缺帧、错误文件头和摘要不符的帧。
+    多槽清单必须显式给出非空 slot_ids 列表。未选故障保留，remaining 非零时禁止回放。
+    返回完整 data 供 repair_cache_copy 使用。单槽旧清单不传 slot_ids。
     """
     args = dict(source=package._directory(source), donor=package._directory(donor),
                 output_dir=package._directory(output_dir), manifest=package._validate(manifest))
+    slots = args["manifest"].get("slots")
+    if slots:
+        allowed = {row["slot_id"] for row in slots}
+        if (type(slot_ids) is not list or not 1 <= len(slot_ids) <= len(slots)
+                or not all(type(i) is str and i in allowed for i in slot_ids)
+                or len(set(slot_ids)) != len(slot_ids)):
+            _invalid("slot_ids", "需要清单中明确且不重复的槽标识列表")
+        args["slot_ids"] = list(slot_ids)
+    elif slot_ids is not None:
+        _invalid("slot_ids", "旧版单槽清单不使用槽选择")
     return lambda: _inspect(args)[0]
 
 
@@ -118,7 +151,8 @@ def _write(plan):
         raise QueryError("REPAIR_BLOCKED", "不能生成修复副本", blockers=current["blockers"])
     root = Path(layout["directory"])
     cache = root/package._folder(m)
-    changes = {r["file"]: src["payload"].get(r["file"]) for r in src["errors"]}
+    selected, remaining = _partition(args, src["errors"])
+    changes = {r["file"]: src["payload"].get(r["file"]) for r in selected}
     record = dict(root=root, cache=cache, manifest=m, prior=changes, owned={},
                   before=src["frames"], had_cache=src["cache"] is not None)
     check_time()
@@ -128,13 +162,17 @@ def _write(plan):
         cache.mkdir()
         record["cache_identity"] = paths.identity(cache)
         _put(record, root/m["blend"], src["payload"][m["blend"]])
-        for n in checked(range(m["frame_start"], m["frame_end"]+1)):
-            name = package.disk.filename(m, n)
-            _put(record, cache/name, (good if name in changes else src)["payload"][name])
+        expected = []
+        for i, (_, _, name) in enumerate(checked(package.entries(m))):
+            origin = good if name in changes else src
+            expected.append(origin["frames"][i])
+            if name in origin["payload"]:
+                _put(record, cache/name, origin["payload"][name])
         _unchanged(args["source"], m, src["guard"])
         _unchanged(args["donor"], m, good["guard"])
         result = package.scan(str(root), m)
-        _require(not result["errors"] and not result["problems"])
+        _require(result["errors"] == remaining and not result["problems"] and result["frames"] == expected
+                 and result["project"] == src["project"])
         _verify_dirs(record)
         _require(all(record["owned"][(root if name == m["blend"] else cache)/name][0] == stamp
                      for name, stamp in result["stamps"].items()))
@@ -149,12 +187,13 @@ def _write(plan):
                          cleaned=cleaned, retained=None if cleaned else str(root)) from exc
     token = token_hex(16)
     _records[token] = record
-    return dict(directory=str(root), repaired=len(changes), complete=True, recovery=token,
+    return dict(directory=str(root), repaired=len(changes), complete=not remaining, recovery=token,
+                **(dict(slot_ids=args["slot_ids"], remaining=len(remaining)) if "slots" in m else {}),
                 manifest_digest=m["digest"], playback_verified=False)
 
 
 def repair_cache_copy(*, plan):
-    """仅写入预检指定的新目录，执行前复查源与供体，逐帧核实。保存 recovery 供同进程同模块恢复。"""
+    """仅写入预检指定的新目录，逐帧复核未选槽。complete 为假时禁止回放。保存 recovery 供同进程同模块恢复。"""
     if type(plan) is not dict or type(plan.get("args")) is not dict:
         _invalid("plan", "请传完整修复预检 data")
     try:
@@ -178,7 +217,7 @@ def _restore(record):
             _require(not Path(bpy.data.filepath).samefile(root/m["blend"]))
         _verify_dirs(record)
         current = package.scan(str(root), m, True)
-        _require(not current["problems"] and not current["errors"] and current["guard"] == record["guard"])
+        _require(not current["problems"] and current["guard"] == record["guard"])
     except (QueryError, OSError) as exc:
         if isinstance(exc, QueryError) and exc.code == "TIMEOUT":
             raise

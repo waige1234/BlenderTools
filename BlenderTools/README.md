@@ -721,7 +721,31 @@ def make_copy(plan):
 - `plan_cache_repair` 要求受损包的工程文件与清单完全一致，供体包完整，两者与新目录相互独立。拒绝额外文件、错误工程、错误供体及已有输出。计划中的 `sample` 最多 10 条。只使用自己刚取得的完整计划。
 - `repair_cache_copy` 重新核对身份和内容，从受损包复制工程及完好帧，只从供体补入问题帧。新目录生成中不要访问。成功后再次核对完整包，保存 `data.recovery`。失败如有 `error.details.retained`，请核实保留现场，不要重发。
 - 先用同一构建在另一个独立副本抽查实际求值。**关闭使用修复包的进程后**，若需撤回，在原修复进程、原模块中调用 `bt.restore_cache_copy(token=recovery, timeout=60)`。回退副本会重新出现原有缺帧和错误字节。原包与供体不变。外改返回 `RESTORE_CONFLICT`，不要强制覆盖。恢复中断且补偿成功时凭据保留。若补偿失败，先人工核对。
-- 每包最多 4096 帧、工程和帧文件合计 64 MiB，仅一个命名磁盘布料槽、步长 1、普通本地文件。清单是内容基线，无法证明发布者身份、工程安全或计算质量。工具不会自动加载接收包。详见[验收与限制](../docs/PHASE_EIGHT_PACKAGE.md)。
+- 每包最多 4096 帧、工程和帧文件合计 64 MiB，本例的旧版清单仅一个命名磁盘布料槽、步长 1、普通本地文件。清单是内容基线，无法证明发布者身份、工程安全或计算质量。工具不会自动加载接收包。详见[验收与限制](../docs/PHASE_EIGHT_PACKAGE.md)。
+
+## 多对象与多槽缓存选择性修复
+
+在已知回放正确的独立源场景调用 `bt.cache_slots_manifest(timeout=30)`。成功后将 `data` 单独保管。它覆盖当前场景所有可核准的命名磁盘布料槽，包含非活动槽。按 `object`、`modifier`、`slot` 核实归属，再查看 `name`、磁盘 `index` 和帧段。仅使用本清单的 `slot_id` 指定目标。源端不会为检查切槽或推进时间。
+
+```python
+import BlenderTools as bt
+
+def plan_one(source, donor, output_dir, manifest, owner):
+    report = bt.cache_package(directory=source, manifest=manifest, timeout=30)
+    if not report["ok"] or report["data"]["issues"]:
+        return report, None
+    slots = report["data"]["slots"]
+    chosen = [s["slot_id"] for s in slots
+              if (s["object"], s["modifier"], s["slot"]) == owner and s["errors"]]
+    if len(chosen) != 1:
+        return report, None
+    return report, bt.plan_cache_repair(source=source, donor=donor, output_dir=output_dir,
+                                        manifest=manifest, slot_ids=chosen, timeout=30)
+```
+
+- 例如 `owner=("North", "Fabric", 0)`。多选须传非空、不重复的 `slot_ids` 列表。所有槽的 `errors` 为问题帧总数，分页只影响 `items`。计划返回各槽 `selected`、拟修帧数 `count` 和未选问题帧数 `remaining`。供体须整包一致。
+- 按上一节的 `make_copy` 执行并单独保管每一步的 `recovery`。**若 complete 为假，禁止回放**。可用该部分修复包作为下一次预检的 source 并指定另一个新目录。未选槽逐字节保留，原本缺失的帧仍缺失。恢复仅回退对应副本本次修复的帧，任一槽外改都会阻断撤回。
+- 最多 32 个槽，4096 帧和 64 MiB 为每个包的合计上限。仅接收普通本地、步长 1 的已烘焙命名布料磁盘缓存。文件名冲突不会自动改名。非活动槽的 `outdated` 标志会保留，需独立回放验证。参见[实测与限制](../docs/PHASE_EIGHT_SLOTS.md)。
 
 ## 点缓存影响与失效预检
 

@@ -28,21 +28,123 @@ def _hash(value):
     return type(value) is str and bool(re.fullmatch("[0-9a-f]{64}", value))
 
 
-def _validate(m):
-    _valid(type(m) is dict and set(m) == {
-        "format", "build", "scene", "object", "modifier", "slot", "blend", "blend_sha256", "name",
-        "index", "frame_start", "frame_end", "vertices", "frames", "digest"})
+SLOTS_FORMAT = "BT_CLOTH_SLOTS_2"
+MAX_SLOTS = 32
+_COMMON = {"scene", "build", "blend", "blend_sha256"}
+_OWNER = {"object", "modifier", "slot", "index", "name", "vertices", "frame_start", "frame_end"}
+
+
+def _validate_fields(m):
     _valid(all(type(m[k]) is str and 0 < len(m[k]) <= 255 for k in
                ("blend", "name", "scene", "object", "modifier", "build")))
-    _valid(m["format"] == FORMAT and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", m["name"])
+    _valid(re.fullmatch(r"[A-Za-z0-9_-]{1,48}", m["name"])
            and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}\.blend", m["blend"]) and not m["blend"].startswith("."))
     _valid(all(type(m[k]) is int for k in ("frame_start", "frame_end", "index", "vertices", "slot")))
     _valid(1 <= m["frame_start"] <= m["frame_end"] <= 999999 and 0 <= m["index"] <= 99
            and m["vertices"] > 0 and m["slot"] >= 0 and type(m["frames"]) is list
            and len(m["frames"]) == m["frame_end"]-m["frame_start"]+1 <= disk.MAX_FILES)
-    _valid(_hash(m["blend_sha256"]) and all(_hash(x) for x in m["frames"]) and _hash(m["digest"]))
+    _valid(_hash(m["blend_sha256"]) and all(_hash(x) for x in m["frames"]))
+
+
+def _slot_id(scene, row):
+    return digest([scene, row["object"], row["modifier"], row["slot"]])
+
+
+def entries(m):
+    for row in m.get("slots", [m]):
+        for frame in range(row["frame_start"], row["frame_end"]+1):
+            yield row, frame, disk.filename(row, frame)
+
+
+def _validate(m):
+    _valid(type(m) is dict and _hash(m.get("digest")))
+    if m.get("format") == FORMAT:
+        _valid(set(m) == _COMMON | _OWNER | {"format", "frames", "digest"})
+        _validate_fields(m)
+        _valid(m["digest"] == digest({k: v for k, v in m.items() if k != "digest"}))
+        return deepcopy(m)
+    _valid(m.get("format") == SLOTS_FORMAT)
+    _valid(set(m) == _COMMON | {"format", "slots", "digest"} and type(m["slots"]) is list
+           and 1 <= len(m["slots"]) <= MAX_SLOTS)
+    ids, paths, active, counts = set(), set(), set(), {}
+    for row in m["slots"]:
+        _valid(type(row) is dict and set(row) == _OWNER | {"slot_id", "active", "outdated", "frames"}
+               and type(row["active"]) is bool and type(row["outdated"]) is bool
+               and type(row["frames"]) is list and len(row["frames"])+len(paths) <= disk.MAX_FILES)
+        single = {k: m[k] for k in _COMMON}
+        single.update({k: row[k] for k in _OWNER})
+        single["frames"] = row["frames"]
+        _validate_fields(single)
+        _valid(row["slot_id"] == _slot_id(m["scene"], row) and row["slot_id"] not in ids)
+        ids.add(row["slot_id"])
+        obj = row["object"]
+        _valid(counts.setdefault(obj, row["vertices"]) == row["vertices"])
+        if row["active"]:
+            key = (obj, row["modifier"])
+            _valid(key not in active)
+            active.add(key)
+        for _, _, name in entries(row):
+            _valid(name.casefold() not in paths)
+            paths.add(name.casefold())
     _valid(m["digest"] == digest({k: v for k, v in m.items() if k != "digest"}))
     return deepcopy(m)
+
+
+def _slot_summary(m, errors):
+    if "slots" not in m:
+        return {}
+    counts = {}
+    for error in errors:
+        key = error["slot_id"]
+        counts[key] = counts.get(key, 0)+1
+    return dict(slots=[dict({k: v for k, v in row.items() if k != "frames"},
+                            errors=counts.get(row["slot_id"], 0)) for row in m["slots"]])
+
+
+def cache_slots_manifest():
+    """为可信独立源中全部命名布料磁盘槽建立清单。保持活动槽与帧不变，最多 32 槽。
+    slot_id 绑定场景、对象、修改器与槽序号。outdated 是源标志，须另验非活动槽回放。
+    """
+    def read():
+        bpy, scene, layer = _host()
+        if not bpy.data.filepath or bpy.data.is_dirty:
+            raise QueryError("SAVED_SOURCE_REQUIRED", "需要已保存且未修改的独立源")
+        rows, _, omitted = preflight._inventory(bpy, scene, False)
+        selected = [r for r in rows if r.get("use_disk_cache") or r.get("use_external")]
+        if omitted or not 1 <= len(selected) <= MAX_SLOTS:
+            raise QueryError("UNVERIFIED_SOURCE", "需 1 至 32 个可核实的布料磁盘槽", unsupported=omitted)
+        slots = []
+        for row in selected:
+            owner = row["owner"]
+            allowed = {"ALREADY_BAKED", "CACHE_FILES_PRESENT"}
+            if not row["active"]:
+                allowed.add("OUTDATED")
+            if (row["other_scene"] or owner["kind"] != "CLOTH" or not row["disk"]
+                    or not row["is_baked"] or set(row["risks"])-allowed):
+                raise QueryError("UNVERIFIED_SOURCE", "磁盘归属、路径或状态无法核实",
+                                 entry=row["entry"], risks=row["risks"])
+            obj = _target(scene, layer, None, owner["object"]["uid"])
+            if obj.type != "MESH" or obj.data.is_editmode or obj.data.library or obj.data.override_library:
+                raise QueryError("UNVERIFIED_SOURCE", "要求本地非编辑态网格")
+            slot = dict(object=obj.name, modifier=owner["modifier"]["name"], vertices=len(obj.data.vertices),
+                        outdated=row["is_outdated"], **{k: row[k] for k in
+                        ("slot", "active", "name", "index", "frame_start", "frame_end")})
+            slot["slot_id"] = _slot_id(scene.name, slot)
+            slots.append(slot)
+        path = Path(bpy.data.filepath)
+        meta = dict(format=SLOTS_FORMAT, build=bpy.app.build_hash.decode(), scene=scene.name,
+                    blend=path.name, slots=slots)
+        source = scan(str(path.parent), meta)
+        if source["problems"] or source["errors"]:
+            raise QueryError("UNVERIFIED_SOURCE", "源包不完整或存在其他文件", issues=source["problems"],
+                             sample=source["errors"][:5])
+        meta["blend_sha256"] = source["project"]
+        hashes = iter(source["frames"])
+        for row in slots:
+            row["frames"] = [next(hashes) for _ in entries(row)]
+        meta["digest"] = digest(meta)
+        return _validate(meta)
+    return read
 
 
 def _folder(m):
@@ -108,22 +210,22 @@ def _scan(raw, m, capture=False):
         problems.append("EXTRA_ROOT_ENTRY")
     expected = {}
     hashes, errors, stamps = [], [], {project: info}
-    for frame in checked(range(m["frame_start"], m["frame_end"]+1)):
-        name = disk.filename(m, frame)
+    for row, frame, name in checked(entries(m)):
+        owner = {"slot_id": row["slot_id"]} if "slot_id" in row else {}
         expected[name] = frame
         path = cache/name
         _require(len(os.fsencode(path)) < 250)
         if name not in contents:
-            errors.append(dict(frame=frame, file=name, reason="MISSING"))
+            errors.append(dict(**owner, frame=frame, file=name, reason="MISSING"))
             hashes.append(None)
             continue
         body, stamps[name], value = _read(path, budget)
         if capture:
             payload[name] = body
-        if not _header(body, m["vertices"]):
-            errors.append(dict(frame=frame, file=name, reason="INVALID_HEADER"))
-        elif "frames" in m and value != m["frames"][len(hashes)]:
-            errors.append(dict(frame=frame, file=name, reason="CONTENT_MISMATCH"))
+        if not _header(body, row["vertices"]):
+            errors.append(dict(**owner, frame=frame, file=name, reason="INVALID_HEADER"))
+        elif "frames" in row and value != row["frames"][frame-row["frame_start"]]:
+            errors.append(dict(**owner, frame=frame, file=name, reason="CONTENT_MISMATCH"))
         hashes.append(value)
     if contents-set(expected):
         problems.append("EXTRA_CACHE_ENTRY")
@@ -182,7 +284,7 @@ def cache_manifest(*, object_uid, modifier_uid):
 
 def cache_package(*, directory, manifest, offset=0, limit=20):
     """离线比对独立包的工程及所有帧字节。分页返回缺帧、文件头错误和同名错配。
-    清单必须来自可信源。完整仅表示与清单一致，不证明安全、宿主兼容或回放正确。
+    多槽按 slot_id 汇总。清单必须来自可信源。完整仅表示与清单一致，不证明安全、宿主兼容或回放正确。
     """
     m = _validate(manifest)
     _directory(directory)
@@ -191,6 +293,7 @@ def cache_package(*, directory, manifest, offset=0, limit=20):
     def read():
         result = scan(directory, m)
         return dict(complete=not (result["problems"] or result["errors"]), issues=result["problems"],
-                    manifest_digest=m["digest"], checked_frames=len(m["frames"]), playback_verified=False,
+                    manifest_digest=m["digest"], checked_frames=len(result["frames"]), playback_verified=False,
+                    **_slot_summary(m, result["errors"]),
                     **_page(result["errors"], offset, limit, lambda x: x))
     return read
