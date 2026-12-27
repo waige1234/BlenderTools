@@ -35,6 +35,46 @@ result = bt.scene()
 
 模块在当前进程缓存，示例不改启动文件。开发期间新加文件若已存在却无法导入，先核对包路径、已加载子模块和该目录的导入缓存。刷新查找器只能重新发现文件，已加载的源码应在干净会话复测。通过 Blender MCP 使用时先查已有专用摘要，需补查时再用 `execute_blender_code`。每次独立请求重新 `import BlenderTools as bt`，将字典赋给 `result`，多项结果用字典包装。
 
+## 角色质量检查
+
+`bt.rig_check()` 在当前场景读取全部原始网格和静止骨架，包括隐藏对象。默认要求每个网格恰有一个骨架修改器。混合场景请指定角色网格对象的 `uid`，会同时检查场景内的修改器目标骨架，多个修改器指向同一骨架时层级只查一次。传骨架对象 UID 只检查该骨架，不反查网格。建议在对象模式运行。用 `python -B -X utf8 -m BlenderTools help rig_check` 查看 21 条规则的分组与默认值。
+
+```python
+import BlenderTools as bt
+
+step = {"tool": "rig_check", "args": {
+    "rules": {"unit_system": "METRIC", "unit_scale": 0.01, "root_name": "Root",
+              "max_depth": 64, "max_viewport_disabled": 0, "max_render_disabled": 0},
+    "max_influences": 4, "tolerance": 1e-5, "sample_limit": 5,
+}}
+reply = bt.call(step["tool"], **step["args"])
+if not reply["ok"]:
+    print(reply["error"]["code"])
+else:
+    report = reply["data"]
+    print(report["status"], report["units"], report["violations"])
+    for row in report["items"]:
+        print(row["object"]["name"], row["passed"], row["failures"])
+        for binding in row.get("bindings", []):
+            weights = binding["weights"]
+            if weights is not None:
+                print(binding["name"], weights["failures"], weights["issues"])
+```
+
+`rules` 为扁平字典，按键覆盖，`None` 停用，至少启用一项。数量规则为非负整数，等于上下限合格。下表括号内是默认阈值，其余需显式开启。示例中的单位与根名由目标项目决定。
+
+| 组 | 判定 |
+|---|---|
+| units | 每个场景只判一次。`unit_system` 精确匹配 METRIC、IMPERIAL 或 NONE。`unit_scale` 期望正数，对照 `scale_length`，绝对容差 `scale_tolerance` 默认 1e-6。不换算物理尺寸。 |
+| hierarchy | `min_roots`（1）、`max_roots`（1）、`root_name`（要求唯一且同名）、`min_deform_bones`（1）、`max_bones`、`max_depth`。根深度为 0，辅助骨也计入总骨数与深度。 |
+| binding | `min_vertices`（1）、`min_bindings`（1）、`max_bindings`（1）、`max_unavailable`（0，缺失或无效目标）、`max_external`（0，目标在场景外）、`max_viewport_disabled`、`max_render_disabled`、`max_groups_disabled`（0）、`max_missing_masks`（0，仅检查存有名称但组不存在的遮罩）。父级不算修改器。 |
+| weights | 逐修改器限制 `max_unbound`（0）、`max_sum_anomalies`（0）、`max_over_limit`（0）三类问题顶点数。`max_unmatched_groups` 限制无同名骨的组数，可能包含遮罩或空组。 |
+
+- `max_influences` 限制单点影响数，默认 4。`tolerance` 是权重和相对 1 的绝对容差，默认 1e-5，范围 [0,1)。仅同名变形骨的正权重参与，含锁定组。未绑定点不计和异常。和异常与超限可重叠，`metrics.affected` 为三类顶点的并集大小。
+- 权重使用原始存储值。即使视口、渲染或顶点组开关关闭，仍按可读目标分别检查。无目标时 `weights=None`，不生成虚假的零计数。层级限当前场景，场景外可读目标仍可用于权重分类。用 `weights(uid=..., modifier=..., issue="ANY")` 查看更多原始点号。
+- `items` 以对象名、UID 排序，`offset` 和 `limit` 控制对象分页。`sample_limit`（1 至 100）限制根名、各对象的修改器列表及每类点号。即使截断也检查全范围。网格行的 `failures` 是绑定规则，`weight_violations` 汇总各修改器的权重违规条数，明细见 `bindings[i].weights.failures`。报告摘要含配置、骨骼父子关系、组名、锁、原始权重及各绑定读数。每页重新扫描，合并前核对摘要。
+- 通过 `bt.batch([step])` 或 `bt.start_task(run_id=..., steps=[step])` 调用。查任务状态后再读每个检查的 `status`。任何单位或对象违规都返回 `FAIL`，仅单位违规时 `failed_objects` 为 0。无适用对象规则且无单位违规时为 `EMPTY`，场景单位是否通过另见 `units.passed`。没有执行对应规则的 `passed` 为 null。缺 UID、模式冲突等返回执行错误。详见[实机验收](../docs/PHASE_NINE_RIG_CHECK.md)。
+
 ## 游戏资产质量检查
 
 `bt.asset_check()` 在对象模式检查当前场景的原始网格，包括隐藏对象和当前视图层外的对象。传 `uid` 时只检查该对象。共享使用者始终在全文件统计。查询无需选中或激活目标，不创建 UV 或材质，不修复资产。可用 `python -B -X utf8 -m BlenderTools help asset_check` 离线查看分组及默认值。

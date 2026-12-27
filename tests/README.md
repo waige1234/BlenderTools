@@ -693,6 +693,15 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第九阶段角色质量检查
+
+```text
+python -B -X utf8 tools/run_rig_check_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_rig_check_test.py --review "同一验收目录"
+```
+
+启动独立工厂后台生成静止骨链、空目标、多目标和权重样例，按点号与已有查询核对。再用独立后台与窗口验证异步状态和部分结果。使用不存在的输出目录。复读只核验三组已保留的回执、基线文件和退出状态。见[实机验收](../docs/PHASE_NINE_RIG_CHECK.md)及[离线测试](test_rig_check.py)。
+
 ## 第九阶段游戏资产检查
 
 ```text

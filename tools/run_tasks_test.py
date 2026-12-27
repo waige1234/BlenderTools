@@ -52,6 +52,15 @@ def _host(path, mode):
                 [dict(group="geometry", rule="max_triangles", actual=12, limit=11)]
                 and missing["task"]["failed_index"] == 1 and missing["task"]["error"]["code"] == "NOT_FOUND"
                 and missing["total"] == 1 and missing["items"][0]["data"] == quality[0], "asset verdict")
+    if "rig_quality" in cases:
+        expected.update(rig_quality="SUCCEEDED", rig_missing="FAILED")
+        checks = [item["data"] for item in cases["rig_quality"]["items"]]
+        missing = cases["rig_missing"]
+        require([r["status"] for r in checks] == ["FAIL", "PASS"]
+                and checks[0]["items"][0]["failures"] ==
+                [dict(group="binding", rule="min_bindings", actual=0, limit=1)]
+                and missing["task"]["failed_index"] == 1 and missing["task"]["error"]["code"] == "NOT_FOUND"
+                and missing["total"] == 1 and missing["items"][0]["data"] == checks[0], "rig verdict")
     require(cases.keys() == expected.keys(), "cases")
     for key, state in expected.items():
         _case(key, cases[key], mode, state)

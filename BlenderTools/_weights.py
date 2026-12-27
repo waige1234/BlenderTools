@@ -54,10 +54,7 @@ def _binding(obj, modifier, armature_uid):
     return index, mod
 
 
-def _inspect(name, uid, modifier, armature_uid, limit):
-    bpy, scene, _, obj = resolve_mesh(name, uid)
-    index, mod = _binding(obj, modifier, armature_uid)
-    rig = mod.object
+def _groups(obj, rig):
     bones = {bone.name: bone.use_deform for bone in checked(rig.data.bones)}
     groups = {}
     counts = dict.fromkeys(GROUP_KINDS, 0)
@@ -68,6 +65,14 @@ def _inspect(name, uid, modifier, armature_uid, limit):
                 "DEFORM" if bones[group.name] else "AUXILIARY")
         groups[group.index] = dict(index=group.index, name=group.name, kind=kind, locked=group.lock_weight)
         counts[kind] += 1
+    return groups, counts
+
+
+def _inspect(name, uid, modifier, armature_uid, limit):
+    bpy, scene, _, obj = resolve_mesh(name, uid)
+    index, mod = _binding(obj, modifier, armature_uid)
+    rig = mod.object
+    groups, counts = _groups(obj, rig)
     info = binding_info(bpy, scene, obj, limit)
     info.update(vertices=len(obj.data.vertices), group_counts=counts, modifier=mod.name,
                 modifier_index=index, armature_uid=rig.session_uid, armature_data_uid=rig.data.session_uid,
@@ -173,6 +178,13 @@ def _describe(row, keys, limit, max_influences, tolerance):
     return {k: row[k] for k in keys}
 
 
+def _thresholds(max_influences, tolerance):
+    if type(max_influences) is not int or not 1 <= max_influences < 2**31:
+        _invalid("max_influences", "影响上限须为正的 32 位有符号整数")
+    if type(tolerance) not in (int, float) or not 0 <= tolerance < 1:
+        _invalid("tolerance", "绝对容差须大于等于 0 且小于 1")
+
+
 def weights(*, name=None, uid=None, modifier=None, armature_uid=None, issue=None,
             max_influences=4, tolerance=1e-5, offset=0, limit=10, fields=None):
     """按原始顶点号分页。只统计选定骨架中同名变形骨的正权重，不推断实际形变。
@@ -187,10 +199,7 @@ def weights(*, name=None, uid=None, modifier=None, armature_uid=None, issue=None
     keys = _options("weights", name, uid, modifier, armature_uid, limit, fields, offset)
     if issue is not None and (type(issue) is not str or issue not in WEIGHT_ISSUES):
         _invalid("issue", "筛选项须为 " + "、".join(WEIGHT_ISSUES))
-    if type(max_influences) is not int or not 1 <= max_influences < 2**31:
-        _invalid("max_influences", "影响上限须为正的 32 位有符号整数")
-    if type(tolerance) not in (int, float) or not 0 <= tolerance < 1:
-        _invalid("tolerance", "绝对容差须大于等于 0 且小于 1")
+    _thresholds(max_influences, tolerance)
     if "entries" in keys:
         keys += tuple(k for k in ("entry_total", "entries_truncated") if k not in keys)
 

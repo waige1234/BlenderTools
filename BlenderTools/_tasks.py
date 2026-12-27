@@ -13,7 +13,7 @@ from ._queries import _host, _invalid, _page, _uid
 
 
 ALLOWED = ("scene", "objects", "mesh", "topology", "uv", "modifiers", "physics", "cloth", "hair",
-           "simulation_caches", "simulation_result", "asset_check")
+           "simulation_caches", "simulation_result", "asset_check", "rig_check")
 MAX_BYTES = 1024 * 1024
 MAX_RECORDS = 32
 _records = {}

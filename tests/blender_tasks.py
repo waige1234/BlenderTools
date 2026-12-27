@@ -67,6 +67,11 @@ def common(report):
           "asset verdict")
     missing = dict(tool="asset_check", args=dict(uid=2**40))
     yield from task(report, "missing", [strict, missing, exact], "FAILED")
+    required = dict(tool="rig_check")
+    optional = dict(tool="rig_check", args=dict(rules=dict(min_bindings=0)))
+    yield from task(report, "rig_quality", [required, optional], "SUCCEEDED")
+    bad_uid = dict(tool="rig_check", args=dict(uid=2**40))
+    yield from task(report, "rig_missing", [required, bad_uid, optional], "FAILED")
     check(before == fx.snapshot(), "task mutated host")
 
 
