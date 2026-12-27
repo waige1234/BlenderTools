@@ -47,6 +47,16 @@ class CompositorTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         return result["data"]
 
+    def test_sequencer(self):
+        self.scene.render.use_sequencer = True
+        self.scene.sequence_editor = NS(strips_all=[])
+        self.assertTrue(self.get()["has_editor"])
+        self.assertNotIn("CHECK_SEQUENCER", self.get()["risks"])
+        self.scene.sequence_editor.strips_all.append(object())
+        self.assertIn("CHECK_SEQUENCER", self.get()["risks"])
+        self.scene.render.use_sequencer = False
+        self.assertNotIn("CHECK_SEQUENCER", self.get()["risks"])
+
     def test_help(self):
         for name in ("compositor", "compositor_nodes", "compositor_sockets", "compositor_outputs"):
             doc = bt.help(name)

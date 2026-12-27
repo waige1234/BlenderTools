@@ -686,6 +686,29 @@ result = bt.batch([
 
 见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
 
+## 单帧预检与可恢复渲染
+
+仅在获授权的独立、未保存后台场景执行。先用 `render_settings` 确认相机、场景 UID 和当前帧。传入现有本地父目录下的全新绝对目录。预检不建目录、不渲染。计划与回执含绝对路径，仅在本地保留。
+
+```python
+import BlenderTools as bt
+
+def inspect_still(scene_uid, destination):
+    return bt.plan_render_still(scene_uid=scene_uid, output_dir=str(destination))
+
+def execute_checked_still(plan_data):
+    return bt.render_still(plan=plan_data, timeout=120)
+
+def recover_conflict(recovery):
+    return bt.restore_still(token=recovery)
+```
+
+- 先确认预检 `ok` 与 `data.ready`，核对 `blockers`、`source_risks`、`size`、`frame`、`camera`、`copies`、`formats` 和 `expected`。原路径风险单列，实际只向新目录交付。`output.filenames` 包含未接线和静音项，`expected` 只列本次应有的文件。只传完整的 `data` 给执行函数。
+- 成功自动恢复合成树和主输出路径，返回 `directory`、`restored` 及每个文件的尺寸、通道、位深、字节数和 SHA-256。执行会替换 Render Result，不能还原历史渲染缓存或文件脏标记。不会保存工程。
+- 取消、超时和失败后先查 `error.code`、`error.details`。已进入暂存流程时检查 `started`、`restored`、`phase`、`staging` 与目标目录。非空暂存目录保留供核对。默认时限为 5 秒，运行时按任务量设置。同步渲染中不能靠超时抢占操作符。禁止盲目重发。
+- 仅 `RESTORE_CONFLICT` 有待核对的场景冲突。保留 `error.details.recovery`，在同一进程和模块中确认外部变化已消除后传给 `restore_still`。该操作只恢复现场，成功后凭据失效。已经开始恢复却失败时人工核对原树、路径与副本。
+- 本批支持对象模式 CPU Cycles、非负整数帧、单视图全幅 RGB 或 RGBA PNG。合成分支与主图同尺寸。实际读回、终止条件和限制见[验收记录](../docs/PHASE_SEVEN_STILL.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。

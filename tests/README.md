@@ -336,6 +336,24 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第七阶段第二批单帧事务
+
+用两个全新目录独立运行常规验收，原目录留作离线复核。测试会故意用空目录挡住本次暂存主图，控制台出现一次无法保存的错误属于预期。复核器要求这次调用失败、两个分支文件保留且场景恢复。
+
+```powershell
+python -B -X utf8 tools/run_still_test.py --blender "路径/blender.exe" "新目录"
+python -B -X utf8 tools/run_still_test.py --review "新目录"
+```
+
+Windows 真实中断单独使用另一个全新目录。测试创建隐藏的专用控制台，在渲染回调写出进程标记后核对只有启动器和它创建的 Blender，发送一次 Ctrl+C。不会向现有交互实例发送中断。必须核对宿主取消回调、恢复回执和文件清单，不能凭退出码判定。
+
+```powershell
+python -B -X utf8 tools/run_still_interrupt.py --blender "路径/blender.exe" "中断测试新目录"
+python -B -X utf8 tools/run_still_interrupt.py --review "中断测试新目录"
+```
+
+见[常规样例](blender_still.py)、[中断样例](blender_still_interrupt.py)、[离线测试](test_still.py)和[验收记录](../docs/PHASE_SEVEN_STILL.md)。
+
 ## 第七阶段首批静帧对照
 
 用两个独立新目录分别运行。脚本仅在工厂后台临时场景建立三物体对照，核验 16 张 RGB8 PNG、相机和光照设置、输出及恢复。复核器还会比对宿主取样与独立解码、计算亮像素位置以及预测漫反射和背景颜色。

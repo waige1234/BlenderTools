@@ -162,7 +162,7 @@ def review_edit(folder):
                 samples={name: row["samples"] for name, row in rows.items()}, restored=True)
 
 
-def _launch(blender, output, script):
+def _background(blender, output, script, monitor=None):
     exe = Path(blender).resolve(strict=True)
     folder = Path(output).resolve()
     folder.mkdir()
@@ -176,9 +176,18 @@ def _launch(blender, output, script):
             "--python-exit-code", "1", "--python", script, "--", folder/"result"]
     with (folder/"console.log").open("xb") as stream:
         proc = subprocess.Popen(args, cwd=folder, env=env, stdout=stream, stderr=subprocess.STDOUT)
-        code = proc.wait()
+        try:
+            if monitor:
+                monitor(proc, folder)
+        finally:
+            code = proc.wait()
     with (folder/"exit.json").open("x") as stream:
         json.dump(dict(pid=proc.pid, code=code), stream)
+    return folder, code
+
+
+def _launch(blender, output, script):
+    folder, code = _background(blender, output, script)
     require(code == 0, "inspect the retained host log before continuing")
     return folder
 

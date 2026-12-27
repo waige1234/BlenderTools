@@ -50,7 +50,7 @@ def inspect(scene_uid, depth):
         if images and not linked(graph, (), images[0]):
             risks.add("UNLINKED_RESULT")
     render = scene.render
-    if render.use_sequencer and scene.sequence_editor is not None:
+    if render.use_sequencer and scene.sequence_editor is not None and len(scene.sequence_editor.strips_all):
         risks.add("CHECK_SEQUENCER")
     context = dict(scene=_ref(scene), current=scene == current,
                    active_layer=active.name if current == scene else None,

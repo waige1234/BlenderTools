@@ -118,8 +118,8 @@ def _match(ok):
         raise QueryError("CHANGE_MISMATCH", "合成树副本、非目标连接或输出路径与计划不符")
 
 
-def _stage(graph, plan, record):
-    spec, layout = plan["args"], plan["output"]
+def _copy_outputs(graph, plan, record):
+    layout = record["layout"]
     copies = {}
     for item in checked(plan["copies"]):
         path = tuple(item["path"])
@@ -135,6 +135,23 @@ def _stage(graph, plan, record):
         node.directory = layout["directory"]
         node.file_name = row["prefix"]
 
+    return copies
+
+
+def _verify_copies(graph, copies, target=None, expected=None):
+    for path, copy in checked(copies.items()):
+        original = graph.trees[path]
+        _match(defaults(copy) == defaults(original))
+        _match(links(copy) == (sorted(expected) if path == target else links(original)))
+        for node in checked(original.nodes):
+            if node.type == "GROUP":
+                _match(copy.nodes[node.name].node_tree == copies.get((*path, node.name), node.node_tree))
+    return copies[()]
+
+
+def _stage(graph, plan, record):
+    spec = plan["args"]
+    copies = _copy_outputs(graph, plan, record)
     target = tuple(spec["path"])
     tree = copies[target]
     sock = _socket(tree, spec, False)
@@ -146,14 +163,7 @@ def _stage(graph, plan, record):
         source = _socket(tree, spec["replacement"], True)
         expected.append((source.node.name, source.identifier, sock.node.name, sock.identifier))
         tree.links.new(source, sock)
-    for path, copy in checked(copies.items()):
-        original = graph.trees[path]
-        _match(defaults(copy) == defaults(original))
-        _match(links(copy) == (sorted(expected) if path == target else links(original)))
-        for node in checked(original.nodes):
-            if node.type == "GROUP":
-                _match(copy.nodes[node.name].node_tree == copies.get((*path, node.name), node.node_tree))
-    return copies[()]
+    return _verify_copies(graph, copies, target, expected)
 
 
 def _readback(graph, spec, layout):
@@ -188,10 +198,11 @@ def _check(record):
                      restored=False, recovery_started=False)
 
 
-def _rollback(record):
+def _restore_tree(record):
     bpy, scene, layer = _host()
     if record["bound"]:
-        scene.compositing_node_group = _group(bpy, record["spec"]["tree_uid"])
+        if record["copies"]:
+            scene.compositing_node_group = _group(bpy, record["spec"]["tree_uid"])
         scene.render.filepath = record["filepath"]
     for uid in record["copies"]:
         tree = _group(bpy, uid)
@@ -199,6 +210,10 @@ def _rollback(record):
         bpy.data.node_groups.remove(tree, do_unlink=False)
     layer.update()
     _match(_guard(record["originals"]) == record["before"])
+
+
+def _rollback(record):
+    _restore_tree(record)
     paths.release(record["layout"], record["stamp"])
     return dict(tree_uid=record["spec"]["tree_uid"], guard=record["before"])
 
