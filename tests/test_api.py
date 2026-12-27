@@ -33,7 +33,7 @@ class ApiTests(unittest.TestCase):
     def test_help_matches_shortcuts_without_host(self):
         rows = bt.catalog()
         self.assertEqual({r["name"] for r in rows},
-                         {"rig_check", "asset_check", "start_task", "task_status", "advance_task", "cancel_task", "task_result", "release_task",
+                         {"animation_check", "rig_check", "asset_check", "start_task", "task_status", "advance_task", "cancel_task", "task_result", "release_task",
                           "scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
                           "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
                           "uv_islands", "plan_uv_transform", "curve", "curve_points", "plan_curve_edit",

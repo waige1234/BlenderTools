@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第九阶段第三批已完成[角色质量检查](docs/PHASE_NINE_RIG_CHECK.md)。** [rig_check](BlenderTools/README.md#角色质量检查) 检查单位、骨架层级、修改器绑定和原始蒙皮权重。各绑定独立统计未绑定、权重和异常、影响超限的顶点，任务状态与检查结论分开读取。
+**第九阶段第四批已完成[动画质量与交换约束检查](docs/PHASE_NINE_ANIMATION_CHECK.md)。** [animation_check](BlenderTools/README.md#动画质量与交换约束检查) 按实际绑定槽检查动画曲线，反算普通 NLA 条带的场景时刻，区分导出采样遗漏和接收帧取整冲突。
+
+第九阶段第三批已完成[角色质量检查](docs/PHASE_NINE_RIG_CHECK.md)。 [rig_check](BlenderTools/README.md#角色质量检查) 检查单位、骨架层级、修改器绑定和原始蒙皮权重。各绑定独立统计未绑定、权重和异常、影响超限的顶点，任务状态与检查结论分开读取。
 
 第九阶段第二批已完成[游戏资产质量检查](docs/PHASE_NINE_ASSETS.md)。 用 [asset_check](BlenderTools/README.md#游戏资产质量检查) 配置几何、UV、材质及共享数据规则。空范围、资产违规和执行错误分别报告。
 

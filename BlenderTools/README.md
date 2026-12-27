@@ -35,6 +35,47 @@ result = bt.scene()
 
 模块在当前进程缓存，示例不改启动文件。开发期间新加文件若已存在却无法导入，先核对包路径、已加载子模块和该目录的导入缓存。刷新查找器只能重新发现文件，已加载的源码应在干净会话复测。通过 Blender MCP 使用时先查已有专用摘要，需补查时再用 `execute_blender_code`。每次独立请求重新 `import BlenderTools as bt`，将字典赋给 `result`，多项结果用字典包装。
 
+## 动画质量与交换约束检查
+
+`animation_check` 按当前场景起止帧，检查动作归属、实际绑定槽、F-Curve、NLA 和指定交换方案的时间风险。默认 FBX，支持 GLTF、GLB、USD。仅读取 Blender 中的配置和原始曲线，不切帧、不创建通道、不调用导出器。可通过 `python -B -X utf8 -m BlenderTools help animation_check` 离线查看 39 条规则。
+
+```python
+import BlenderTools as bt
+
+step = {"tool": "animation_check", "args": {
+    "format": "FBX", "sample_step": 0.5, "receiver_fps": 48,
+    "rules": {"min_sample_hz": 30, "max_samples": 8000,
+              "max_receiver_collisions": 0, "max_receiver_off_grid": 0},
+    "limit": 10, "sample_limit": 5,
+}}
+reply = bt.call(step["tool"], **step["args"])
+if reply["ok"]:
+    report = reply["data"]
+    print(report["status"], report["failures"], report["blockers"])
+    for row in report["items"]:
+        print(row["owner"]["name"], row["slot"], row["mapping"], row["reason"], row["examples"])
+else:
+    print(reply["error"]["code"])
+```
+
+默认扫描场景内对象及其数据、形态键 ID。传对象 `uid` 可限定范围，`owner` 可选 OBJECT、DATA、SHAPE_KEYS。共享数据按实际 ID 去重。每个活动动作或 NLA 动作条带各占一行，同一槽被不同条带引用时曲线和键按引用分别统计。动作、槽、共享槽按范围内唯一身份计数。没有引用的动作和槽不主动展开，可另查 `actions`、`action_slots`、`action_bindings`。
+
+`rules` 用扁平字典覆盖默认值。`None` 关闭该项，至少保留一项。数量阈值为非负整数，最低采样频率为正数，达到边界即通过。括号内为默认阈值，其余按需启用。
+
+| 组 | 规则 |
+|---|---|
+| ownership | `min_bindings`（1）、`max_actions`、`max_multi_slot_actions`、`max_shared_slots`（多个归属 ID 引用同一动作槽）、`max_unassigned`（0）、`max_slot_mismatch`（0，槽目标类型和归属 ID 类型不符）、`max_empty_slots`（0）、`max_drivers`、`max_tweak`（0）。 |
+| curves | `min_curves`（1）、`max_curves`、`max_keys`、`max_invalid_curves`（0，结合有效标志、路径解析及分量范围）、`max_empty_curves`（0）、`max_muted_curves`、`max_modified_curves`、`max_sampled_curves`、`max_unordered_keys`（0，键时刻非递增）、`max_nonlinear_keys`（非 LINEAR 插值标记）。 |
+| nla | `max_strips`、`max_disabled`、`max_reverse`、`max_scaled`、`max_repeated`（repeat 不为 1）、`max_animated_influence`、`max_unknown_mapping`（0）、`max_complex_owners`（0，含复杂或无动作条带等）。 |
+| sampling | `min_in_range`（1，范围内映射次数）、`max_off_grid`（0，导出网格外）、`max_outside`（场景区间外）、`max_unreached_keys`（条带裁切或未到达的动作键）、`max_receiver_off_grid`（接收非整数帧）、`max_receiver_collisions`（同一绑定同一曲线取整后冲突）。 |
+| exchange | `max_format_blockers`（0，包含导出入口、选项、上下文及场景重映射问题）、`min_sample_hz`、`max_samples`、`max_end_off_grid`（0，未落到末帧）、`max_receiver_grid_risk`、`max_frame_precision_risk`。后三项取 0 或 1。 |
+
+- `sample_step` 按场景帧计，FBX 支持 0.01 至 100，其他格式为 1 至 120 的整数，当前 USD 方案仅支持 1。可成对指定 `axis_forward` 与 `axis_up`。检查已注册入口及其选项，完整导出范围、部件及材质另查 `plan_export`。
+- 普通顶层条带按缩放、重复和反向反算，内部循环接点归下一周期。按键在场景中的每一次出现计数。关闭的条带、静音或无效曲线以及无法反算的键计入 `skipped_keys`。不展开采样点、驱动器或曲线修改器生成的运动，不推断最终混合。嵌套、动画时间、微调和场景重映射不会被当成普通线性时间。
+- 接收时钟默认沿用源有效帧率，也可按 `receiver_fps=30, receiver_fps_base=1.001` 指定。以场景起点为零，偏离整数超过 1e-5 接收帧计为非整数。按最近帧、半帧向上估算冲突，每次额外命中计一次。样本含场景帧及 `conflicts_with_scene_frame`。接收网格风险复用片段校时的帧范围与键距保护，源端精度风险按帧绝对值与单精度步长估算。接收软件可能保留子帧。
+- `offset`、`limit` 控制绑定分页，`sample_limit`（1 至 100）限制每个绑定的曲线、关联对象和风险示例。每次重算全范围。合页先比较 `report_digest`，摘要包含样本外的原始关键帧与手柄，未覆盖全部驱动及修改器参数。大量重复可能耗时，可按对象缩小范围。
+- 无 UID 且无动画归属时，若交换约束通过则为 `EMPTY`。指定对象无动画会检查最低数量。`bt.batch([step])` 或 `bt.start_task(run_id=..., steps=[step])` 的执行成功允许检查返回 `FAIL`。无效参数预检拒绝，找不到对象属执行错误。见[实机对照](../docs/PHASE_NINE_ANIMATION_CHECK.md)。
+
 ## 角色质量检查
 
 `bt.rig_check()` 在当前场景读取全部原始网格和静止骨架，包括隐藏对象。默认要求每个网格恰有一个骨架修改器。混合场景请指定角色网格对象的 `uid`，会同时检查场景内的修改器目标骨架，多个修改器指向同一骨架时层级只查一次。传骨架对象 UID 只检查该骨架，不反查网格。建议在对象模式运行。用 `python -B -X utf8 -m BlenderTools help rig_check` 查看 21 条规则的分组与默认值。

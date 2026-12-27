@@ -61,6 +61,14 @@ def _host(path, mode):
                 [dict(group="binding", rule="min_bindings", actual=0, limit=1)]
                 and missing["task"]["failed_index"] == 1 and missing["task"]["error"]["code"] == "NOT_FOUND"
                 and missing["total"] == 1 and missing["items"][0]["data"] == checks[0], "rig verdict")
+    if "anim_quality" in cases:
+        expected.update(anim_quality="SUCCEEDED", anim_missing="FAILED")
+        checks = [item["data"] for item in cases["anim_quality"]["items"]]
+        missing = cases["anim_missing"]
+        require([r["status"] for r in checks] == ["FAIL", "EMPTY"]
+                and checks[0]["metrics"]["bindings"] == 0 and checks[1]["passed"] is None
+                and missing["task"]["failed_index"] == 1 and missing["task"]["error"]["code"] == "NOT_FOUND"
+                and missing["total"] == 1 and missing["items"][0]["data"] == checks[0], "animation verdict")
     require(cases.keys() == expected.keys(), "cases")
     for key, state in expected.items():
         _case(key, cases[key], mode, state)

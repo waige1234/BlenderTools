@@ -693,6 +693,15 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第九阶段动画质量检查
+
+```text
+python -B -X utf8 tools/run_animation_check_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_animation_check_test.py --review "同一验收目录"
+```
+
+用独立后台构造多槽动作、反向重复条带与共享数据，核对实际子帧位移、四格式采样预检和接收时钟。另启动任务后台和临时窗口验证规则失败及执行错误。每次用不存在的新目录。第二条仅读取回执、基线文件和退出状态。见[实机验收](../docs/PHASE_NINE_ANIMATION_CHECK.md)和[离线测试](test_animation_check.py)。
+
 ## 第九阶段角色质量检查
 
 ```text

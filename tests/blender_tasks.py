@@ -72,6 +72,11 @@ def common(report):
     yield from task(report, "rig_quality", [required, optional], "SUCCEEDED")
     bad_uid = dict(tool="rig_check", args=dict(uid=2**40))
     yield from task(report, "rig_missing", [required, bad_uid, optional], "FAILED")
+    animation = dict(tool="animation_check", args=dict(uid=bpy.context.object.session_uid))
+    empty = dict(tool="animation_check")
+    yield from task(report, "anim_quality", [animation, empty], "SUCCEEDED")
+    absent = dict(tool="animation_check", args=dict(uid=2**40))
+    yield from task(report, "anim_missing", [animation, absent, empty], "FAILED")
     check(before == fx.snapshot(), "task mutated host")
 
 
