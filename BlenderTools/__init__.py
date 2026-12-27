@@ -9,6 +9,8 @@ import threading
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
 from ._geometry_input_edit import plan_geometry_input_edit
+from ._compositor import compositor, compositor_nodes, compositor_sockets
+from ._compositor_outputs import compositor_outputs
 from ._geometry_nodes import geometry_nodes, geometry_inputs
 from ._geometry_result import geometry_instances, geometry_result
 from ._geometry_attributes import COMPONENTS, DOMAINS, geometry_attributes
@@ -60,6 +62,9 @@ _GEOMETRY_QUERIES = dict(geometry_nodes=geometry_nodes, geometry_inputs=geometry
                          geometry_attributes=geometry_attributes, geometry_instances=geometry_instances,
                          geometry_result=geometry_result)
 QUERIES.update(_GEOMETRY_QUERIES)
+_COMPOSITOR_QUERIES = dict(compositor=compositor, compositor_nodes=compositor_nodes,
+                           compositor_sockets=compositor_sockets, compositor_outputs=compositor_outputs)
+QUERIES.update(_COMPOSITOR_QUERIES)
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
 QUERIES["plan_clip_conform"] = plan_clip_conform
 WRITES = dict(WRITES, export_clips=export_clips, restore_exchange=restore_exchange,
@@ -141,6 +146,10 @@ _EXAMPLES = {
     "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
+    "compositor": {},
+    "compositor_nodes": {"node_type": "R_LAYERS"},
+    "compositor_sockets": {"node": "Group Output", "direction": "INPUT"},
+    "compositor_outputs": {},
     "geometry_nodes": {"uid": 1},
     "geometry_inputs": {"uid": 1, "modifier_uid": 2},
     "geometry_attributes": {"uid": 1, "component": "INSTANCES"},
@@ -298,6 +307,7 @@ def help(tool):
                      if tool == "plan_nla_edit"
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
+                     else "Blender 主线程，当前或指定场景，读取原始合成配置" if tool in _COMPOSITOR_QUERIES
                      else "Blender 主线程，当前场景网格的原始修改器" if tool in ("geometry_nodes", "geometry_inputs")
                      else "Blender 主线程，对象模式网格，求值需要当前视图层" if tool in _GEOMETRY_QUERIES
                      else "Blender 主线程，当前文件的 UDIM 图像" if tool == "udim_tiles"
@@ -359,6 +369,8 @@ def help(tool):
            if tool in ("plan_material_edit", "plan_texture_edit", "plan_udim_edit") else {}),
         **({"writes_files": False, "execute": "model", "restore": "restore_model", "attribute_domain": "POINT"}
            if tool == "plan_geometry_input_edit" else {}),
+        **({"writes_files": False, "renders": False, "limit": [1, 100], "max_depth": [0, 32]}
+           if tool in _COMPOSITOR_QUERIES else {}),
         **({"writes_files": False} if tool in _GEOMETRY_QUERIES else {}),
         **({"limit": [1, 100]} if tool in _GEOMETRY_QUERIES and tool != "geometry_result" else {}),
         **({"sources": ["ORIGINAL", "EVALUATED"], "components": list(COMPONENTS), "domains": list(DOMAINS),

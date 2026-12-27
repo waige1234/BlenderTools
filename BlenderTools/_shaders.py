@@ -128,14 +128,7 @@ def shader_nodes(*, material_uid, node_type=None, target="CYCLES", check_files=F
     return read
 
 
-def shader_sockets(*, material_uid, node, path=(), direction="BOTH", identifier=None,
-                   target="CYCLES", max_depth=8, offset=0, limit=20):
-    """按实例路径和节点名检查插口及连接。根路径为空数组，direction 可选 INPUT、OUTPUT、BOTH。
-
-    identifier 按插口标识符精确匹配，名称只作显示。一个插口每个对端一行，无对端保留空行。
-    LINK 是树内连线，INTERFACE 是组边界对应，BYPASS 是静音旁路。状态与结构可达性分别报告。
-    """
-    _material(material_uid, target)
+def socket_options(path, node, direction, identifier, max_depth, offset, limit):
     _options(offset, limit, max_depth)
     _text("node", node)
     if type(path) not in (list, tuple) or len(path) > max_depth:
@@ -147,36 +140,60 @@ def shader_sockets(*, material_uid, node, path=(), direction="BOTH", identifier=
         _invalid("direction", "请选择 BOTH、INPUT 或 OUTPUT")
     if identifier is not None:
         _text("identifier", identifier)
+    return path
+
+
+def socket_page(graph, path, node, direction, identifier, offset, limit, file_rank=None):
+    selected = graph.nodes.get((path, node))
+    if selected is None:
+        raise QueryError("NOT_FOUND", "未找到该组实例路径或节点", warnings=sorted(graph.warnings))
+    rows = []
+    count = 0
+    for side, sockets in (("INPUT", selected.inputs), ("OUTPUT", selected.outputs)):
+        if direction not in ("BOTH", side):
+            continue
+        for i, socket in enumerate(checked(sockets)):
+            if identifier is not None and identifier != socket.identifier:
+                continue
+            count += 1
+            for link in checked(graph.peers.get(pin(path, socket)) or (None,)):
+                rows.append((i, socket, link))
+
+    def row(item):
+        index, socket, edge = item
+        peer = kind = state = None
+        if edge:
+            kind, state, other, sock = edge
+            peer = endpoint(other, sock)
+        data = dict(index=index, name=socket.name, identifier=socket.identifier, type=socket.type,
+                    direction="OUTPUT" if socket.is_output else "INPUT", enabled=enabled(socket),
+                    linked=socket.is_linked, connection=graph.status(path, (socket,)),
+                    kind=kind, state=state, peer=peer)
+        if file_rank is not None:
+            data["file_connection"] = graph.status(path, (socket,), file_rank)
+            value = getattr(socket, "default_value", None)
+            if isinstance(value, (bool, int, float)):
+                data["default"] = value
+            elif value is not None and socket.type in ("RGBA", "VECTOR"):
+                data["default"] = list(value)
+        return data
+
+    return dict(_page(rows, offset, limit, row), path=list(path), node=node, tree=_ref(graph.trees[path]),
+                mute=selected.mute, sockets=count, graph=graph.summary())
+
+
+def shader_sockets(*, material_uid, node, path=(), direction="BOTH", identifier=None,
+                   target="CYCLES", max_depth=8, offset=0, limit=20):
+    """按实例路径和节点名检查插口及连接。根路径为空数组，direction 可选 INPUT、OUTPUT、BOTH。
+
+    identifier 按插口标识符精确匹配，名称只作显示。一个插口每个对端一行，无对端保留空行。
+    LINK 是树内连线，INTERFACE 是组边界对应，BYPASS 是静音旁路。状态与结构可达性分别报告。
+    """
+    _material(material_uid, target)
+    path = socket_options(path, node, direction, identifier, max_depth, offset, limit)
 
     def read():
         _, mat, graph = _graph(material_uid, max_depth, target)
-        selected = graph.nodes.get((path, node))
-        if selected is None:
-            raise QueryError("NOT_FOUND", "未找到该组实例路径或节点", warnings=sorted(graph.warnings))
-        rows = []
-        count = 0
-        for side, sockets in (("INPUT", selected.inputs), ("OUTPUT", selected.outputs)):
-            if direction not in ("BOTH", side):
-                continue
-            for i, socket in enumerate(checked(sockets)):
-                if identifier is not None and identifier != socket.identifier:
-                    continue
-                count += 1
-                for link in checked(graph.peers.get(pin(path, socket)) or (None,)):
-                    rows.append((i, socket, link))
-
-        def row(item):
-            index, socket, edge = item
-            peer = kind = state = None
-            if edge:
-                kind, state, other, sock = edge
-                peer = endpoint(other, sock)
-            return dict(index=index, name=socket.name, identifier=socket.identifier, type=socket.type,
-                        direction="OUTPUT" if socket.is_output else "INPUT", enabled=enabled(socket),
-                        linked=socket.is_linked, connection=graph.status(path, (socket,)),
-                        kind=kind, state=state, peer=peer)
-
-        return dict(_page(rows, offset, limit, row), material=describe(mat), path=list(path), node=node,
-                    tree=_ref(graph.trees[path]), target=target, mute=selected.mute, sockets=count,
-                    graph=graph.summary())
+        page = socket_page(graph, path, node, direction, identifier, offset, limit)
+        return dict(page, material=describe(mat), target=target)
     return read

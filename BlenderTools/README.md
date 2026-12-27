@@ -609,6 +609,32 @@ def preview(reply):
 
 详见[实测结果和保护范围](../docs/PHASE_SIX_GEOMETRY_INPUT.md)。
 
+## 合成节点只读检查
+
+Blender 5.1 的场景通过 `compositing_node_group` 引用根合成树。以下查询省略 `scene_uid` 时读取当前场景，也可传入文件内指定场景的 UID。均不切换上下文、补建节点树、渲染或写文件。
+
+```python
+import BlenderTools as bt
+
+report = bt.batch([
+    {"tool": "compositor"},
+    {"tool": "compositor_nodes", "args": {"node_type": "R_LAYERS"}},
+    {"tool": "compositor_nodes", "args": {"node_type": "GROUP"}},
+    {"tool": "compositor_outputs", "args": {"check_files": True}},
+])
+
+def inspect_pins(node_row, scene_uid):
+    return bt.compositor_sockets(scene_uid=scene_uid, path=node_row["path"],
+                                 node=node_row["name"], direction="INPUT")
+```
+
+- `compositor` 分页列出视图层、通道开关、材质覆盖和当前活动层。另看场景是否启用合成、根组共享、渲染引擎、合成设备、分辨率、颜色变换、`graph.warnings` 和 `risks`。
+- `compositor_nodes` 可按 `node_type` 或被引用的 `group_uid` 筛选。组行的 `instance_path` 用于进入子树。渲染层节点的 `source` 含实际场景、层名和启用状态。图片节点可选 `check_files=True`，分别查看文件和缓存。
+- `compositor_sockets` 用 `path`、节点名和可选 `identifier` 定位。按插口列出链接、组接口对应及静音旁路。数值、向量和颜色的 `default` 是保存值。主图关系看 `connection`，文件分支看 `file_connection`。两者只追踪结构，需另查场景开关。
+- `compositor_outputs` 列出根输出输入、查看器和文件项。默认只给文件名，`include_paths=True` 显示完整路径，`check_files=True` 才检查文件元数据。静帧候选查 `render.still`，动画帧查 `render.frame_path`。核对 `candidate`、`destination`、`unresolved` 和 `collisions`。候选不保证执行，也不提供覆盖许可。
+
+各入口每页 1 至 100 项，按 `next_offset` 继续。最大展开深度默认 8，可选 0 至 32。遇到 `MULTIPLE_IMAGE_OUTPUTS` 先在独立副本确认输出设置，本机构建相关渲染探针曾超时。见[实测、路径规则及限制](../docs/PHASE_SIX_COMPOSITOR.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。

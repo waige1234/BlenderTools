@@ -60,10 +60,10 @@ class Graph:
         self.warnings = set()
         self.peers = defaultdict(list)
         self.parents = defaultdict(list)
-        self.rank = {}
         self.links = self.invalid = self.muted = self.disabled = 0
         self.sockets = 0
         outputs, expanded, active_groups = [], set(), defaultdict(int)
+        root_type = "GROUP_OUTPUT" if target == "COMPOSITOR" else "OUTPUT_MATERIAL"
         for path, current, node in walk(tree, depth, self.warnings):
             self.nodes[path, node.name] = node
             self.trees[path] = current
@@ -74,7 +74,7 @@ class Graph:
                 expanded.add(path+(node.name,))
             if path and node.type == "GROUP_OUTPUT" and node.is_active_output:
                 active_groups[path] += 1
-            if not path and node.type == "OUTPUT_MATERIAL" and node.is_active_output:
+            if not path and node.type == root_type and node.is_active_output:
                 outputs.append(node)
         for path in checked(expanded):
             if path in self.trees and active_groups[path] != 1:
@@ -101,21 +101,38 @@ class Graph:
         for (path, _), node in checked(self.nodes.items()):
             self.expand(path, node)
 
-        # 专用输出优先于通用输出。不要为了读图改变当前引擎或活动节点。
-        chosen = [n for n in outputs if n.target == target] or [n for n in outputs if n.target == "ALL"]
+        if target == "COMPOSITOR":
+            chosen = outputs
+        else:
+            # 专用输出优先于通用输出。
+            chosen = [n for n in outputs if n.target == target] or [n for n in outputs if n.target == "ALL"]
         if len(chosen) != 1:
             self.warnings.add("AMBIGUOUS_OUTPUT" if chosen else "NO_OUTPUT")
         self.output = chosen[0].name if len(chosen) == 1 else None
-        queue = deque((pin((), s), 2 if self.output else 1)
-                      for n in chosen for s in n.inputs if enabled(s))
+        seeds = []
+        for node in chosen:
+            sockets = [s for s in checked(node.inputs) if enabled(s)]
+            if target == "COMPOSITOR":
+                sockets = [s for s in sockets if s.type == "RGBA"][:1]
+                if not sockets:
+                    self.warnings.add("NO_IMAGE_OUTPUT")
+            seeds.extend(pin((), s) for s in sockets)
+        self.seeds = set(seeds)
+        self.rank = self.trace(seeds, 2 if self.output else 1)
+
+    def trace(self, seeds, strength=2):
+        """按一组输出反向遍历。合成主结果和文件分支分别求可达性。"""
+        rank = {}
+        queue = deque((key, strength) for key in seeds)
         while queue:
             check_time()
             key, value = queue.popleft()
-            if self.rank.get(key, 0) >= value:
+            if rank.get(key, 0) >= value:
                 continue
-            self.rank[key] = value
+            rank[key] = value
             for source, strength in checked(self.parents.get(key, ())):
                 queue.append((source, min(value, strength)))
+        return rank
 
     def connect(self, path, a, other, b, kind, state="CONNECTED"):
         x, y = pin(path, a), pin(other, b)
@@ -162,8 +179,9 @@ class Graph:
             if enabled(socket):
                 self.parents[hub].append((pin(path, socket), 2))
 
-    def status(self, path, sockets):
-        value = max((self.rank.get(pin(path, s), 0) for s in checked(sockets)), default=0)
+    def status(self, path, sockets, rank=None):
+        rank = self.rank if rank is None else rank
+        value = max((rank.get(pin(path, s), 0) for s in checked(sockets)), default=0)
         return ("UNKNOWN" if self.warnings else "UNUSED", "POSSIBLE", "OUTPUT")[value]
 
     def summary(self):

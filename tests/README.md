@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第六阶段第七批合成节点实测
+
+使用两个全新输出目录和 Blender 5.1.2 工厂后台。每轮仅在独立样例中渲染 11 张主图和 17 张文件节点输出。多根图像入口、路径冲突和未保存相对路径仅检查，不渲染。离线复核使用原目录，检查输出路径、文件清单、字节指纹、宿主像素及每个 PNG 的滤波后像素数据。
+
+```powershell
+python -B -X utf8 tools/run_compositor_test.py --blender "路径/blender.exe" "本次输出目录"
+python -B -X utf8 tools/run_compositor_test.py --review "本次输出目录"
+```
+
+见[后台样例](blender_compositor.py)、[离线测试](test_compositor.py)及[验收记录](../docs/PHASE_SIX_COMPOSITOR.md)。
+
 ## 第六阶段第六批几何节点输入实测
 
 使用两个独立的新目录，在工厂后台为共享网格的两个对象建立同一个节点组。复核器从样例的点坐标、各点缩放值和拓扑设置重算世界顶点，同时检查对照对象、逐面几何、属性、取消、冲突及恢复。

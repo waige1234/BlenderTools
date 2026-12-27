@@ -50,6 +50,7 @@ class ApiTests(unittest.TestCase):
                           "texture_dependencies", "plan_texture_edit", "udim_tiles", "plan_udim_edit",
                           "geometry_nodes", "geometry_inputs", "geometry_instances", "geometry_attributes",
                           "geometry_result", "plan_geometry_input_edit",
+                          "compositor", "compositor_nodes", "compositor_sockets", "compositor_outputs",
                           "plan_clip_exchange", "export_clips", "restore_exchange",
                           "plan_clip_conform", "conform_clip", "restore_clip"})
         for row in rows:
