@@ -3,7 +3,7 @@
 from copy import deepcopy
 from secrets import token_hex
 
-from . import _textures
+from . import _textures, _udim, _udim_copy
 from ._core import QueryError, check_time, checked, recovery_scope
 from ._material_state import defaults, graph, link_key, links, locate, snapshot
 from ._materials import describe, material_users, resolve
@@ -79,15 +79,23 @@ class MaterialPlan:
         tree = g.trees.get(path)
         if tree is None:
             raise QueryError("NOT_FOUND", "找不到目标组实例路径")
-        texture = spec["action"] == "TEXTURE_EDIT"
+        texture = spec["action"] in ("TEXTURE_EDIT", "UDIM_EDIT")
         if texture:
             node = tree.nodes.get(spec["node"])
             if not node or node.type != "TEX_IMAGE" or _uid(node.image) != spec["image_uid"]:
                 raise QueryError("IDENTITY_MISMATCH", "图像纹理节点或图像 UID 不匹配")
-            images = _textures.image_state(bpy, spec)
+            udim = spec["action"] == "UDIM_EDIT"
+            images = (_udim if udim else _textures).image_state(bpy, spec)
             previous, donor = images[spec["image_uid"]], images[spec["replacement_uid"]]
-            _textures._space(node.image, spec["color_space"])
-            ready, change = True, "ISOLATE_IMAGE" if previous == donor else "REPLACE_IMAGE"
+            ready = True
+            if udim:
+                if previous["uid"] == donor["uid"]:
+                    donor = dict(previous, tile=spec["replacement_tile"], sha256=previous["replacement_sha256"])
+                change = ("ISOLATE_UDIM" if previous == donor
+                          else "REPAIR_TILE" if previous["sha256"] is None else "REPLACE_TILE")
+            else:
+                _textures._space(node.image, spec["color_space"])
+                change = "ISOLATE_IMAGE" if previous == donor else "REPLACE_IMAGE"
         else:
             previous = _inspect(tree, spec)
             ready = previous != spec["replacement"]
@@ -124,6 +132,28 @@ def _target(uid, slot, material_uid, node, path):
         _text("path", part)
     _text("node", node)
     return dict(uid=uid, slot=slot, material_uid=material_uid, path=list(path), node=node)
+
+
+def plan_udim_edit(*, uid, slot, material_uid, node, image_uid, tile, replacement_uid=None,
+                   replacement_tile=None, required_tiles=(), path=()):
+    """预检指定实例的一块 UDIM 替换。省略供图时隔离复制，指定 replacement_tile 可在原组内取块。
+
+    replacement_uid 为普通单图时不传供图号，为另一 UDIM 时须给 replacement_tile。
+    目标块与 1001 必须已声明。仅目标允许在有供图时缺文件，所需编号由 required_tiles 明确给出。
+    model 执行时在独立临时目录组装并打包整组，不写回源文件。restore_model 撤销对象级覆盖。
+    """
+    target = _target(uid, slot, material_uid, node, path)
+    _validate_uid("image_uid", image_uid)
+    _udim.number("tile", tile)
+    if replacement_uid is not None:
+        _validate_uid("replacement_uid", replacement_uid)
+    if replacement_tile is not None:
+        _udim.number("replacement_tile", replacement_tile)
+    elif replacement_uid is None or replacement_uid == image_uid:
+        replacement_tile = tile
+    return MaterialPlan(dict(action="UDIM_EDIT", **target, image_uid=image_uid, tile=tile,
+                             replacement_uid=replacement_uid or image_uid, replacement_tile=replacement_tile,
+                             required_tiles=_udim.required(required_tiles)))
 
 
 def plan_texture_edit(*, uid, slot, material_uid, node, image_uid, replacement_uid=None, color_space=None, path=()):
@@ -181,8 +211,9 @@ def _prepare(bpy, mat, record):
         instance.node_tree = child
         _match(instance.node_tree == child and child != original)
         tree = child
-    if spec["action"] == "TEXTURE_EDIT":
-        record["image"] = _textures.isolate(bpy, record, tree.nodes[spec["node"]], record["before"]["donor"])
+    if spec["action"] in ("TEXTURE_EDIT", "UDIM_EDIT"):
+        editor = _udim_copy if spec["action"] == "UDIM_EDIT" else _textures
+        record["image"] = editor.isolate(bpy, record, tree.nodes[spec["node"]], record["before"]["donor"])
         return duplicate
     target = _socket(tree, spec, False)
     old, = target.links
@@ -230,13 +261,16 @@ def _remove(bpy, copies):
 def _guard(record, *, restored=False, preparing=False):
     spec = record["spec"]
     signature = snapshot(spec, () if restored else record["copies"])
-    if spec["action"] == "TEXTURE_EDIT":
+    if spec["action"] in ("TEXTURE_EDIT", "UDIM_EDIT"):
         bpy = locate(spec)[0]
-        images = _textures.image_state(bpy, spec, None if restored else record["image_copy"])
+        module = _udim if spec["action"] == "UDIM_EDIT" else _textures
+        images = module.image_state(bpy, spec, None if restored else record["image_copy"])
         if preparing:
             # 挂接会改变使用者数量，不应改变旧图或供图的其他属性和源字节。
             for key in ("source", "donor"):
                 old = record["before"][key]
+                if key == "donor" and old["uid"] == spec["image_uid"]:
+                    continue
                 if dict(images[old["uid"]], users=old["users"]) != old:
                     raise QueryError("STALE_PLAN", "复制期间图像源发生变化")
         return digest((signature, images))
@@ -348,6 +382,8 @@ def execute(run, supplied, keep, pending):
                                      copies=copies, restored=False, recovery_started=False, recovery=token) from err
                 raise QueryError("RESTORE_FAILED", "写入后无法确认恢复，请核对现场", cause=reason,
                                  copies=copies, restored=False) from err
+        if reason == "STAGING_CONFLICT":
+            raise QueryError(reason, str(exc), restored=True, **exc.details) from exc
         raise QueryError(reason, "材质调整未完成，已核实恢复", restored=True) from exc
     with recovery_scope():
         restore(record)

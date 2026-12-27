@@ -42,7 +42,8 @@ from ._clip_exchange import plan_clip_exchange, export_clips, restore_exchange
 from ._clip_conform import plan_clip_conform, conform_clip, restore_clip
 from ._exchange_clips import plan_animation_export
 from ._exchange_materials import material_dependencies
-from ._material_edit import plan_material_edit, plan_texture_edit
+from ._material_edit import plan_material_edit, plan_texture_edit, plan_udim_edit
+from ._udim import udim_tiles
 from ._textures import texture_dependencies
 from ._materials import material_slots, material_users
 from ._shaders import TARGETS as SHADER_TARGETS, shader_instances, shader_nodes, shader_sockets
@@ -58,7 +59,8 @@ WRITES = dict(WRITES, export_clips=export_clips, restore_exchange=restore_exchan
 QUERIES.update(exchange_formats=exchange_formats, plan_export=plan_export,
                material_dependencies=material_dependencies, plan_animation_export=plan_animation_export)
 _MATERIAL_QUERIES = dict(material_slots=material_slots, material_users=material_users,
-                         texture_dependencies=texture_dependencies, shader_instances=shader_instances,
+                         texture_dependencies=texture_dependencies, udim_tiles=udim_tiles,
+                         shader_instances=shader_instances,
                          shader_nodes=shader_nodes, shader_sockets=shader_sockets)
 QUERIES.update(_MATERIAL_QUERIES)
 QUERIES.update(curve=curve, curve_points=curve_points)
@@ -84,6 +86,7 @@ DEFAULT_FIELDS.update(shape_keys=SHAPE_DEFAULT_FIELDS, shape_drivers=DRIVER_DEFA
 PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_material_edit"] = plan_material_edit
 PLANNERS["plan_texture_edit"] = plan_texture_edit
+PLANNERS["plan_udim_edit"] = plan_udim_edit
 PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
 PLANNERS["plan_weight_edit"] = plan_weight_edit
@@ -129,6 +132,9 @@ _EXAMPLES = {
     "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
+    "udim_tiles": {"image_uid": 3, "required_tiles": [1001, 1002, 1011], "check_files": True},
+    "plan_udim_edit": {"uid": 1, "slot": 0, "material_uid": 2, "node": "Image Texture",
+                       "image_uid": 3, "tile": 1002, "replacement_uid": 4},
     "texture_dependencies": {"material_uid": 2, "check_files": True},
     "plan_texture_edit": {"uid": 1, "slot": 0, "material_uid": 2, "node": "Image Texture",
                           "image_uid": 3, "replacement_uid": 4, "color_space": "sRGB"},
@@ -276,6 +282,7 @@ def help(tool):
                      if tool == "plan_nla_edit"
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
+                     else "Blender 主线程，当前文件的 UDIM 图像" if tool == "udim_tiles"
                      else "Blender 主线程，当前文件的材质或着色节点组"
                      if tool in _MATERIAL_QUERIES and tool != "material_slots"
                      else "Blender 主线程，当前文件的动作，槽句柄仅在所属动作内有效"
@@ -331,7 +338,9 @@ def help(tool):
         **({"writes_files": tool in WRITES} if tool in (
             "plan_clip_exchange", "export_clips", "restore_exchange") else {}),
         **({"writes_files": False, "max_depth": 8, "execute": "model", "restore": "restore_model"}
-           if tool in ("plan_material_edit", "plan_texture_edit") else {}),
+           if tool in ("plan_material_edit", "plan_texture_edit", "plan_udim_edit") else {}),
+        **({"tile": [1001, 2000]} if tool in ("udim_tiles", "plan_udim_edit") else {}),
+        **({"execution_temp_files": True} if tool == "plan_udim_edit" else {}),
         **({"writes_files": False, "limit": [1, 100]} if tool in _MATERIAL_QUERIES else {}),
         **({"max_depth": [0, 32]} if tool in (
             "shader_instances", "shader_nodes", "shader_sockets", "texture_dependencies") else {}),

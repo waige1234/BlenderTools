@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第六阶段第四批已完成[UDIM 检查与局部替换](docs/PHASE_SIX_UDIM.md)。** `udim_tiles` 检查编号和缺块，`plan_udim_edit` 配合 `model` 和 `restore_model` 隔离整组、替换指定图块并恢复。见[用法](BlenderTools/README.md#多图块检查与局部替换)。
+
 **第六阶段第三批已完成[纹理依赖、颜色空间与局部替换](docs/PHASE_SIX_TEXTURES.md)。** `texture_dependencies` 可按图像反查材质实例，`plan_texture_edit` 配合 `model` 和 `restore_model` 处理独立打包副本、缺图与恢复冲突。见[用法](BlenderTools/README.md#纹理依赖与局部贴图替换)。
 
 **第六阶段第二批已完成[局部材质编辑与恢复](docs/PHASE_SIX_MATERIAL_EDIT.md)。** 新增 `plan_material_edit`，通过 `model` 与 `restore_model` 预演、保留和撤销单槽链接调整。已实测共享材质、嵌套组副本、取消、冲突和实际着色。见[用法](BlenderTools/README.md#材质局部编辑与恢复)。

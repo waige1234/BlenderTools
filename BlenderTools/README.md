@@ -525,6 +525,36 @@ def inspect_texture(object_uid, mat_uid, original_uid, donor_uid):
 - 仅在可写副本中将成功计划的完整 data 交给 `bt.model(plan=plan["data"])`。默认实际预演并恢复。传 `keep=True` 保留独立材质、路径上的组和单用户打包图像。after.source 返回 image_uid、color_space、size 和 sha256。替换不修改外部文件。
 - 同会话按 `bt.restore_model(token=result["data"]["recovery"])` 恢复。图像设置、引用、脏像素或受保护文件内容变化会阻止恢复。先核对冲突，勿自动覆盖或清理副本。撤销缺图修复会恢复原缺图绑定，不会生成丢失文件。
 
+## 多图块检查与局部替换
+
+`udim_tiles` 按当前图像 UID 分页检查 UDIM。声明的图块按编号排序，u、v 为零基坐标。required_tiles 用于额外标明必须存在的编号，可留空。明确要求却未声明的图块列为 UNDECLARED，已声明但外部文件缺失列为 MISSING。check_files 默认为假，UNCHECKED 表示尚未确定文件状态。complete 仅在全部来源明确为 PACKED 或 EXISTS 时为真，不能代替解码验证。
+
+```python
+import BlenderTools as bt
+
+def inspect_udim(uid, material_uid, image_uid, donor_uid):
+    numbers = [1001, 1002, 1011, 1012]
+    tiles = bt.udim_tiles(image_uid=image_uid, required_tiles=numbers, check_files=True)
+    plan = bt.plan_udim_edit(uid=uid, slot=0, material_uid=material_uid,
+                             path=["A", "Inner"], node="Image Texture",
+                             image_uid=image_uid, tile=1002, replacement_uid=donor_uid,
+                             required_tiles=numbers)
+    return tiles, plan
+```
+
+以上为[四块样本](../docs/PHASE_SIX_UDIM.md)。用本次会话的对象、有效材质、组节点名和图像 UID 替换示例。可先用 `texture_dependencies` 核对节点实例与共享范围。
+
+| 供图参数 | 行为 |
+|---|---|
+| 均省略 | 隔离整套 UDIM，保留原字节 |
+| 仅 replacement_uid | 使用另一张普通单图替换目标块 |
+| 仅 replacement_tile | 从同一套 UDIM 复制指定编号 |
+| 两者都传 | 按图像 UID 和图块编号选取供图 |
+
+预检只读，核对外部或打包字节与模板。支持文件名中唯一的 `<UDIM>` 或 `<UVTILE>`，需要声明 1001 和目标块。编辑限 1001 至 2000，最多 100 块，每块 128 MiB、整组 256 MiB。外部供图与原图要求扩展名、颜色空间和 alpha_mode 一致。缺失目标文件可用有效来源局部修复，其他缺块先处理。不会把序号空档自动视为缺失。
+
+在已授权的可写副本用 `bt.model(plan=plan["data"])` 预演，传 `keep=True` 保留。两种模式都在新临时目录写入本次组装的图块，打包并清理后挂接独立副本。STAGING_CONFLICT 表示有临时内容需要人工核对，不能盲目删除。保留后可用 after.source.image_uid 核实打包结果。按 `bt.restore_model(token=result["data"]["recovery"])` 在同一会话撤回。遇到 RESTORE_CONFLICT 先查原图、供图、相邻块、引用和设置。撤回缺块修复会还原到缺块现场。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。
