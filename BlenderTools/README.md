@@ -635,6 +635,35 @@ def inspect_pins(node_row, scene_uid):
 
 各入口每页 1 至 100 项，按 `next_offset` 继续。最大展开深度默认 8，可选 0 至 32。遇到 `MULTIPLE_IMAGE_OUTPUTS` 先在独立副本确认输出设置，本机构建相关渲染探针曾超时。见[实测、路径规则及限制](../docs/PHASE_SIX_COMPOSITOR.md)。
 
+## 合成节点局部编辑
+
+先用 `compositor` 确认当前场景和**根树** UID，用 `compositor_nodes`、`compositor_sockets` 按路径查输入及同树来源。下例的插口来自[双场景样例](../tests/blender_compositor_edit.py)。预检只读，执行仅限获授权的临时副本。
+
+```python
+import BlenderTools as bt
+
+def inspect_change(scene_uid, root_uid, new_directory):
+    return bt.plan_compositor_edit(
+        scene_uid=scene_uid, tree_uid=root_uid, path=["A", "Inner"],
+        node="Result", identifier="Socket_0",
+        replacement={"node": "Source", "identifier": "Socket_1"},
+        output_dir=str(new_directory))
+
+def preview(checked_plan):
+    return bt.model(plan=checked_plan)
+
+def keep_change(checked_plan):
+    return bt.model(plan=checked_plan, keep=True)
+
+def undo_change(recovery):
+    return bt.restore_model(token=recovery)
+```
+
+- 根路径为 `[]`。目标必须已有一条输入，替换源用同树输出的节点名与标识符。`replacement=None` 断开输入，不能直接断开主图。输出路径要求已有父目录下未占用的绝对目录，普通单视图 PNG 静帧。
+- 仅在预检 `ok` 且 `data.ready` 时传完整 `data` 给 `model`。先核对 `original`、`connection`、`file_connection`、`copies` 与 `output`。计划含本地绝对路径。执行会创建目录，复制根树、目标及所有文件输出所在路径并切换当前场景，可能标脏。默认预演随即恢复。
+- `keep=True` 保留现场。记下 `data.recovery`，另用 `compositor_outputs(include_paths=True, check_files=True)` 核对主图、文件目标及占用状态。工具不渲染，不提供重复写入许可。仅在同进程、同模块、相同上下文调用恢复，保留原树。恢复删除无引用副本和空隔离目录，保留渲染文件。
+- `RESTORE_CONFLICT` 时先核对原树、副本、使用者、帧、输出配置和目录。保留令牌，若预演或执行中出现外部变化，另查 `error.details.recovery`。恢复已开始时遇错须人工核对，不盲重试。详见[实测和限制](../docs/PHASE_SIX_COMPOSITOR_EDIT.md)。
+
 ## 文件交换只读预检
 
 用 `exchange_formats` 确认本次进程的导入、导出入口，再用 `plan_export` 对照当前选区、绑定和采样设置。二者均可批量调用，不执行格式算子、修改选择、切帧或写文件。预检报告没有写入凭据，不能交给 `model`。

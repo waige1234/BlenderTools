@@ -8,6 +8,7 @@ import threading
 
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
+from ._compositor_edit import plan_compositor_edit
 from ._geometry_input_edit import plan_geometry_input_edit
 from ._compositor import compositor, compositor_nodes, compositor_sockets
 from ._compositor_outputs import compositor_outputs
@@ -100,6 +101,7 @@ PLANNERS.update(MESH_PLANNERS)
 PLANNERS["plan_material_edit"] = plan_material_edit
 PLANNERS["plan_texture_edit"] = plan_texture_edit
 PLANNERS["plan_udim_edit"] = plan_udim_edit
+PLANNERS["plan_compositor_edit"] = plan_compositor_edit
 PLANNERS["plan_geometry_input_edit"] = plan_geometry_input_edit
 PLANNERS["plan_curve_edit"] = plan_curve_edit
 PLANNERS["plan_sculpt_edit"] = plan_sculpt_edit
@@ -155,6 +157,8 @@ _EXAMPLES = {
     "geometry_attributes": {"uid": 1, "component": "INSTANCES"},
     "geometry_instances": {"uid": 1},
     "geometry_result": {"uid": 1},
+    "plan_compositor_edit": {"scene_uid": 1, "tree_uid": 2, "node": "Save", "identifier": "Item_2",
+                             "replacement": None, "output_dir": "/path/new"},
     "plan_geometry_input_edit": {"uid": 1, "modifier_uid": 2, "group_uid": 3,
                                  "identifier": "Socket_2", "value": 1.5},
     "udim_tiles": {"image_uid": 3, "required_tiles": [1001, 1002, 1011], "check_files": True},
@@ -307,6 +311,7 @@ def help(tool):
                      if tool == "plan_nla_edit"
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
+                     else "Blender 主线程，当前场景和本地合成节点树" if tool == "plan_compositor_edit"
                      else "Blender 主线程，当前或指定场景，读取原始合成配置" if tool in _COMPOSITOR_QUERIES
                      else "Blender 主线程，当前场景网格的原始修改器" if tool in ("geometry_nodes", "geometry_inputs")
                      else "Blender 主线程，对象模式网格，求值需要当前视图层" if tool in _GEOMETRY_QUERIES
@@ -369,6 +374,9 @@ def help(tool):
            if tool in ("plan_material_edit", "plan_texture_edit", "plan_udim_edit") else {}),
         **({"writes_files": False, "execute": "model", "restore": "restore_model", "attribute_domain": "POINT"}
            if tool == "plan_geometry_input_edit" else {}),
+        **({"writes_files": False, "renders": False, "execution_creates_directory": True,
+            "max_depth": 8, "execute": "model", "restore": "restore_model"}
+           if tool == "plan_compositor_edit" else {}),
         **({"writes_files": False, "renders": False, "limit": [1, 100], "max_depth": [0, 32]}
            if tool in _COMPOSITOR_QUERIES else {}),
         **({"writes_files": False} if tool in _GEOMETRY_QUERIES else {}),

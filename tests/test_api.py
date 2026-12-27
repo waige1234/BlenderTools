@@ -49,7 +49,7 @@ class ApiTests(unittest.TestCase):
                           "material_slots", "material_users", "shader_instances", "shader_nodes", "shader_sockets", "plan_material_edit",
                           "texture_dependencies", "plan_texture_edit", "udim_tiles", "plan_udim_edit",
                           "geometry_nodes", "geometry_inputs", "geometry_instances", "geometry_attributes",
-                          "geometry_result", "plan_geometry_input_edit",
+                          "geometry_result", "plan_geometry_input_edit", "plan_compositor_edit",
                           "compositor", "compositor_nodes", "compositor_sockets", "compositor_outputs",
                           "plan_clip_exchange", "export_clips", "restore_exchange",
                           "plan_clip_conform", "conform_clip", "restore_clip"})

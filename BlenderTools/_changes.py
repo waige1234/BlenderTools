@@ -10,7 +10,7 @@ from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, reso
 from ._queries import _invalid
 from . import _constraint_edit, _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
-from . import _geometry_input_edit, _material_edit
+from . import _compositor_edit, _geometry_input_edit, _material_edit
 from . import _keyframe_edit, _nla_edit, _support_edit, _transfer
 
 
@@ -189,6 +189,8 @@ def _rebuild(plan):
 
 
 def _execute(run, supplied, keep):
+    if isinstance(run, _compositor_edit.CompositorPlan):
+        return _compositor_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _geometry_input_edit.GeometryInputPlan):
         return _geometry_input_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _material_edit.MaterialPlan):
@@ -279,6 +281,7 @@ def model(*, plan, keep=False):
     NLA 只调整指定条带。selected 是条带设置，channels 是混合读数，pose_changed 比较当前帧世界变换。
     跨角色传递在目标动作副本上替换映射曲线。保留两个原动作，恢复前保持源角色、目标及其他绑定不变。
     材质编辑仅在目标对象槽绑定路径副本。贴图编辑另建独立打包图像，使用 restore_model 撤销。
+    合成连接调整会新建隔离目录，切换当前场景的树与主图路径。不渲染，恢复时保留已有文件。
     几何节点调整只改目标修改器输入，另看 applied、attributes_changed 与 protected_verified。
     UDIM 编辑会在新建临时目录组装图块，打包后核验并清理临时文件。
     支撑修正在目标副本的根位置曲线上补键，保护旧键。predicted 为采样预测，after 为当前帧实测。
@@ -307,7 +310,9 @@ def restore_model(*, token):
                 raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已使用")
             check_time()
             record = _pending[token]
-            if record.get("kind") == "geometry_input":
+            if record.get("kind") == "compositor":
+                baseline = _compositor_edit.restore(record)
+            elif record.get("kind") == "geometry_input":
                 latest = next(key for key in reversed(_pending)
                               if _pending[key].get("kind") == "geometry_input"
                               and _pending[key]["spec"]["uid"] == record["spec"]["uid"])
