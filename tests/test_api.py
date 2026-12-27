@@ -50,7 +50,8 @@ class ApiTests(unittest.TestCase):
                           "texture_dependencies", "plan_texture_edit", "udim_tiles", "plan_udim_edit",
                           "geometry_nodes", "geometry_inputs", "geometry_instances", "geometry_attributes",
                           "geometry_result", "plan_geometry_input_edit", "plan_compositor_edit",
-                          "plan_cache_impact", "plan_cache_invalidation",
+                          "cache_manifest", "cache_package", "plan_cache_repair", "repair_cache_copy",
+                          "restore_cache_copy", "plan_cache_impact", "plan_cache_invalidation",
                           "physics", "cloth", "hair", "simulation_caches", "simulation_result",
                           "plan_bake_execution", "bake", "finish_bake", "restore_bake", "resume_bake",
                           "plan_bake", "viewports", "plan_viewport", "apply_viewport", "restore_viewport",
@@ -67,13 +68,14 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(row["signature"], doc["signature"])
             self.assertEqual(doc["read_only"], tool not in (
                 "model", "restore_model", "export_clips", "restore_exchange", "conform_clip", "restore_clip",
-                "bake", "finish_bake", "restore_bake", "resume_bake",
+                "repair_cache_copy", "restore_cache_copy", "bake", "finish_bake", "restore_bake", "resume_bake",
                 "apply_viewport", "restore_viewport", "render_still", "restore_still", "render_sequence", "restore_sequence"))
             self.assertEqual(doc["batch"], doc["read_only"])
             self.assertTrue(set(doc["default_fields"]) <= set(doc["fields"]))
             self.assertTrue(doc["description"])
             if doc["read_only"]:
-                self.assertEqual(bt.call(tool, **doc["example"]["args"])["error"]["code"], "NO_HOST")
+                expected = "INVALID_ARGUMENT" if tool in ("cache_package", "plan_cache_repair") else "NO_HOST"
+                self.assertEqual(bt.call(tool, **doc["example"]["args"])["error"]["code"], expected)
             json.dumps(doc, allow_nan=False)
         self.assertEqual(bt.catalog("absent123"), [])
         self.assertIn("mesh", [r["name"] for r in bt.catalog("MeSH")])

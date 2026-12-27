@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第八阶段第三批独立缓存包
+
+[离线契约](test_cache_package.py)、[生成端](blender_cache_package.py)、[接收端](blender_cache_replay.py)和[启动及复读器](../tools/run_cache_package_test.py)。只在全新目录用启动器生成自有样例。第一条命令会启动两个独立工厂后台，第二条仅复读已有证据。
+
+```sh
+python -B -X utf8 tools/run_cache_package_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_cache_package_test.py --review "独立新目录"
+```
+
+源端用两种重力生成同名缓存，在本轮自建对照中记录错帧形变。接收端拒绝不一致包，仅加载通过核验的独立副本。最终 `fixed` 已撤回，完整回放证据保留在 `receiver/result/playback`。不对用户传入的任意工程运行验收脚本。[实机验收](../docs/PHASE_EIGHT_PACKAGE.md)
+
 ## 第八阶段第二批缓存预检
 
 [离线契约](test_cache.py)、[实机样例](blender_cache.py)及[复读器](../tools/run_cache_test.py)。仅通过启动器在不存在的新目录执行。会启用新建布料的内部磁盘缓存，在独立工厂后台烘焙并重开本次自产的临时文件。脚本故意验证宿主删除一个自建占位文件的行为，随后由备份复原。不会切换刚体世界的磁盘开关。

@@ -11,7 +11,7 @@ print(bt.catalog("mesh"))       # 名称或说明包含指定文字
 print(bt.help("objects"))       # 条件、字段、默认字段、枚举、示例
 ```
 
-也可用 `python -B -X utf8 -m BlenderTools help mesh`。`catalog` 和 `help` 标明 `read_only`。帮助中 `batch=True` 的示例可以放入批量请求。示例中的对象 UID、动作 UID 和槽句柄需分别换成本次实查值。普通 Python 没有 Blender 时，调用合法查询会得到 `NO_HOST`，不会启动软件。
+也可用 `python -B -X utf8 -m BlenderTools help mesh`。`catalog` 和 `help` 标明 `read_only`。帮助中 `batch=True` 的示例可以放入批量请求。示例中的对象 UID、动作 UID 和槽句柄需分别换成本次实查值。需要宿主的查询在普通 Python 中返回 `NO_HOST`，不会启动软件。`help` 标明 `offline=True` 的缓存包入口可直接在普通 Python 主线程运行。
 
 在 Blender 中首次使用，先核准当前实例、工作文件与可信源码目录。若仓库根目录不在模块搜索路径，可在当前 Blender Python 会话临时加载。替换示例路径为含内层 `BlenderTools` 文件夹的**仓库根目录**。已加载同名模块时先核对来源，升级后使用干净会话重新验证。
 
@@ -37,7 +37,7 @@ result = bt.scene()
 
 ## 查询
 
-各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。`model`、`restore_model`、`export_clips`、`restore_exchange`、`conform_clip` 和 `restore_clip` 会写入，其他入口只读。
+各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。所有 `read_only=False` 入口都可能写入，请单独调用，先看对应预检和恢复说明。
 
 ```python
 result = bt.scene(fields=["layer", "mode", "active", "selected", "frame", "fps_effective"])
@@ -685,6 +685,43 @@ result = bt.batch([
 - `render_settings` 按视图层分页，核对引擎、采样、分辨率、边界裁切、曝光和输出覆盖。整帧尺寸见 `resolution_full`，静帧候选见 `output.still`，不要用 `frame_path` 推断静帧。默认隐藏完整路径，显式 `include_paths=True` 可显示。`check_files` 只检查元数据。空风险列表不代表允许写入，文件分支另查 `compositor_outputs`。
 
 见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
+
+## 独立缓存包检查与副本修复
+
+仅适用于**可信、已知回放正确**的普通布料缓存包。工程和缓存目录独占一个本地目录，例如 `good/scene.blend` 与 `good/blendcache_scene/Fabric_000001_00.bphys` 等。先在源端已保存、未修改的 Blender 场景取得清单。清单单独保管，放到包外，通过可信渠道交接。
+
+```python
+import BlenderTools as bt
+
+def source_manifest(cloth_row):
+    # cloth_row 来自 bt.cloth() 的目标条目
+    return bt.cache_manifest(object_uid=cloth_row["object"]["uid"],
+                             modifier_uid=cloth_row["modifier"]["persistent_uid"], timeout=30)
+```
+
+接收端可用普通 Python。下例的 `manifest` 为源端成功返回的 `data`，可经 JSON 传输。所有目录均为绝对路径。先核对问题，再决定是否生成新副本。
+
+```python
+import BlenderTools as bt
+
+def inspect_copy(source, donor, output_dir, manifest):
+    report = bt.cache_package(directory=source, manifest=manifest, timeout=30)
+    if not report["ok"] or report["data"]["complete"]:
+        return report, None
+    plan = bt.plan_cache_repair(source=source, donor=donor, output_dir=output_dir,
+                                manifest=manifest, timeout=30)
+    return report, plan
+
+def make_copy(plan):
+    if plan and plan["ok"] and plan["data"]["ready"]:
+        return bt.repair_cache_copy(plan=plan["data"], timeout=60)
+```
+
+- `cache_package` 先核对整个包，再按 `offset`、`limit`（1 至 100）返回问题帧。检查 `complete`、包级 `issues` 和 `items`。区分 `MISSING`、`INVALID_HEADER`、`CONTENT_MISMATCH`。不要把 `ok=True` 当成内容通过。
+- `plan_cache_repair` 要求受损包的工程文件与清单完全一致，供体包完整，两者与新目录相互独立。拒绝额外文件、错误工程、错误供体及已有输出。计划中的 `sample` 最多 10 条。只使用自己刚取得的完整计划。
+- `repair_cache_copy` 重新核对身份和内容，从受损包复制工程及完好帧，只从供体补入问题帧。新目录生成中不要访问。成功后再次核对完整包，保存 `data.recovery`。失败如有 `error.details.retained`，请核实保留现场，不要重发。
+- 先用同一构建在另一个独立副本抽查实际求值。**关闭使用修复包的进程后**，若需撤回，在原修复进程、原模块中调用 `bt.restore_cache_copy(token=recovery, timeout=60)`。回退副本会重新出现原有缺帧和错误字节。原包与供体不变。外改返回 `RESTORE_CONFLICT`，不要强制覆盖。恢复中断且补偿成功时凭据保留。若补偿失败，先人工核对。
+- 每包最多 4096 帧、工程和帧文件合计 64 MiB，仅一个命名磁盘布料槽、步长 1、普通本地文件。清单是内容基线，无法证明发布者身份、工程安全或计算质量。工具不会自动加载接收包。详见[验收与限制](../docs/PHASE_EIGHT_PACKAGE.md)。
 
 ## 点缓存影响与失效预检
 

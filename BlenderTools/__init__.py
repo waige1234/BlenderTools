@@ -25,6 +25,8 @@ from ._bake_state import plan_bake_execution
 from ._bake_execute import bake, finish_bake, restore_bake, resume_bake
 from ._physics import physics, cloth, hair, simulation_result
 from ._cache_preflight import plan_cache_impact, plan_cache_invalidation
+from ._cache_package import cache_manifest, cache_package
+from ._cache_repair import plan_cache_repair, repair_cache_copy, restore_cache_copy
 from ._simulation_caches import simulation_caches
 from ._viewports import viewports
 from ._viewport_edit import plan_viewport, apply_viewport, restore_viewport
@@ -86,13 +88,16 @@ _PHYSICS_QUERIES = dict(physics=physics, cloth=cloth, hair=hair, simulation_cach
 QUERIES.update(_PHYSICS_QUERIES)
 _CACHE_PLANS = dict(plan_cache_impact=plan_cache_impact, plan_cache_invalidation=plan_cache_invalidation)
 QUERIES.update(_CACHE_PLANS)
+QUERIES.update(cache_manifest=cache_manifest, cache_package=cache_package, plan_cache_repair=plan_cache_repair)
+_PACKAGE_TOOLS = {"cache_manifest", "cache_package", "plan_cache_repair", "repair_cache_copy", "restore_cache_copy"}
 QUERIES["plan_bake_execution"] = plan_bake_execution
 QUERIES.update(viewports=viewports, plan_viewport=plan_viewport, plan_bake=plan_bake)
 QUERIES["plan_render_sequence"] = plan_render_sequence
 QUERIES["plan_render_still"] = plan_render_still
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
 QUERIES["plan_clip_conform"] = plan_clip_conform
-WRITES = dict(WRITES, bake=bake, finish_bake=finish_bake, restore_bake=restore_bake, resume_bake=resume_bake,
+WRITES = dict(WRITES, repair_cache_copy=repair_cache_copy, restore_cache_copy=restore_cache_copy,
+              bake=bake, finish_bake=finish_bake, restore_bake=restore_bake, resume_bake=resume_bake,
               apply_viewport=apply_viewport, restore_viewport=restore_viewport,
               render_sequence=render_sequence, restore_sequence=restore_sequence,
               render_still=render_still, restore_still=restore_still,
@@ -176,6 +181,12 @@ _EXAMPLES = {
     "restore_clip": {"token": "<conform_clip 保留校正时的 token>"},
     "restore_exchange": {"receipt": "<export_clips 保留输出的 receipt>"},
     "material_dependencies": {"object_uid": 1, "check_files": False},
+    "cache_manifest": {"object_uid": 1, "modifier_uid": 1},
+    "cache_package": {"directory": "/path/package", "manifest": "<可信清单>"},
+    "plan_cache_repair": {"source": "/path/input", "donor": "/path/verified",
+                          "output_dir": "/path/new", "manifest": "<可信清单>"},
+    "repair_cache_copy": {"plan": "<plan_cache_repair 的完整 data>"},
+    "restore_cache_copy": {"token": "<repair_cache_copy 返回的 recovery>"},
     "plan_cache_impact": {}, "plan_cache_invalidation": {},
     "physics": {}, "cloth": {}, "hair": {}, "simulation_caches": {},
     "simulation_result": {"object_uid": 1, "limit": 5},
@@ -371,6 +382,8 @@ def help(tool):
                      else "Blender 主线程，当前场景对象，按 owner 区分动画归属"
                      if tool in ("animation", "nla_time", "nla_contributions") or tool in _nla.NLA_FIELDS
                      else "Blender 主线程，当前场景和本地合成节点树" if tool == "plan_compositor_edit"
+                     else "已保存、未修改的可信独立源场景" if tool == "cache_manifest"
+                     else "普通 Python 主线程，本地独立包与可信清单" if tool in _PACKAGE_TOOLS
                      else "当前场景点缓存与本地磁盘，仅读取报告" if tool in _CACHE_PLANS
                      else "当前视图层已有求值结果，不推进时间" if tool == "simulation_result"
                      else "当前场景的原始模拟配置及缓存标志" if tool in _PHYSICS_QUERIES
@@ -456,6 +469,11 @@ def help(tool):
         **({"writes_files": tool == "render_still", "renders": tool == "render_still",
             "execute": "render_still", "restore": "restore_still", "automatic_restore": True}
            if tool in ("plan_render_still", "render_still", "restore_still") else {}),
+        **({"offline": tool != "cache_manifest", "writes_files": tool in WRITES,
+            "bakes": False, "advances_time": False, "max_package_bytes": 67108864,
+            "execute": "repair_cache_copy" if tool == "plan_cache_repair" else None,
+            "restore": "restore_cache_copy" if tool in ("plan_cache_repair", "repair_cache_copy") else None}
+           if tool in _PACKAGE_TOOLS else {}),
         **({"writes_files": False, "bakes": False, "advances_time": False, "execute": None,
             "limit": [1, 100], "max_cache_files": 4096, "max_content_bytes": 67108864}
            if tool in _CACHE_PLANS else {}),
