@@ -20,6 +20,7 @@ from ._queries import DEFAULT_FIELDS, FIELDS, OBJECT_TYPES, QUERIES
 from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
 from ._plans import PLANNERS
 from ._changes import WRITES
+from ._bake import plan_bake
 from ._viewports import viewports
 from ._viewport_edit import plan_viewport, apply_viewport, restore_viewport
 from ._sequence_plan import plan_render_sequence
@@ -75,7 +76,7 @@ QUERIES.update(_COMPOSITOR_QUERIES)
 _RENDER_QUERIES = dict(cameras=cameras, lights=lights, world_environment=world_environment,
                        render_settings=render_settings)
 QUERIES.update(_RENDER_QUERIES)
-QUERIES.update(viewports=viewports, plan_viewport=plan_viewport)
+QUERIES.update(viewports=viewports, plan_viewport=plan_viewport, plan_bake=plan_bake)
 QUERIES["plan_render_sequence"] = plan_render_sequence
 QUERIES["plan_render_still"] = plan_render_still
 QUERIES["plan_clip_exchange"] = plan_clip_exchange
@@ -167,6 +168,7 @@ _EXAMPLES = {
     "lights": {"limit": 10},
     "world_environment": {"check_files": True},
     "render_settings": {},
+    "plan_bake": {"object_uid": 1, "uv_layer": "UVMap"},
     "viewports": {"limit": 5},
     "plan_viewport": {"view_id": "<viewports 返回的 view_id>", "mode": "SCENE", "zoom": 10},
     "apply_viewport": {"plan": "<plan_viewport 的完整 data>"},
@@ -326,7 +328,8 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("当前交互窗口，普通 3D 视口，对象模式" if tool in ("plan_viewport", "apply_viewport", "restore_viewport")
+        "requires": ("当前场景，原始网格。报告独立副本烘焙条件" if tool == "plan_bake"
+                     else "当前交互窗口，普通 3D 视口，对象模式" if tool in ("plan_viewport", "apply_viewport", "restore_viewport")
                      else "当前场景，后台无交互视口" if tool == "viewports"
                      else "独立未保存的 Blender 后台，CPU Cycles" if tool in ("render_still", "restore_still",
                                                                           "render_sequence", "restore_sequence")
@@ -412,6 +415,8 @@ def help(tool):
         **({"writes_files": False, "renders": False, "execution_creates_directory": True,
             "max_depth": 8, "execute": "model", "restore": "restore_model"}
            if tool == "plan_compositor_edit" else {}),
+        **({"writes_files": False, "renders": False, "bakes": False, "execute": None,
+            "max_slots": 32, "limit": [1, 100], "scope": "ISOLATED_COPY"} if tool == "plan_bake" else {}),
         **({"writes_files": False, "renders": False, "execute": "apply_viewport",
             "restore": "restore_viewport", "automatic_restore": False,
             "modes": ["LOCAL", "SCENE", "PERSP", "ORTHO"]}

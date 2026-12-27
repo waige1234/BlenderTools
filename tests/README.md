@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第七阶段第五批烘焙预检
+
+每轮用全新目录。测试脚本只在工厂后台创建独立网格、材质与新图后执行 Cycles EMIT。离线核对模式不启动 Blender。故障注入发生在烘焙完成、保存前。
+
+```powershell
+python -B -X utf8 tools/run_bake_test.py --blender "路径/blender.exe" "烘焙新目录"
+python -B -X utf8 tools/run_bake_test.py --review "烘焙新目录"
+```
+
+[后台样例](blender_bake.py) · [离线契约](test_bake.py) · [验收记录](../docs/PHASE_SEVEN_BAKE.md)。独立复核会校验目录清单、非目标文件、每张成片的完整 RGB 数据和原图摘要。
+
 ## 第七阶段第四批视口取景
 
 需要可重绘的桌面和 GPU 上下文。每轮使用全新目录，工厂启动独立窗口，不抢焦点。窗口定时器在重绘后抓取目标区域的帧缓冲，在两个编辑器上下文中分别执行 CPU Cycles。仅本进程结束时退出，专用目录保留退出恢复文件与证据。超时请先检查进程、日志与已写文件。

@@ -98,7 +98,7 @@ def cameras(*, scene_uid=None, offset=0, limit=20):
     return read
 
 
-def _render_members(layer):
+def _render_members(layer, kind="LIGHT"):
     if layer is None:
         return None
     stack = [layer.layer_collection]
@@ -107,7 +107,7 @@ def _render_members(layer):
         group = stack.pop()
         if group.exclude or group.collection.hide_render:
             continue
-        members.update(obj.session_uid for obj in checked(group.collection.objects) if obj.type == "LIGHT")
+        members.update(obj.session_uid for obj in checked(group.collection.objects) if obj.type == kind)
         stack.extend(checked(group.children))
     return members
 

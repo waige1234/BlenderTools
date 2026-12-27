@@ -686,6 +686,28 @@ result = bt.batch([
 
 见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
 
+## 烘焙只读预检
+
+`plan_bake` 检查当前场景中的一个原始网格。首批范围为 CPU Cycles、自身表面 EMIT、材质根树活动图像纹理和独立新图。通过时 `ready=True` 表示满足已检查的副本条件。**原图一律保留，工具不会烘焙、加载缺图、写文件、改变选区或切换 UV。** 结果不能传给 `model`。
+
+```python
+import BlenderTools as bt
+
+def inspect_bake(mesh_object_uid, existing_directory):
+    return bt.plan_bake(object_uid=mesh_object_uid, uv_layer="Atlas",
+                        output_dir=str(existing_directory), inspect_pixels=True,
+                        limit=5, timeout=30)
+```
+
+1. 传入网格**对象** UID。先核对 `ok`，再读 `data.ready`、`blockers` 和 `warnings`。检查 `context` 的引擎、设备、模式、选择、当前烘焙设置和操作符条件。`bake_options` 是隔离样例显式使用的参数，含清空新图与零边距，切勿直接对原图执行。
+2. `uv_layer` 省略时采用渲染 UV。`uv` 分开列出活动层、渲染层与目标，诊断非有限、越界、退化和镜像。未检测 UV 重叠。编辑模式不读过期面数据，带渲染修改器时阻止按原始网格直接判断。
+3. `slots.items` 按槽号列出 OBJECT 或 DATA、底层和有效材质、分配面数、根树活动节点、目标 UID 和阻断原因。最多 32 个槽，空槽、非图像节点、未选中的活动节点或目标参与着色均保守拦截。多槽可指向同一图。
+4. `mesh_users`、`materials`、`images` 区分网格使用对象、材质引用及图像的节点实例。用 `limit` 限制每组证据数量。可用 `material_users` 和 `texture_dependencies` 分页追查。后者扫描全文件材质，`reference_warnings` 可能来自其他材质，不能据此断言没有其他引用。
+5. `images` 报告已有缓存、未保存像素、打包、外部文件状态和颜色空间。默认不读像素。`inspect_pixels=True` 仅核对已载入的普通图，整次最多 4194304 个浮点分量。均匀图也受保护。缺失、未加载及不支持的多图块等目标不得直接通过。
+6. 省略 `output_dir` 只评估内部图像。指定时使用现有本地绝对目录，可传 `filenames`，按不同图像首次出现的槽顺序一图一名，默认从 `bake_001.png` 开始。拒绝路径跳转、重名、已占用及权限未知。目录权限只反映检查时刻，不预留文件名，也不保证磁盘空间、配额或后续写入。带路径报告只留本地。
+
+见[独立后台烘焙验收](../docs/PHASE_SEVEN_BAKE.md)。
+
 ## 视口检查与临时取景
 
 `viewports(frame=5)` 只预测第 5 帧的相机标记，当前画面与实际场景读数仍取当前时刻。可按 `offset`、`limit` 分页查询当前交互窗口。后台会返回空视口列表。逐项核对 `view_id`、区域尺寸、`settings`、锁定和 `risks`，不要用区域序号定位写入。
