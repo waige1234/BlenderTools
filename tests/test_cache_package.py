@@ -375,7 +375,8 @@ class SlotTests(PackageFixture):
         self.assertEqual(after["states"][self.b], "AFTER_END")
 
     def test_bad_orders(self):
-        for frames in ([], [True], [0.5], "1", [1, None], [1]*4097, [-1048575], [1048575]):
+        for frames in ([], [True], [float("nan")], [float("inf")], [-float("inf")], "1", [1, None],
+                       [1]*4097, [-1048575], [1048575]):
             self.error(bt.plan_cache_playback(directory=str(self.src), manifest=self.m, frames=frames),
                        "INVALID_ARGUMENT")
 
@@ -396,3 +397,72 @@ class SlotTests(PackageFixture):
         report = self.playback([1]*4096, offset=4095)
         self.assertEqual(report["movements"], dict(FIRST=1, REPEAT=4095))
         self.assertEqual(report["items"][0]["motion"], "REPEAT")
+
+    def test_subframe_pair_and_nearest_matches(self):
+        report = self.playback([1.5, 2.5, 3.0])
+        first, second, third = report["items"]
+        self.assertEqual(first["bracket"], [1, 2])
+        self.assertEqual(first["states"][self.a], "BRACKET_GAP")
+        self.assertEqual(first["risks"][self.a]["unavailable"],
+                         [dict(frame=1, reason="MISSING"), dict(frame=2, reason="CONTENT_MISMATCH")])
+        risk = second["risks"][self.a]
+        self.assertEqual((risk["prior_match"], risk["next_match"]), (None, 3))
+        self.assertEqual(risk["unavailable"], [dict(frame=2, reason="CONTENT_MISMATCH")])
+        self.assertEqual(third["states"][self.a], "MATCH")
+        self.assertIsNone(third["bracket"])
+
+    def test_clean_subframe(self):
+        report = self.ok(bt.plan_cache_playback(directory=str(self.donor), manifest=self.m, frames=[1.25, 2.75]))
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["counts"], dict(BRACKET_MATCH=2, BEFORE_START=2))
+        self.assertEqual(report["items"][0]["risks"], {})
+        self.assertFalse(report["playback_verified"])
+
+    def test_subframe_outside(self):
+        before, after, other = self.playback([.75, 3.25, 7.75])["items"]
+        self.assertEqual(before["states"][self.a], "BEFORE_START")
+        self.assertEqual(after["states"][self.a], "AFTER_END")
+        self.assertEqual(other["states"][self.b], "BEFORE_START")
+        self.assertFalse(any(x["risks"] for x in (before, after, other)))
+
+    def test_head_and_whole_slot(self):
+        one, two = self.playback([1.25])["slots"]
+        self.assertEqual(one["start_error"], "MISSING")
+        self.assertEqual(one["gap_sample"], [dict(start=1, end=2, count=2, location="HEAD",
+                                                   prior_match=None, next_match=3)])
+        self.assertEqual(two["gap_sample"], [dict(start=8, end=8, count=1, location="ALL",
+                                                   prior_match=None, next_match=None)])
+
+    def test_gap_separation_and_limit(self):
+        row = self.m["slots"][0]
+        row.update(frame_end=21, frames=[sha256(frame(i)).hexdigest() for i in range(1, 22)])
+        del self.m["digest"]
+        self.m["digest"] = digest(self.m)
+        for n in range(2, 22, 2):
+            (self.src/"blendcache_sim"/disk.filename(row, n)).write_bytes(frame(n))
+        report = self.playback([20.5, 21.25])
+        slot = report["slots"][0]
+        self.assertEqual((slot["gap_count"], len(slot["gap_sample"])), (10, 8))
+        self.assertEqual(slot["gap_sample"][1]["location"], "INTERIOR")
+        self.assertEqual(report["items"][0]["risks"][self.a]["prior_match"], 20)
+        self.assertEqual(report["items"][1]["risks"][self.a]["reason"], "END_FRAME_UNAVAILABLE")
+
+    def test_tail_span(self):
+        row = self.m["slots"][0]
+        (self.src/"blendcache_sim"/disk.filename(row, 1)).write_bytes(frame(1))
+        (self.src/"blendcache_sim"/disk.filename(row, 3)).write_bytes(b"bad")
+        gap, = self.playback([1])["slots"][0]["gap_sample"]
+        self.assertEqual(gap, dict(start=2, end=3, count=2, location="TAIL", prior_match=1, next_match=None))
+
+    def test_subframe_page_order(self):
+        order = [1.0, 1.25, 1.25, 1, 2.25]
+        report = self.playback(order, offset=1, limit=2)
+        self.assertEqual(report["movements"], dict(FIRST=1, SUBSTEP=1, REPEAT=1, BACKWARD=1, JUMP=1))
+        self.assertEqual(report["items"][0]["delta"], .25)
+        self.assertEqual(report["counts"]["BRACKET_GAP"], 3)
+        self.assertEqual(report["error_count"], 3)
+
+    def test_near_integer(self):
+        left, middle, right = self.playback([2-1e-8, 2., 2+1e-8])["items"]
+        self.assertEqual([x["bracket"] for x in (left, middle, right)], [[1, 2], None, [2, 3]])
+        self.assertEqual(middle["states"][self.a], "CONTENT_MISMATCH")

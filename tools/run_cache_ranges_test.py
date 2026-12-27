@@ -21,6 +21,11 @@ def file(name, n):
 
 
 def run(blender, output):
+    return _run_missing(blender, output, "blender_cache_ranges.py", "ends",
+                        {"NorthB": [12]}, {"NorthA": [12], "SouthB": [22]}, review)
+
+
+def _run_missing(blender, output, script, remaining_case, first_slots, second_slots, reviewer):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
         import BlenderTools as bt
@@ -28,28 +33,31 @@ def run(blender, output):
         sys.path.pop(0)
     root = Path(output).resolve()
     root.mkdir()
-    source = _launch(blender, root/"producer", "blender_cache_ranges.py")/"result"
+    source = _launch(blender, root/"producer", script)/"result"
     m = _host(source.parent)["manifest"]
     ids = {r["name"]: r["slot_id"] for r in m["slots"]}
     good, bad = source/"good", source/"damaged"
     partial, fixed = root/"partial", root/"fixed"
     baseline = _stamps(source)
 
+    def files(groups):
+        return {file(name, n) for name, frames in groups.items() for n in frames}
+
     def repair(origin, dest, names, expected, remaining):
         selected = [ids[k] for k in names]
         plan = _ok(bt.plan_cache_repair(source=str(origin), donor=str(good), output_dir=str(dest),
                                        slot_ids=selected, manifest=m))
-        require(plan["ready"] and plan["remaining"] == remaining and plan["count"] == len(names), "plan")
+        require(plan["ready"] and plan["remaining"] == remaining and plan["count"] == len(files(names)), "plan")
         result = _ok(bt.repair_cache_copy(plan=plan))
         require(result["complete"] == (not remaining) and result["remaining"] == remaining
-                and result["slot_ids"] == selected and result["repaired"] == len(names)
+                and result["slot_ids"] == selected and result["repaired"] == len(files(names))
                 and _hashes(dest) == _hashes(expected), "selection")
         return result.pop("recovery"), result, _stamps(dest)
 
-    one, first, stamp1 = repair(bad, partial, ["NorthB"], source/"ends", 2)
-    two, second, stamp2 = repair(partial, fixed, ["NorthA", "SouthB"], good, 0)
+    one, first, stamp1 = repair(bad, partial, first_slots, source/remaining_case, len(files(second_slots)))
+    two, second, stamp2 = repair(partial, fixed, second_slots, good, 0)
     require(stamp1 == _stamps(partial), "changed first copy")
-    _launch(blender, root/"receiver", "blender_cache_ranges.py")
+    _launch(blender, root/"receiver", script)
     require(stamp2 == _stamps(fixed) and _hashes(fixed) == _hashes(good), "changed second copy")
 
     def restore(dest, token, stamps, changed, expected):
@@ -59,12 +67,12 @@ def run(blender, output):
                 and after == {k: v for k, v in stamps.items() if k not in changed}, "rollback or unselected files")
         return result
 
-    undo2 = restore(fixed, two, stamp2, {file("NorthA", 12), file("SouthB", 22)}, partial)
-    undo1 = restore(partial, one, stamp1, {file("NorthB", 12)}, bad)
+    undo2 = restore(fixed, two, stamp2, files(second_slots), partial)
+    undo1 = restore(partial, one, stamp1, files(first_slots), bad)
     require(baseline == _stamps(source), "original files")
     with (root/"receipt.json").open("x", encoding="utf8") as f:
         json.dump(dict(first=first, second=second, restored=[undo2, undo1], untouched=True), f, allow_nan=False)
-    return review(root)
+    return reviewer(root)
 
 
 def distance(a, b):

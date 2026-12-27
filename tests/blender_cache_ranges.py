@@ -1,6 +1,7 @@
 """工厂测试。只在源进程对本轮构造的缺帧和换帧对照做求值。接收进程拒绝残缺包。"""
 
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -40,8 +41,9 @@ def sample(scene, suffix, order, baked):
               and (pc.frame_start, pc.frame_end) == RANGES[pc.name], "slot binding")
     points = {obj+suffix: [] for obj in slots.OBJECTS}
     for n in order:
-        scene.frame_set(n)
-        check(scene.frame_current == n, "wrong frame")
+        base = math.floor(n)
+        scene.frame_set(base, subframe=n-base)
+        check(scene.frame_current == base and scene.frame_subframe == n-base, "wrong sample time")
         for obj in slots.OBJECTS:
             data = success(bt.simulation_result(object_uid=scene.objects[obj].session_uid, limit=25))
             check(len(data["items"]) == 25, "vertex count")
@@ -49,10 +51,10 @@ def sample(scene, suffix, order, baked):
     return points
 
 
-def replay(path, signature, *, baked=True, passes="AB"):
+def replay(path, signature, *, baked=True, passes="AB", orders=ORDERS):
     files = runner.files(path.parent)
     result = {}
-    for key, order in ORDERS.items():
+    for key, order in orders.items():
         result[key] = {}
         for suffix in passes:
             scene = fx.reopen(path, signature)
@@ -71,10 +73,10 @@ def manifest(path, signature):
     return m
 
 
-def inspect(path, m):
+def inspect(path, m, frames=ORDERS["seek"]):
     state = fx.snapshot()
-    result = success(bt.plan_cache_playback(directory=str(path.parent), manifest=m, frames=ORDERS["seek"],
-                                            limit=50, timeout=30))
+    result = success(bt.plan_cache_playback(directory=str(path.parent), manifest=m, frames=frames,
+                                            limit=100, timeout=30))
     check(state == fx.snapshot(), "inspection changed scene")
     return result
 
@@ -109,36 +111,34 @@ def produce(root):
     return dict(manifest=m, original=original, samples=clean, computed=computed, controls=controls, files=guard)
 
 
-def receive(root):
+def receive(root, orders=ORDERS):
     parent = root.parent.parent
     src = parent/"producer"/"result"
     source = json.loads((src/"receipt.json").read_bytes())
     m = source["manifest"]
     check(source["pid"] != os.getpid() and m["build"] == bpy.app.build_hash.decode()
-          and source["restored"] and source["orders"] == ORDERS, "producer")
-    plans = {key: inspect(path/"scene.blend", m) for key, path in
+          and source["restored"] and source["orders"] == orders, "producer")
+    plans = {key: inspect(path/"scene.blend", m, orders["seek"]) for key, path in
              (("damaged", src/"damaged"), ("partial", parent/"partial"), ("fixed", parent/"fixed"))}
     check([p["complete"] for p in plans.values()] == [False, False, True], "unsafe delivery")
     path = clone(root, "playback", parent/"fixed"/"scene.blend")
-    check(inspect(path, m)["complete"], "copy")
+    check(inspect(path, m, orders["seek"])["complete"], "copy")
     files = runner.files(path.parent)
     received = manifest(path, m["blend_sha256"])
     check(m == received, "changed binding")
-    samples = replay(path, m["blend_sha256"])
+    samples = replay(path, m["blend_sha256"], orders=orders)
     check(files == runner.files(path.parent), "playback files")
     return dict(manifest=received, samples=samples, plans=plans, files=files)
 
 
-if __name__ == "__main__":
+def main(script, producer, orders):
+    global bpy, bt, slots, check, success, runner, fx
     import bpy
-    sys.dont_write_bytecode = True
-    folder = Path(__file__).resolve().parent
-    sys.path[:0] = [str(folder), str(folder.parent)]
     import BlenderTools as bt
     import blender_cache_slots as slots
     from blender_phase_one import check, destination, success
     from blender_cache_package import setup
-    root = destination(__file__)
+    root = destination(script)
     check(Path(os.environ["BLENDER_USER_RESOURCES"]).resolve() == root.parent/"profile"
           and root.parent.name in ("producer", "receiver"), "profile")
     runner, fx = setup()
@@ -147,11 +147,18 @@ if __name__ == "__main__":
     before = fx.snapshot()
     original = root/"original.blend"
     initial = fx.store(original)
-    report = (produce if root.parent.name == "producer" else receive)(root)
+    report = producer(root) if root.parent.name == "producer" else receive(root, orders)
     fx.reopen(original, initial)
     after = fx.snapshot()
     check(before == after, "factory state")
-    report.update(before=before, after=after, restored=True, pid=os.getpid(), orders=ORDERS,
+    report.update(before=before, after=after, restored=True, pid=os.getpid(), orders=orders,
                   build=bpy.app.build_hash.decode(), version=bpy.app.version_string)
     with (root/"receipt.json").open("x", encoding="utf8") as stream:
         json.dump(report, stream, allow_nan=False)
+
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    folder = Path(__file__).resolve().parent
+    sys.path[:0] = [str(folder), str(folder.parent)]
+    main(__file__, produce, ORDERS)

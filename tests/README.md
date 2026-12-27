@@ -683,3 +683,12 @@ python -B -X utf8 tools/run_cache_ranges_test.py --review "独立新目录"
 ```
 
 在全新本地目录生成四个不同帧段的布料槽。仅源进程加载本轮生成的受控缺帧、换帧和未烘焙对照。每次重开后按连续和非连续路径采样。分步选槽修复，独立接收进程只打开完整验证后的回放副本。退出后逆序撤回，保留证据供只读复核。见[实测记录](../docs/PHASE_EIGHT_RANGES.md)。
+
+## 第八阶段第六批缺口与子帧
+
+```text
+python -B -X utf8 tools/run_cache_gaps_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
+```
+
+使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。

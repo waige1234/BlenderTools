@@ -760,8 +760,10 @@ def check_seek(directory, manifest):
                                   offset=0, limit=20, timeout=30)
 ```
 
-- `frames` 为 1 至 4096 个整数帧。保持输入顺序与重复值。按请求步分页，`step` 从 0 开始，`delta` 相对整条序列的上一步，`motion` 区分首次、单步向前、跳进、回退与重复。
-- 用 `slots` 对照 `slot_id` 与具体归属。`windows` 按帧段起止切分闭区间，仅表示时间覆盖。同一修改器的槽仍须分别回放。每步 `states` 区分 `BEFORE_START`、`AFTER_END`、`MATCH` 及包检查中的三类帧错误。`risks` 提供最近的前后匹配帧，槽末帧缺失或损坏时对后续请求提示 `END_FRAME_UNAVAILABLE`。
+- `frames` 为 1 至 4096 个整数或有限小数帧，范围 −1048574 至 1048574。保留顺序与重复值，整数值如 `10.0` 按整数处理。按请求步分页，`step` 从 0 开始，`delta` 相对整条序列的上一步。`motion` 新增 `SUBSTEP` 表示前进不足一帧。
+- 用 `slots` 对照 `slot_id` 与具体归属。`windows` 按帧段起止切分闭区间，仅表示时间覆盖。同一修改器的槽仍须分别回放。每步 `states` 区分 `BEFORE_START`、`AFTER_END`、整数帧 `MATCH`、子帧两侧状态及包检查中的三类帧错误。`risks` 提供最近的前后匹配帧，槽末帧缺失或损坏时对后续请求提示 `END_FRAME_UNAVAILABLE`。
+- 每槽 `start_error`、`end_error` 对照端点，`gap_count` 统计连续不可用的区段数，`gap_sample` 返回前 8 段。区分首段 `HEAD`、内部 `INTERIOR`、末段 `TAIL` 和整槽 `ALL`。相邻的缺失、头错误和摘要不符会合并为一段，逐文件原因查 `cache_package`。
+- 例如 `frames=[9, 9.25, 10.5, 10.5, 9.75]`。子帧返回 `bracket`。第 9.25 帧位于第 9、10 帧之间，槽内两个文件都匹配时为 `BRACKET_MATCH`，任一异常时为 `BRACKET_GAP`。按 `risks[slot_id]["unavailable"]` 查两侧问题文件，`prior_match`、`next_match` 可跨过整个缺口。按传入时刻判断，未模拟宿主时间舍入。见[缺口与子帧对照](../docs/PHASE_EIGHT_GAPS.md)。
 - `error_count` 是整包问题文件数，`counts` 按请求步和槽计数，包含重复请求。`complete` 核对整包，即使请求路径避开故障也不能放行残包。`MATCH` 只表示对应文件通过核对。邻帧仅供排查，无法据此确定宿主读盘、插值、保持或重算。参见[实机对照](../docs/PHASE_EIGHT_RANGES.md)。
 
 ## 点缓存影响与失效预检
