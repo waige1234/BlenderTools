@@ -118,6 +118,12 @@ def _fbx(path):
     fps = prop(b"CustomFrameRate", b"double", b"Number", b"D", "<d")
     mode = prop(b"TimeMode", b"enum", b"", b"I", "<i")
     info.update(fps=fps, time_mode=mode, timecode_fps=None, ticks_per_second=_TICKS)
+    return info, fbx_channels(raw)
+
+
+def fbx_channels(raw):
+    """读取工厂样本的 FBX 7400 时间数组，不要求存在特定材质或纹理。"""
+    _check(raw.startswith(b"Kaydara FBX Binary  \x00\x1a\x00"+struct.pack("<I", 7400)), "FBX 版本异常")
     # FBX 的属性连接先从曲线指向通道节点，再从节点指向受驱动对象。
     links = {}
     for match in re.finditer(b"\x01C"+_fbx_string(b"OP")+b"L", raw):
@@ -139,7 +145,7 @@ def _fbx(path):
         owner, attribute = links[node]
         channels.append((f"{owner}.{component}", attribute, times))
     _check(len(channels) == raw.count(b"\x07KeyTimel"), "FBX 未识别的时间数组")
-    return info, channels
+    return channels
 
 
 def _distance(a, b):

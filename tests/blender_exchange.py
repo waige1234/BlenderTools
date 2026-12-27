@@ -173,6 +173,10 @@ def run():
         check(rate == 24 and step == "1", "fidelity transport")
         task, *parts = rates[1].split(":")
         data = stage(mode, fmt, root, parts, task=task)
+    elif rates == ["24", "CASCADEUR"]:
+        from blender_cascadeur import export
+        check(fmt == "FBX" and mode == "export" and step == "1", "cross-host transport")
+        data = export(directory)
     elif rates == ["24", "IMAGES"]:
         from blender_image_exchange import stage
         check(mode in ("export", "import") and step == "1", "image transport")

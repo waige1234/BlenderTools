@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段第二十八批跨软件交换
+
+本测试会实际写合成 FBX，在本机 Cascadeur 中新建、激活、导入并丢弃自己创建的临时页。只在获准的空闲专用会话运行。先核实 CascadeurTools 和本机已有脚本服务，确认进程号、单个未保存的空白页、30 fps、未播放且没有其他使用者或任务。参数中的 12345 仅示意，目录必须全新。
+
+```powershell
+python -B -X utf8 tools/run_cascadeur_exchange_test.py "路径/blender.exe" "Cascadeur 安装根目录" 12345 "新目录"
+python -B -X utf8 tools/review_cascadeur_exchange.py "新目录"
+```
+
+第一条调用现有 CascadeurTools Bridge，需安装根目录下可导入 `CascadeurTools`，不会启动服务。Blender 使用离线后台工厂进程。每次导入后独立读取，切回原页后另一次请求才按身份关闭测试页。发现切页、写入超时或结果不明确时先查已有 JSON、两个宿主的实际状态与队列，避免重复派发或按序号强关。第二条只读本次完整原目录，核对文件身份、时间数组和两端读数，不需要两个宿主。详见[实测](../docs/PHASE_FIVE_CASCADEUR.md)。
+
 ## 第五阶段第二十七批材质与多图块
 
 从项目根目录执行，每次指定全新目录，父目录须已存在。格式可换为 `FBX`、`GLTF`、`USD`。
