@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第七阶段第四批视口取景
+
+需要可重绘的桌面和 GPU 上下文。每轮使用全新目录，工厂启动独立窗口，不抢焦点。窗口定时器在重绘后抓取目标区域的帧缓冲，在两个编辑器上下文中分别执行 CPU Cycles。仅本进程结束时退出，专用目录保留退出恢复文件与证据。超时请先检查进程、日志与已写文件。
+
+```powershell
+python -B -X utf8 tools/run_viewport_test.py --blender "路径/blender.exe" "视口新目录"
+python -B -X utf8 tools/run_viewport_test.py --review "视口新目录"
+```
+
+[样例](blender_viewport.py) · [离线用例](test_viewports.py) · [验收记录](../docs/PHASE_SEVEN_VIEWPORT.md)。复核器按本次构建验证局部相机实际行为，其他构建出现差异需复查渲染来源。
+
 ## 第七阶段第三批短序列
 
 常规测试和 Windows 真实中断各用全新目录。后者复用单帧专用控制台，只向本次隔离后台发送一次 Ctrl+C。先核对取消事件、已完成文件和回执，再启动第二个后台重建相同样例并补渲。复查模式仅读取证据。

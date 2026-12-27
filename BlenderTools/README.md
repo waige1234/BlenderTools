@@ -686,6 +686,41 @@ result = bt.batch([
 
 见[实际取景、照明和恢复对照](../docs/PHASE_SEVEN_RENDER.md)。
 
+## 视口检查与临时取景
+
+`viewports(frame=5)` 只预测第 5 帧的相机标记，当前画面与实际场景读数仍取当前时刻。可按 `offset`、`limit` 分页查询当前交互窗口。后台会返回空视口列表。逐项核对 `view_id`、区域尺寸、`settings`、锁定和 `risks`，不要用区域序号定位写入。
+
+| 字段 | 含义 |
+|---|---|
+| `active_object`、`render_camera` | 当前视图层的活动对象和场景的渲染相机 |
+| `prediction` | 指定帧的标记预测，同帧重复绑定见 `conflict` |
+| `bound_camera`、`viewing_camera` | 绑定相机和正在透过其取景的相机。自由视图只保留绑定 |
+| `viewport_render_camera`、`local_render_override` | 从该 3D 区域调用静帧渲染时的相机候选，以及局部绑定是否与场景不同 |
+
+**先查调用所在的编辑器。** 本机构建从 3D 区域调用渲染，局部相机可在自由视图中继续影响输出，显式 `use_viewport=False` 也未消除这一差异。需要跟随场景时使用 `SCENE` 并复查。视口缩放和平移影响预览，不改相机数据。
+
+```python
+import BlenderTools as bt
+
+def inspect_window():
+    return bt.viewports(frame=5, limit=10)
+
+def prepare_local(view_id, camera_uid):
+    return bt.plan_viewport(view_id=view_id, mode="LOCAL", camera_uid=camera_uid,
+                            zoom=10, offset=[0.1, -0.05])
+
+def apply_checked(plan_data):
+    return bt.apply_viewport(plan=plan_data)
+
+def restore_checked(recovery):
+    return bt.restore_viewport(token=recovery)
+```
+
+- 只在获授权的交互副本使用写入口。用 `cameras` 查相机**对象** UID。核对预检的 `before`、`after`、`viewport_render_uid` 与 `local_render_override` 后，传入完整 `data`。单个视口同一时间只保留一项调整。
+- `LOCAL` 和 `SCENE` 可设 `zoom`（−30 至 600）及二维 `offset`（分量 −1 至 1）。`PERSP`、`ORTHO` 保留原绑定，可设自由视图 `lens`（1 至 250 毫米）、正距离 `distance` 和三维中心 `location`。
+- 成功后保存 `data.recovery`。等待重绘后再读视角，结束时显式恢复并再次复读。仅原进程、原包实例、原窗口与原视口。若出现 `RESTORE_CONFLICT`，先核对外部变化、帧、标记、选区与工作区，保留原凭据。视口已销毁时不能向新区域套用旧凭据。
+- 工具不渲染、不保存、不切帧。拒绝播放中、渲染中、锁定、四分视图和局部隔离视图的调整。局部隔离视图与局部相机是两个独立设置。见[实机对照](../docs/PHASE_SEVEN_VIEWPORT.md)。
+
 ## 单帧预检与可恢复渲染
 
 仅在获授权的独立、未保存后台场景执行。先用 `render_settings` 确认相机、场景 UID 和当前帧。传入现有本地父目录下的全新绝对目录。预检不建目录、不渲染。计划与回执含绝对路径，仅在本地保留。
