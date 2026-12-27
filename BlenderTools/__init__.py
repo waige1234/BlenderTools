@@ -26,6 +26,7 @@ from ._bake_execute import bake, finish_bake, restore_bake, resume_bake
 from ._physics import physics, cloth, hair, simulation_result
 from ._cache_preflight import plan_cache_impact, plan_cache_invalidation
 from ._cache_package import cache_manifest, cache_package, cache_slots_manifest
+from . import _tasks
 from ._cache_playback import plan_cache_playback
 from ._cache_repair import plan_cache_repair, repair_cache_copy, restore_cache_copy
 from ._simulation_caches import simulation_caches
@@ -171,11 +172,17 @@ DEFAULT_FIELDS.update(_animation.ACTION_DEFAULT_FIELDS)
 DEFAULT_FIELDS.update(_fcurves.CURVE_DEFAULT_FIELDS)
 DEFAULT_FIELDS.update(_nla.NLA_DEFAULT_FIELDS)
 
+_TASK_TOOLS = {"start_task", "task_status", "advance_task", "cancel_task", "task_result", "release_task"}
+QUERIES.update(task_status=_tasks.task_status, task_result=_tasks.task_result)
+WRITES.update(start_task=_tasks.start_task, advance_task=_tasks.advance_task,
+              cancel_task=_tasks.cancel_task, release_task=_tasks.release_task)
 _TOOLS = ChainMap(WRITES, QUERIES)
 __all__ = ["catalog", "help", "call", "batch", *_TOOLS]
 _DEFAULT_TIMEOUT = 5.0
 _MAX_STEPS = 32
 _EXAMPLES = {
+    **{k: {"run_id": "audit_1"} for k in _TASK_TOOLS},
+    "start_task": {"run_id": "audit_1", "steps": [{"tool": "scene"}, {"tool": "objects"}]},
     "exchange_formats": {},
     "plan_clip_exchange": {"format": "GLB", "clips": [{"name": "First", "start": 1, "end": 9}]},
     "export_clips": {"plan": "<plan_clip_exchange 的 data>", "output": "<新的本地绝对路径>", "keep": False},
@@ -365,7 +372,11 @@ def help(tool):
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
-        "requires": ("独立未保存后台或显式指定的工厂窗口，CPU Cycles，同一包实例"
+        **({"writes_files": False, "advances_time": False, "allowed_steps": list(_tasks.ALLOWED),
+            "max_steps": 32, "max_result_bytes": _tasks.MAX_BYTES, "max_records": _tasks.MAX_RECORDS}
+           if tool in _TASK_TOOLS else {}),
+        "requires": ("Blender 主线程，同一进程及模块。窗口定时器或后台逐步推进" if tool in _TASK_TOOLS
+                     else "独立未保存后台或显式指定的工厂窗口，CPU Cycles，同一包实例"
                      if tool in ("plan_bake_execution", "bake", "finish_bake", "restore_bake", "resume_bake")
                      else "当前场景，原始网格。报告独立副本烘焙条件" if tool == "plan_bake"
                      else "当前交互窗口，普通 3D 视口，对象模式" if tool in ("plan_viewport", "apply_viewport", "restore_viewport")

@@ -692,3 +692,15 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 ```
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
+
+## 第八阶段复核与第九阶段任务
+
+```text
+python -B -X utf8 tools/review_phase_eight.py "首批" "第二批" "第三批" "第四批" "第五批" "第六批"
+python -B -X utf8 tools/run_tasks_test.py --blender "路径/blender.exe" "独立新目录"
+python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
+```
+
+第一条按顺序接收六个已存在的证据目录。首批包含 final1、final2，后五批各含 full1、full2。只读复核各自的输出与恢复证据，见[第八阶段复核](../docs/PHASE_EIGHT_REVIEW.md)。
+
+第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。

@@ -33,7 +33,8 @@ class ApiTests(unittest.TestCase):
     def test_help_matches_shortcuts_without_host(self):
         rows = bt.catalog()
         self.assertEqual({r["name"] for r in rows},
-                         {"scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
+                         {"start_task", "task_status", "advance_task", "cancel_task", "task_result", "release_task",
+                          "scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
                           "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
                           "uv_islands", "plan_uv_transform", "curve", "curve_points", "plan_curve_edit",
                           "sculpt", "plan_sculpt_edit", "model", "restore_model",
@@ -67,6 +68,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(row["signature"], tool + str(inspect.signature(getattr(bt, tool))))
             self.assertEqual(row["signature"], doc["signature"])
             self.assertEqual(doc["read_only"], tool not in (
+                "start_task", "advance_task", "cancel_task", "release_task",
                 "model", "restore_model", "export_clips", "restore_exchange", "conform_clip", "restore_clip",
                 "repair_cache_copy", "restore_cache_copy", "bake", "finish_bake", "restore_bake", "resume_bake",
                 "apply_viewport", "restore_viewport", "render_still", "restore_still", "render_sequence", "restore_sequence"))

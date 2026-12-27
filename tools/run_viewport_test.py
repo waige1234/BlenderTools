@@ -17,7 +17,7 @@ else:
     from run_render_test import decode
 
 
-def launch(blender, output, *, bake=False):
+def launch(blender, output, *, bake=False, tasks=False):
     exe = Path(blender).resolve(strict=True)
     root = Path(output).resolve()
     root.mkdir()
@@ -26,7 +26,9 @@ def launch(blender, output, *, bake=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BLENDER_USER_")}
     temp = str(root/"temp")
     env.update(BLENDER_USER_RESOURCES=str(root/"prefs"), TEMP=temp, TMP=temp, TMPDIR=temp)
-    script = Path(__file__).resolve().parents[1]/"tests"/("blender_bake_window.py" if bake else "blender_viewport.py")
+    require(not (tasks and bake), "choose one window scenario")
+    name = "blender_tasks.py" if tasks else ("blender_bake_window.py" if bake else "blender_viewport.py")
+    script = Path(__file__).resolve().parents[1]/"tests"/name
     args = [exe, "--factory-startup", "--disable-autoexec", "--offline-mode", "--no-window-focus",
             "-noaudio", "-p", "30", "30", "940", "720", "--threads", "2",
             "--python-exit-code", "1", "--python", script, "--", root/"result"]

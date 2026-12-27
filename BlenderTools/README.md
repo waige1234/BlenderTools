@@ -35,6 +35,51 @@ result = bt.scene()
 
 模块在当前进程缓存，示例不改启动文件。开发期间新加文件若已存在却无法导入，先核对包路径、已加载子模块和该目录的导入缓存。刷新查找器只能重新发现文件，已加载的源码应在干净会话复测。通过 Blender MCP 使用时先查已有专用摘要，需补查时再用 `execute_blender_code`。每次独立请求重新 `import BlenderTools as bt`，将字典赋给 `result`，多项结果用字典包装。
 
+## 异步只读任务
+
+在同一个 Blender 进程、同一包实例的主线程中提交。调用前自定本次唯一的 `run_id`，例如用 `uuid`，连接中断后可直接按此标识核查。窗口定时器每轮最多执行一项，后台按需单步推进。不要在窗口中循环等待状态。
+
+```python
+import uuid
+import BlenderTools as bt
+
+run_id = uuid.uuid4().hex
+steps = [
+    {"tool": "scene", "args": {"fields": ["scene", "mode", "frame"]}},
+    {"tool": "objects", "args": {"limit": 10}},
+    {"tool": "simulation_caches", "args": {"limit": 10}},
+]
+submitted = bt.start_task(run_id=run_id, steps=steps, deadline_seconds=60)
+```
+
+后续请求可分开执行。后台若希望连续推进，由调用者在各次单步调用之间决定是否继续。窗口中请让出主循环。
+
+```python
+def poll(run_id):
+    reply = bt.task_status(run_id=run_id)
+    if not reply["ok"]:
+        return reply
+    state = reply["data"]
+    if state["terminal"]:
+        return bt.task_result(run_id=run_id, offset=0, limit=5)
+    if state["dispatch"] == "MANUAL":
+        return bt.advance_task(run_id=run_id)
+    return reply
+```
+
+| 入口 | 约定 |
+|---|---|
+| `start_task` | 查看 `bt.help("start_task")["allowed_steps"]`。1 至 32 步，参数总计最多 64 KiB。拒绝写入、任意代码和嵌套任务。相同标识、参数和预算返回原有状态，修改请求报 `TASK_ID_CONFLICT`。 |
+| `task_status` | 只读。看 `state`、`terminal`、`completed`、`total`、`progress`、`elapsed`、`error`、从零开始的 `failed_index`。调用 `ok` 仅表示成功取得回执。 |
+| `advance_task` | 后台一步，窗口自动调度时返回 `AUTO_TASK`。每步前后核对文件、窗口、场景、视图层、帧、模式、活动对象和选区。运行期间重开文件会失效。 |
+| `cancel_task` | 步骤之间停止后续查询。终态不变，已完成部分仍可读。不能中断原生渲染、烘焙或当前正在阻塞的宿主调用。 |
+| `task_result` | 校验历史摘要，分页返回完成项。`complete` 要求全部成功。默认不重新执行。显式 `recheck=True` 在同一上下文同步重读本页，`matches` 只比较本页请求字段，未重读或空页为 null。 |
+| `release_task` | 检查并保存所需结果后释放终态记录。该标识在当前模块仍不可复用。 |
+
+- `deadline_seconds` 从任务登记开始，包含步骤间等待，最长 3600 秒。后台未推进时 `deadline_reached=True`，再次推进或取消会结算超时。接口 `timeout` 仅约束当次调用，在推进中触发也会停止任务。连接超时后先查状态。
+- 一个模块最多一个活动任务、32 份未释放记录，每任务累计结果上限 1 MiB。保存的数据来自不同时间，不保证整个场景在所有步骤间不变。仅状态与结果可以加入只读 `batch`，其他四项改变任务记录，不写场景或文件。
+- 运行标识限 1 至 64 位 ASCII 字母、数字、短横线、下划线。进程退出或模块被重新加载后无法用原标识恢复。见[状态与实机对照](../docs/PHASE_NINE_TASKS.md)。
+
 ## 查询
 
 各短入口与 `bt.call("工具名", **参数)` 共用签名和预检。成功时读取 `reply["data"]`，失败时检查 `reply["error"]["code"]` 和 `message`。输入使用关键字。完整字段清单以 `bt.help` 为准。所有 `read_only=False` 入口都可能写入，请单独调用，先看对应预检和恢复说明。
