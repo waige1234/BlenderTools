@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第五阶段第二十九批加入 Blender → Unreal Engine 的 FBX 验证。** 用非对称标尺测出坐标映射，独立核对骨架、动画时钟、单节点播放及实际蒙皮。见[实测与边界](docs/PHASE_FIVE_UNREAL.md)和[验证步骤](tests/README.md)。
+
 **第五阶段第二十八批完成 Blender → Cascadeur 的 FBX 对照。** 用独立网格核对坐标轴与单位，再按秒比较接收关节和蒙皮。见[实测与限制](docs/PHASE_FIVE_CASCADEUR.md)和[验证步骤](tests/README.md#第五阶段第二十八批跨软件交换)。
 
 **第五阶段第二十七批加入逐图块核对。** 材质预检可按编号区分打包、外部和缺失的图块，并列出贴图的下游插口。见[用法](BlenderTools/README.md#交换依赖与动作)和[四格式实测](docs/PHASE_FIVE_IMAGES.md)。

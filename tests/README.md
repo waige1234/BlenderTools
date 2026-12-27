@@ -336,6 +336,17 @@ python -B -X utf8 tools/run_playback_test.py --blender "/path/to/blender" --sour
 
 W 沿用 V 的网格、倍率与时钟组合。每次使用新目录。保留八倍基线和 `clock`、`corners`、`owned` 三种完整方案。检查 `validation[片段].ownership` 中的逐对中点统计、包络点数、整数预览和恢复。GLB W2_60 另用专用工厂窗口轮换 1 或 24 个角色的方案，使用上一节的计时约定。额外的 24 角色对照在第三条命令中加入 `--threads 1`，另选空白输出路径。见[四格式复核](../docs/PHASE_FIVE_OWNERSHIP.md)。
 
+## 第五阶段第二十九批 UE 交换
+
+在 Windows 上准备 Blender 5.1.2、安装版 UE 5.8.4、匹配的 C++ 工具链和本机 UnrealTools 源码。最后一个参数使用不存在的短路径，父目录需已存在。测试会建立独立工程、编译该工程内的 UnrealToolsReadback、启动工厂 Blender 和两个离屏 UE 编辑器进程，并保留本次工程和所有本机回执。不修改现有工程，不需要开启 MCP 服务。
+
+```powershell
+python -B -X utf8 tools/run_unreal_exchange_test.py "路径/blender.exe" "路径/UE_5.8/Engine" "路径/UnrealTools" "D:/BTNew"
+python -B -X utf8 tools/review_unreal_exchange.py "D:/BTNew" "路径/UnrealTools"
+```
+
+第一条写入，第二条离线读取。两者都要求可信本机源码。源端复用上批 Blender 工厂脚本，只调用 Blender。接收端复用 UnrealTools 的 FBX 选项、骨架、整段 SOURCE 和单节点播放接口。首进程只保存本次创建的包，退出后第二进程读回同一批文件。出错先核实进程、日志、实际包与回执。不要在原路径重放导入。详见[实测](../docs/PHASE_FIVE_UNREAL.md)。
+
 ## 第五阶段第二十八批跨软件交换
 
 本测试会实际写合成 FBX，在本机 Cascadeur 中新建、激活、导入并丢弃自己创建的临时页。只在获准的空闲专用会话运行。先核实 CascadeurTools 和本机已有脚本服务，确认进程号、单个未保存的空白页、30 fps、未播放且没有其他使用者或任务。参数中的 12345 仅示意，目录必须全新。
