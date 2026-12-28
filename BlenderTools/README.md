@@ -55,6 +55,10 @@ result = bt.batch([{"tool": "scene"}, {"tool": "objects"}, {"tool": "mesh"}])
 
 [实测与范围](../docs/PHASE_TEN_DELIVERY.md)同时比较了同一请求内的直接查询、分开发送与批量查询。运行包无需安装为扩展。
 
+## 工作流与版本复核
+
+当前版本有 37 个只读预检，其中 7 个仅提供报告。部分早期帮助省略 `execute`，可按[工作流清单](../docs/PHASE_TEN_REVIEW.md#预检与执行)和[复核命令](../tests/README.md#第十阶段收尾复核)查询对应入口。读取预检成功后还要核对业务状态、目标和阻止原因。不要自动派发写入或重用历史凭据。
+
 ## 兼容性审计
 
 在 Blender 主线程运行 `bt.compatibility()`，当前场景需要有视图层。查询不切换模式，不启用插件，不执行操作符。可放在只读 `batch` 中。

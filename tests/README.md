@@ -693,6 +693,23 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第十阶段收尾复核
+
+[复核器](../tools/review_phase_ten.py)只读取现有证据。先固定可信 Git 树、Python 和宿主构建，核准现场及可用桌面。写入只在新建工厂样例进行。前四条命令按顺序生成新目录，最后一条按原路径复核。父目录必须存在。使用同一源码和构建，中途不要更新运行包或测试脚本。可用 `git write-tree` 或 `git rev-parse "HEAD^{tree}"` 记录开始与结束版本。
+
+```text
+python -B -X utf8 -W error tools/run_coverage.py --blender <exe> <full>
+python -B -X utf8 -W error tools/run_ready_test.py --blender <exe> <ready>
+python -B -X utf8 -W error tools/run_conflicts_test.py --blender <exe> <guards>
+python -B -X utf8 -W error tools/audit_delivery.py --blender <exe> <delivery>
+python -B -X utf8 -W error tools/review_phase_ten.py <full> <ready> <guards> <delivery> --reference <reference.json> --catalog <current.json> --interactive <window.json> --details
+```
+
+- 首条包括兼容性基线及 28 个专项，涉及独立窗口、模拟取消、临时缓存、渲染、交换和恢复。第二条对照五项预检，第三条核对模式与共享冲突，第四条生成[干净副本](#第十阶段交付审计)。如需检查暂存树，最后两条均加 `--staged`。进程超时或部分写入后先查 PID、退出文件和回执。不要自动重发。
+- 客户端清单按[第零阶段格式](../docs/PHASE_ZERO.md)从两次实际发现记录提取。窗口文件用已核对的交互实例在对象模式下保存 `bt.compatibility()["data"]` 的 JSON 值，记录到调用方私有目录。比较窗口与后台时只允许 `background` 不同。输入声明文本变化或现场差异需要调查，不能推断宿主失效。
+- 同时省略三个交互选项返回 `PARTIAL`，退出 2。提供不完整、证据不足或不一致返回 `FAIL`，退出 1。完整核对通过为 `PASS`，退出 0。`--details` 逐项列出示例状态、专项、输入依赖、保护范围及工作流。结果中的进程数按启动记录统计，PID 可能复用。
+- 工具检查工作区 Python 与交付树的一致性、声明摘要和调用记录，无法从旧回执反推所有历史源文件。另保留各批 Git 树、源码指纹及原始证据。旧树先按当时版本核验，再用当前版本复跑。见[维护流程及剩余风险](../docs/PHASE_TEN_REVIEW.md)。
+
 ## 第十阶段交付审计
 
 在可信的完整 Git 工作区根目录用普通 Python 运行。输出目录的父目录要已存在，生成时目标目录必须不存在。默认取本地 `HEAD`，未提交的候选版用 `--staged` 读取暂存树并在复核时使用同一树。审计器本身从当前工作区加载。请先确认审计代码与目标版本一致。
