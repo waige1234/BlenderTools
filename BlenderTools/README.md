@@ -35,6 +35,36 @@ result = bt.scene()
 
 模块在当前进程缓存，示例不改启动文件。开发期间新加文件若已存在却无法导入，先核对包路径、已加载子模块和该目录的导入缓存。刷新查找器只能重新发现文件，已加载的源码应在干净会话复测。通过 Blender MCP 使用时先查已有专用摘要，需补查时再用 `execute_blender_code`。每次独立请求重新 `import BlenderTools as bt`，将字典赋给 `result`，多项结果用字典包装。
 
+## 自动回归
+
+`quality_regression` 在当前场景只读重跑三类质量检查。默认按资产、角色、动画顺序各查一次，均预期 `PASS`。静态资产可只选所需项目。需要构造样例、改动后还原、重开文件或启动独立窗口时，用[独立运行器](../tests/README.md#第九阶段自动回归)。
+
+```python
+import BlenderTools as bt
+
+cases = [
+    {"tool": "asset_check", "args": {"rules": {"max_triangles": 5000}}},
+    {"tool": "rig_check", "expect": "FAIL", "violations": {"weights": 2}},
+    {"tool": "animation_check", "expect": "EMPTY"},
+]
+reply = bt.quality_regression(cases=cases)
+if reply["ok"]:
+    print(reply["data"]["status"], reply["data"]["mismatches"])
+else:
+    print(reply["error"])
+```
+
+此例用于带两条权重违规且无动画的负样例。每次传 1 至 32 项，`args` 沿用原检查参数。显式指定的规则组按全范围违规条数精确比较，未列出的组仍参与原检查的总体结论。分页只限制原检查明细。用 `bt.help("rig_check")["rule_groups"]` 等查询组名。
+
+- `MATCH` 表示每项都符合预期，包括预期的 `FAIL` 或 `EMPTY`。`MISMATCH` 仍返回全部项目，`mismatches` 和 `index` 从零起算。可按 `items` 中的实际结论、违规计数、`differing_groups` 和报告摘要定位，再单查原工具读取明细。
+- 参数在首项读取前统一预检。执行中对象缺失等错误会中止本次调用，查看 `error.code` 及 `error.details.case_index`。不要把查询失败计为负样例命中。
+- 如需在用例之间取消并保留已完成结果，将每项拆成一步，按[异步只读任务](#异步只读任务)推进、核查和释放。一次组合查询只算一个任务步骤。
+
+```python
+steps = [{"tool": "quality_regression", "args": {"cases": [case]}} for case in cases]
+started = bt.start_task(run_id="quality_suite_1", steps=steps, deadline_seconds=30)
+```
+
 ## 动画质量与交换约束检查
 
 `animation_check` 按当前场景起止帧，检查动作归属、实际绑定槽、F-Curve、NLA 和指定交换方案的时间风险。默认 FBX，支持 GLTF、GLB、USD。仅读取 Blender 中的配置和原始曲线，不切帧、不创建通道、不调用导出器。可通过 `python -B -X utf8 -m BlenderTools help animation_check` 离线查看 39 条规则。

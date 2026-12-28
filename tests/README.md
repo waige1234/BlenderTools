@@ -693,6 +693,23 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第九阶段自动回归
+
+先在仓库根目录离线运行 [test_regression.py](test_regression.py)。实机运行时将示例中的可执行文件和目录换成实际路径，父目录须已存在，最后一级必须全新。每轮保留独立证据。完整运行会启动五个工厂后台进程和一个工厂窗口，按顺序执行。
+
+```powershell
+python -B -X utf8 -W error -m unittest discover -s tests -p test_regression.py
+python -B -X utf8 -W error tools/run_regression.py --blender "路径/blender.exe" "私有目录/full1"
+python -B -X utf8 -W error tools/run_regression.py --review "私有目录/full1"
+python -B -X utf8 -W error tools/run_regression.py --blender "路径/blender.exe" --background-only "私有目录/background1"
+```
+
+[运行器](../tools/run_regression.py) 复用资产、角色和动画专项，在[同一角色](blender_regression.py)上制造并逐步恢复三类变化，最后用[任务样例](blender_tasks.py)分别验证后台单步和窗口定时器。[独立复核](../tools/review_regression.py)按固定预期检查原始读数与任务摘要。每轮只运行一组任务宿主。
+
+- `regression.json` 列出每项结论、进程、构建、恢复状态和输入文件指纹。退出 0 表示完整通过，1 表示失败，显式跳过窗口且其余通过时退出 2 并标记 `PARTIAL`。参数错误也可能退出 2，须同时核对 JSON。
+- `--review` 使用原范围，仅读取报告、退出记录、回执和指定的工厂副本。日志用于排查。保留完整目录，不要将报告与回执分开覆盖。复核不启动 Blender，不补写缺件。
+- 任务超时通过协作检查点验证。后台宿主沿用原有等待逻辑，窗口启动器最多等待 240 秒。宿主超时后先查进程及目录，不自动重发。详见[实机结果与范围](../docs/PHASE_NINE_REGRESSION.md)。
+
 ## 第九阶段动画质量检查
 
 ```text

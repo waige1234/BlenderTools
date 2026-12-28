@@ -26,7 +26,7 @@ from ._bake_execute import bake, finish_bake, restore_bake, resume_bake
 from ._physics import physics, cloth, hair, simulation_result
 from ._cache_preflight import plan_cache_impact, plan_cache_invalidation
 from ._cache_package import cache_manifest, cache_package, cache_slots_manifest
-from . import _animation_check, _assets, _rig_check, _tasks
+from . import _animation_check, _assets, _regression, _rig_check, _tasks
 from ._cache_playback import plan_cache_playback
 from ._cache_repair import plan_cache_repair, repair_cache_copy, restore_cache_copy
 from ._simulation_caches import simulation_caches
@@ -173,6 +173,7 @@ DEFAULT_FIELDS.update(_fcurves.CURVE_DEFAULT_FIELDS)
 DEFAULT_FIELDS.update(_nla.NLA_DEFAULT_FIELDS)
 
 _TASK_TOOLS = {"start_task", "task_status", "advance_task", "cancel_task", "task_result", "release_task"}
+QUERIES["quality_regression"] = _regression.quality_regression
 QUERIES["asset_check"] = _assets.asset_check
 QUERIES["rig_check"] = _rig_check.rig_check
 QUERIES["animation_check"] = _animation_check.animation_check
@@ -187,6 +188,7 @@ _DEFAULT_TIMEOUT = 5.0
 _MAX_STEPS = 32
 _EXAMPLES = {
     **{k: {"run_id": "audit_1"} for k in _TASK_TOOLS},
+    "quality_regression": {"cases": [{"tool": "asset_check", "expect": "PASS"}]},
     "animation_check": {"format": "GLB", "receiver_fps": 30, "rules": {"max_receiver_collisions": 0}},
     "rig_check": {"rules": {"unit_system": "METRIC", "unit_scale": 1, "max_depth": 64}},
     "asset_check": {"rules": {"max_triangles": 5000, "max_slots": 4, "max_mesh_objects": 1}},
@@ -387,7 +389,11 @@ def help(tool):
             "rule_groups": deepcopy(_QUALITY_RULES[tool]),
             "statuses": ["EMPTY", "PASS", "FAIL"]}
            if tool in _QUALITY_RULES else {}),
-        "requires": ("当前场景动作、NLA 及已注册交换入口，只读" if tool == "animation_check"
+        **({"writes_files": False, "advances_time": False, "max_cases": _regression.MAX_CASES,
+            "allowed_checks": list(_regression.TOOLS), "expected": list(_regression.VERDICTS),
+            "statuses": ["MATCH", "MISMATCH"]} if tool == "quality_regression" else {}),
+        "requires": ("当前场景，只读重跑质量检查，不创建或重开样例" if tool == "quality_regression"
+                     else "当前场景动作、NLA 及已注册交换入口，只读" if tool == "animation_check"
                      else "当前场景原始网格与静止骨架，建议对象模式" if tool == "rig_check"
                      else "当前场景原始网格，对象模式，按全文件有效槽统计材质使用者" if tool == "asset_check"
                      else "Blender 主线程，同一进程及模块。窗口定时器或后台逐步推进" if tool in _TASK_TOOLS

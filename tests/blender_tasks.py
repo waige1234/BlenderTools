@@ -77,6 +77,15 @@ def common(report):
     yield from task(report, "anim_quality", [animation, empty], "SUCCEEDED")
     absent = dict(tool="animation_check", args=dict(uid=2**40))
     yield from task(report, "anim_missing", [animation, absent, empty], "FAILED")
+    cases = [dict(tool="asset_check"), dict(tool="rig_check", expect="FAIL", violations=dict(binding=1)),
+             dict(tool="animation_check", expect="EMPTY")]
+    combined = dict(tool="quality_regression", args=dict(cases=cases))
+    pieces = [dict(tool="quality_regression", args=dict(cases=[case])) for case in cases]
+    yield from task(report, "regression", [combined, dict(tool="quality_regression")], "SUCCEEDED")
+    yield from task(report, "reg_cancel", pieces*3, "CANCELLED", stop=True)
+    yield from task(report, "reg_timeout", pieces, "TIMED_OUT", budget=1e-9)
+    invalid = dict(tool="quality_regression", args=dict(cases=[cases[0], absent]))
+    yield from task(report, "reg_failure", [combined, invalid, pieces[2]], "FAILED")
     check(before == fx.snapshot(), "task mutated host")
 
 

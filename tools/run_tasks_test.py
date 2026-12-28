@@ -69,6 +69,19 @@ def _host(path, mode):
                 and checks[0]["metrics"]["bindings"] == 0 and checks[1]["passed"] is None
                 and missing["task"]["failed_index"] == 1 and missing["task"]["error"]["code"] == "NOT_FOUND"
                 and missing["total"] == 1 and missing["items"][0]["data"] == checks[0], "animation verdict")
+    if "regression" in cases:
+        expected.update(regression="SUCCEEDED", reg_cancel="CANCELLED", reg_timeout="TIMED_OUT",
+                        reg_failure="FAILED")
+        positive, negative = [item["data"] for item in cases["regression"]["items"]]
+        error = cases["reg_failure"]["task"]["error"]
+        require(positive["matched"] and positive["status"] == "MATCH"
+                and [x["actual"] for x in positive["items"]] == ["PASS", "FAIL", "EMPTY"]
+                and negative["status"] == "MISMATCH" and negative["mismatches"] == [1, 2]
+                and 0 < cases["reg_cancel"]["total"] < 9 and cases["reg_timeout"]["total"] == 0
+                and cases["reg_timeout"]["task"]["deadline_reached"]
+                and error["code"] == "NOT_FOUND" and error["details"]["case_index"] == 1
+                and cases["reg_failure"]["task"]["failed_index"] == 1
+                and cases["reg_failure"]["items"] == cases["regression"]["items"][:1], "regression cases")
     require(cases.keys() == expected.keys(), "cases")
     for key, state in expected.items():
         _case(key, cases[key], mode, state)
