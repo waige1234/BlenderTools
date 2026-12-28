@@ -17,7 +17,7 @@ else:
     from delivery_metrics import require
 
 
-ROOT_FILES = {".gitignore", ".gitattributes", "README.md", "DEVELOPMENT_PLAN.md"}
+ROOT_FILES = {".gitignore", ".gitattributes", "README.md", "DEVELOPMENT_PLAN.md", "LICENSE"}
 DOCUMENTS = {"BlenderTools/README.md", "tests/README.md", "Extensions/README.md"}
 PRIVATE = {"agents.md", "blender_memory.md", "blendertools_handoff.md", "tool_library_experience.md"}
 HOST = {"bpy", "bmesh"}
@@ -35,7 +35,7 @@ def classify(name):
     parts = name.split("/")
     require(len(parts) <= 2 and parts[-1].casefold() not in PRIVATE, "private or nested file")
     if name in ROOT_FILES or name in DOCUMENTS:
-        return "metadata" if name.startswith(".") else "documentation"
+        return "metadata" if name.startswith(".") or name == "LICENSE" else "documentation"
     if len(parts) == 2:
         area, filename = parts
         if area == "docs" and re.fullmatch(r"[A-Za-z0-9_-]+\.md", filename):

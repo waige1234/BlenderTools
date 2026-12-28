@@ -32,6 +32,14 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.manifest["development_imports"]["tools"], ["unreal"])
         self.assertEqual(self.manifest["counts"]["runtime"], 3)
 
+    def test_public_license_is_not_runtime_code(self):
+        files = dict(self.files, LICENSE=b"License text")
+        manifest = scope.inventory(files)
+        self.assertEqual(manifest["files"]["LICENSE"]["role"], "metadata")
+        self.assertEqual(manifest["counts"]["runtime"], self.manifest["counts"]["runtime"])
+        with self.assertRaises(ValueError):
+            scope.classify("BlenderTools/LICENSE")
+
     def test_bad_names(self):
         for name in (".local/raw.py", "BlenderTools/../secret.py", "docs/BLENDER_MEMORY.md",
                      "BlenderTools/aux.py", "BlenderTools/.env", "a.blend", "tools/a.py:extra",

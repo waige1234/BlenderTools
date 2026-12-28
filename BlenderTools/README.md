@@ -1,8 +1,10 @@
 # BlenderTools 查询、建模与恢复
 
+[下载与第一次运行](../README.md) · [English](../docs/README_EN.md) · [GPL-3.0-or-later](../LICENSE)
+
 ## 离线发现与加载
 
-在含本包的仓库根目录或解压 `runtime.zip` 后的父目录（可直接看到 `BlenderTools/__init__.py`）运行普通 Python。不需要安装 `bpy`。运行包仅含代码，开发命令和文档保留在源码仓库。
+在含本包的仓库根目录或解压 `runtime.zip` 后的父目录（可直接看到 `BlenderTools/__init__.py`）运行普通 Python。不需要安装 `bpy`。内部审计生成的运行包仅含代码。公开下载请使用包含许可、文档和示例的完整仓库 ZIP。
 
 ```python
 import BlenderTools as bt

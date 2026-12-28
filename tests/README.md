@@ -1,5 +1,7 @@
 # 验收与回归计划
 
+首次使用先从[仓库首页](../README.md)运行[只读示例](../tools/quickstart.py)。下文的宿主测试需要独立工厂进程，有些会临时写入、切换模式、保存和重开样例。请勿将用户工程或已有输出目录用作验收目录。
+
 [清单比较](test_audit_catalog.py)、[公共入口](test_api.py)、[查询语义](test_queries.py)、[来源与临时资源](test_geometry.py)、[拓扑](test_topology.py)、[UV](test_uv.py)和[验收目录保护](test_runner.py)均可离线验证。普通 Python 在仓库根目录执行，无需安装 Blender 或连接服务。
 
 ```sh

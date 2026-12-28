@@ -1,0 +1,71 @@
+# BlenderTools
+
+**Check what reaches the screen or the exporter.** BlenderTools is a Python library for Blender artists, technical artists and pipeline developers. Compare a source mesh with its evaluated geometry, trace shared data, validate skinning and animation, and inspect export settings before delivery.
+
+[Download ZIP](https://github.com/waige1234/BlenderTools/archive/refs/heads/main.zip) · [中文首页](../README.md) · [API guide in Chinese](../BlenderTools/README.md) · [Issues](https://github.com/waige1234/BlenderTools/issues)
+
+Tested on Windows with Blender 5.1.2 and, for offline discovery, Python 3.12.3. The library uses Python's standard library and Blender's bundled APIs. No pip dependencies, AI account or MCP server are needed for the quick start. The package adds no UI panel. The reference guide and most help text are in Chinese.
+
+## Try it on a factory cube
+
+1. [Download the ZIP](https://github.com/waige1234/BlenderTools/archive/refs/heads/main.zip) and extract it. Alternatively, run `git clone https://github.com/waige1234/BlenderTools.git`.
+2. Open PowerShell in the directory containing `README.md`, `tools` and the inner `BlenderTools` folder.
+3. Adjust the executable path and run the [read-only example](../tools/quickstart.py).
+
+```powershell
+$blender = "$env:ProgramFiles\Blender Foundation\Blender 5.1\blender.exe"
+& $blender --background --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python tools/quickstart.py
+```
+
+Look for the line starting with `BlenderTools`. Both `ORIGINAL` and `EVALUATED` should report **8 vertices, 6 polygons and 12 triangles** for the default cube. The command uses a separate Blender process without opening your project.
+
+## Inspect your own mesh
+
+Open a copy of your file. In Object Mode, make a mesh active. In **Scripting → Text Editor → New**, paste the snippet, set `root` to the extracted directory and click **Run Script**. On Windows, open **Window → Toggle System Console** to see the results.
+
+```python
+from pathlib import Path
+import sys
+
+root = Path.home() / "Downloads" / "BlenderTools-main"
+entry = root / "BlenderTools" / "__init__.py"
+if not entry.is_file():
+    raise FileNotFoundError(entry)
+sys.path.insert(0, str(root))
+try:
+    import BlenderTools as bt
+finally:
+    sys.path.pop(0)
+if not entry.samefile(bt.__file__):
+    raise RuntimeError("A different BlenderTools is loaded. Start a fresh session.")
+
+print(bt.objects(type="MESH", limit=5, fields=["name", "uid", "data_uid"]))
+print(bt.batch([
+    {"tool": "mesh", "args": {"source": source, "fields": ["source", "triangles", "shared"]}}
+    for source in ("ORIGINAL", "EVALUATED")
+]))
+```
+
+Compare the triangle counts to see the impact of modifiers. `shared` refers to the original mesh. In Edit Mode use `source="EDIT"` for the live BMesh. Object UIDs are session-specific. Refresh them after reopening a file.
+
+For offline help, run these commands in the repository root with regular Python. A `NO_HOST` error for a scene query means it needs Blender.
+
+```sh
+python -B -X utf8 -m BlenderTools catalog mesh
+python -B -X utf8 -m BlenderTools help plan_weld
+```
+
+## Where it helps
+
+- **Recurring scripts.** Pick fields, page through objects and compare source, edit and evaluated geometry. Use direct `bpy` when you need lower-level control.
+- **MCP workflows.** A bridge such as [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) connects your assistant to Blender. BlenderTools gives it reusable checks and per-step results. In a [local benchmark](PHASE_TEN_DELIVERY.md#交互往返), three requests took 758.5 ms in total at the median. One batch took 254 ms, with a larger response. A hand-written single request took 256 ms. The benefit came from fewer round trips.
+- **Asset delivery.** For workflows that go beyond [pre-export FBX checks](https://github.com/HugoMontanes/Blender_Asset_Validator), use `asset_check`, `rig_check`, `animation_check`, `plan_export` and `plan_animation_export` to inspect meshes, skinning, action slots, NLA timing and export risks for FBX, glTF, GLB and USD. Check results in the target application before shipping.
+- **Controlled edits.** All 37 preflights are read-only. Seven return reports only. The other 30 name the execution and recovery tools in `bt.help(...)`. See the [workflow table](MAINTENANCE_01.md). A successful call can still report a blocked plan or a failed quality check. Batch calls only accept queries and preflights.
+
+Back up your file and test edits on a disposable copy. Even a preview can mark a file dirty. A retained `model` edit uses `data.recovery` as the `token` for `restore_model`. Other operations may require a complete receipt. Keep the same process and module loaded. Check conflicts and actual state before retrying a timed-out operation.
+
+[Testing guide](../tests/README.md) · [Validation scope](PROJECT_ACCEPTANCE.md) · [Report an issue](https://github.com/waige1234/BlenderTools/issues). Include your Blender version, OS, mode, expected outcome and a minimal example without private assets or credentials.
+
+## License
+
+[GNU GPL version 3 or any later version](../LICENSE) (`GPL-3.0-or-later`). Independent community project, unaffiliated with the Blender Foundation.
