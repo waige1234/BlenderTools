@@ -4,6 +4,8 @@
 
 **[项目整体验收](docs/PROJECT_ACCEPTANCE.md)已在限定范围内通过。** 本地标签 `acceptance-5f5f06f` 固定受测版本。适用范围为 Windows 上 Blender 5.1.2 的本机 Python 工具库和独立副本工作流。交接外部角色前须核对接收端采样及形变误差。
 
+**[首轮维护](docs/MAINTENANCE_01.md)** 已补齐 20 个早期预检。用 `python -B -X utf8 -m BlenderTools help plan_clip_exchange` 查看执行入口、完整回执路径和恢复参数。37 项预检中 30 项有后续执行工具，7 项仅供检查。
+
 **第十阶段已在 Windows / Blender 5.1.2 的实测范围内收尾。** [三批复核](docs/PHASE_TEN_REVIEW.md)关联 129 个入口的声明、调用、恢复与交付证据。[项目整体验收前置检查](docs/PROJECT_ACCEPTANCE_PREREQUISITES.md)列出下一轮需重测的路径。可按[维护步骤](tests/README.md#第十阶段收尾复核)复查当前版本。
 
 **第十阶段第三批已完成[干净副本与交付审计](docs/PHASE_TEN_DELIVERY.md)。** [生成与复核命令](tests/README.md#第十阶段交付审计)可从本地 Git 树提取仅含 Python 源码的运行包。普通 Python 可离线查看帮助，Blender 中可按[最短示例](BlenderTools/README.md#最短只读示例)查询。实测合并请求减少往返，也会增加批次状态字段。当前没有发布或安装扩展。

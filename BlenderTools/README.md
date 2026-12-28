@@ -57,7 +57,9 @@ result = bt.batch([{"tool": "scene"}, {"tool": "objects"}, {"tool": "mesh"}])
 
 ## 工作流与版本复核
 
-当前版本有 37 个只读预检，其中 7 个仅提供报告。部分早期帮助省略 `execute`，可按[工作流清单](../docs/PHASE_TEN_REVIEW.md#预检与执行)和[复核命令](../tests/README.md#第十阶段收尾复核)查询对应入口。读取预检成功后还要核对业务状态、目标和阻止原因。不要自动派发写入或重用历史凭据。
+全部 37 个只读预检都可离线查询[执行与恢复路径](../docs/MAINTENANCE_01.md)。30 个提供 `execute` 与 `restore`，另 7 个只出报告，两项均为 `None`。用 `bt.help("plan_weld")` 或 `python -B -X utf8 -m BlenderTools help plan_weld` 查看。旧版缺字段时应回查该版本的工作流。
+
+`restore_from` 从执行返回的最外层定位凭据，`restore_arg` 是恢复工具的关键字参数。注意区分 `data.recovery`、`data.token`、`data.receipt` 和冲突时才可能提供的 `error.details.recovery`。先读 `recovery_notes` 及执行工具的帮助，确认目标、模式、影响范围、阻止原因和附加参数。拿到执行入口不代表计划就绪。禁止自动派发写入、重放超时请求或跨会话复用凭据。
 
 ## 兼容性审计
 

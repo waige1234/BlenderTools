@@ -20,6 +20,55 @@ def digest(value):
     return sha256(json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
 
 
+# 独立于包内帮助的人工审定工作流。必须同时匹配执行、恢复和凭据来源。
+REPORTS = {"plan_"+k for k in ("retarget", "animation_export", "export", "bake",
+                               "cache_impact", "cache_invalidation", "cache_playback")}
+MODEL = {"plan_"+k for k in (
+    "move boolean bevel single_user weld uv_transform material_edit texture_edit udim_edit "
+    "compositor_edit geometry_input_edit curve_edit sculpt_edit weight_edit shape_edit pose_edit "
+    "constraint_edit keyframe_edit nla_edit retarget_transfer support_edit adaptive_support support_ik"
+).split()}
+EXECUTORS = dict.fromkeys(MODEL, "model")
+EXECUTORS.update(plan_cache_repair="repair_cache_copy", plan_bake_execution="bake",
+                 plan_render_still="render_still", plan_render_sequence="render_sequence",
+                 plan_viewport="apply_viewport", plan_clip_exchange="export_clips", plan_clip_conform="conform_clip")
+
+RECOVERY = {
+    "model": ("restore_model", "token", "data.recovery"),
+    "export_clips": ("restore_exchange", "receipt", "data.receipt"),
+    "conform_clip": ("restore_clip", "token", "data.token"),
+    "repair_cache_copy": ("restore_cache_copy", "token", "data.recovery"),
+    "apply_viewport": ("restore_viewport", "token", "data.recovery"),
+    "render_still": ("restore_still", "token", "error.details.recovery"),
+    "render_sequence": ("restore_sequence", "token", "error.details.recovery"),
+    "bake": ("restore_bake", "token", "error.details.recovery"),
+}
+
+
+def valid_route(name, doc):
+    """核对工作流、恢复凭据和参数。报告须显式声明空入口。"""
+    fields = ("execute", "restore", "restore_arg", "restore_from")
+    notes = doc.get("recovery_notes")
+    if not all(k in doc for k in fields) or not isinstance(notes, str) or not notes.strip():
+        return False
+    actual = tuple(doc[k] for k in fields)
+    if name in REPORTS:
+        return actual == (None, None, None, None)
+    target = EXECUTORS.get(name)
+    if target not in RECOVERY or actual != (target, *RECOVERY[target]):
+        return False
+    return (target in bt.WRITES and "plan" in inspect.signature(bt.WRITES[target]).parameters
+            and doc["restore"] in bt.WRITES
+            and doc["restore_arg"] in inspect.signature(bt.WRITES[doc["restore"]]).parameters)
+
+
+def route_row(doc):
+    """保留独立清单的预期值和帮助的实际声明，便于离线及实机对照。"""
+    return dict(workflow=EXECUTORS.get(doc["name"]), declared=doc["execute"], restore=doc["restore"],
+                restore_arg=doc["restore_arg"], restore_from=doc["restore_from"],
+                recovery_notes=doc["recovery_notes"])
+
+
 def declarations():
     """逐项核对注册、签名、示例参数与读写限制。此处不运行示例。"""
     catalog = bt.catalog()
@@ -27,6 +76,8 @@ def declarations():
     require(len(names) == len(set(names)) and set(names) == set(bt.QUERIES) | set(bt.WRITES)
             and not bt.QUERIES.keys() & bt.WRITES.keys()
             and set(bt.__all__) == set(names) | {"batch", "catalog", "call", "help"}, "registry")
+    require({k for k in names if k.startswith("plan_")} == REPORTS | EXECUTORS.keys()
+            and REPORTS.isdisjoint(EXECUTORS) and set(EXECUTORS.values()) == RECOVERY.keys(), "workflow registry")
     allowed = bt.help("start_task")["allowed_steps"]
     require(len(set(allowed)) == len(allowed) and set(allowed) <= bt.QUERIES.keys(), "task steps")
     entries = {}
@@ -48,6 +99,8 @@ def declarations():
                 and set(doc["default_fields"]) <= set(doc["fields"]), "metadata "+name)
         for key in ("execute", "restore"):
             require(doc.get(key) is None or doc[key] in bt.WRITES, "invalid "+key+" "+name)
+        if name.startswith("plan_"):
+            require(readonly and valid_route(name, doc), "invalid workflow "+name)
         args = example["args"]
         signature.bind(**args)
         inspect.signature(fn).bind(**args)
@@ -152,6 +205,8 @@ def matrix(entries, samples, resolved):
         state = "WRITE_SKIPPED" if not spec["read_only"] else "TEMPLATE" if spec["template"] else "NOT_RUN"
         rows[k] = dict(spec, factory=samples.get(k, dict(result=state)),
                        fixture=resolved.get(k, dict(result="NOT_RUN")))
+        if k.startswith("plan_"):
+            rows[k].update(route_row(bt.help(k)))
     return rows
 
 

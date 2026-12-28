@@ -376,14 +376,81 @@ def catalog(query=None):
             for name, fn in _TOOLS.items() if text in (name + " " + (fn.__doc__ or "")).casefold()]
 
 
+# 仅描述离线工作流。执行与恢复仍须由调用方分别显式请求。
+# 执行入口、恢复入口、恢复参数、凭据在执行结果中的路径、使用边界。
+_PLAN_ROUTES = dict.fromkeys(PLANNERS, (
+    "model", "restore_model", "token", "data.recovery",
+    "默认临时写入后恢复，可能标脏文件。keep=True 保留修改，恢复不重置脏标记。",
+))
+_PLAN_ROUTES.update(
+    plan_clip_exchange=(
+        "export_clips", "restore_exchange", "receipt", "data.receipt",
+        "另传新目录绝对路径 output。默认核验后清理。keep=True 保留文件，凭完整回执清理整包。",
+    ),
+    plan_clip_conform=(
+        "conform_clip", "restore_clip", "token", "data.token",
+        "默认试写后恢复。keep=True 保留接收端调整，凭一次性令牌恢复角色、动作和帧率。",
+    ),
+    plan_cache_repair=(
+        "repair_cache_copy", "restore_cache_copy", "token", "data.recovery",
+        "仅修复新副本。关闭使用副本的宿主后恢复副本，complete 为假时禁止回放。",
+    ),
+    plan_viewport=(
+        "apply_viewport", "restore_viewport", "token", "data.recovery",
+        "只调整视口，需在原窗口显式恢复取景。",
+    ),
+    plan_bake_execution=(
+        "bake", "restore_bake", "token", "error.details.recovery",
+        "窗口 RUNNING 用 finish_bake 收尾。自动恢复冲突时仅恢复现场，补交另用 resume_bake 和 resume。",
+    ),
+    plan_render_still=(
+        "render_still", "restore_still", "token", "error.details.recovery",
+        "自动恢复。仅在恢复冲突且返回凭据时恢复现场，不重渲或撤销已交付文件。",
+    ),
+    plan_render_sequence=(
+        "render_sequence", "restore_sequence", "token", "error.details.recovery",
+        "自动恢复。恢复冲突时仅恢复现场、帧和相机。续渲须携 resume 重新预检，保留已交付帧。",
+    ),
+)
+_REPORT_ONLY = {"plan_retarget", "plan_export", "plan_animation_export", "plan_bake",
+                "plan_cache_impact", "plan_cache_invalidation", "plan_cache_playback"}
+
+
+# 保留关联查询和写工具原有的导航字段，不反向推断可执行预检。
+_RELATED = {
+    **dict.fromkeys(("bake", "finish_bake", "restore_bake", "resume_bake"), "plan_bake_execution"),
+    **dict.fromkeys(("viewports", "apply_viewport", "restore_viewport"), "plan_viewport"),
+    **dict.fromkeys(("render_still", "restore_still"), "plan_render_still"),
+    **dict.fromkeys(("render_sequence", "restore_sequence"), "plan_render_sequence"),
+}
+
+
+def _workflow_help(tool):
+    if tool in _RELATED:
+        execute, restore = _PLAN_ROUTES[_RELATED[tool]][:2]
+        return dict(execute=execute, restore=restore)
+    if tool in _PACKAGE_TOOLS and not tool.startswith("plan_"):
+        restore = _PLAN_ROUTES["plan_cache_repair"][1] if tool == "repair_cache_copy" else None
+        return dict(execute=None, restore=restore)
+    if tool in _REPORT_ONLY:
+        return dict(execute=None, restore=None, restore_arg=None, restore_from=None,
+                    recovery_notes="仅出报告，无执行或恢复入口。")
+    if tool not in _PLAN_ROUTES:
+        return {}
+    execute, restore, arg, source, notes = _PLAN_ROUTES[tool]
+    return dict(execute=execute, restore=restore, restore_arg=arg, restore_from=source,
+                recovery_notes=notes+" 原进程同一模块内恢复，先核对冲突，不自动重试。")
+
+
 def help(tool):
-    """离线获取单项签名、使用条件、可选字段、示例和时限。"""
+    """离线获取签名、使用条件、可选字段、示例、时限及预检的执行和恢复路径。"""
     if not isinstance(tool, str) or tool not in _TOOLS:
         return _error("UNKNOWN_TOOL", "请使用 catalog 中的工具名。")
     fn = _TOOLS[tool]
     return {
         "name": tool, "signature": tool + str(_signature(fn)), "read_only": tool not in WRITES,
         "batch": tool not in WRITES,
+        **_workflow_help(tool),
         **({"writes_files": False, "advances_time": False, "allowed_steps": list(_tasks.ALLOWED),
             "max_steps": 32, "max_result_bytes": _tasks.MAX_BYTES, "max_records": _tasks.MAX_RECORDS}
            if tool in _TASK_TOOLS else {}),
@@ -489,35 +556,32 @@ def help(tool):
             "plan_export", "exchange_formats", "plan_animation_export", "plan_clip_exchange") else {}),
         **({"writes_files": tool in WRITES} if tool in (
             "plan_clip_exchange", "export_clips", "restore_exchange") else {}),
-        **({"writes_files": False, "max_depth": 8, "execute": "model", "restore": "restore_model"}
+        **({"writes_files": False, "max_depth": 8}
            if tool in ("plan_material_edit", "plan_texture_edit", "plan_udim_edit") else {}),
-        **({"writes_files": False, "execute": "model", "restore": "restore_model", "attribute_domain": "POINT"}
+        **({"writes_files": False, "attribute_domain": "POINT"}
            if tool == "plan_geometry_input_edit" else {}),
         **({"writes_files": False, "renders": False, "execution_creates_directory": True,
-            "max_depth": 8, "execute": "model", "restore": "restore_model"}
+            "max_depth": 8}
            if tool == "plan_compositor_edit" else {}),
         **({"writes_files": tool in ("bake", "finish_bake", "resume_bake"), "bakes": tool == "bake",
-            "execute": "bake", "finish": "finish_bake", "restore": "restore_bake", "resume": "resume_bake",
+            "finish": "finish_bake", "resume": "resume_bake",
             "scope": "ISOLATED_COPY", "max_slots": 32}
            if tool in ("plan_bake_execution", "bake", "finish_bake", "restore_bake", "resume_bake") else {}),
-        **({"writes_files": False, "renders": False, "bakes": False, "execute": None,
+        **({"writes_files": False, "renders": False, "bakes": False,
             "max_slots": 32, "limit": [1, 100], "scope": "ISOLATED_COPY"} if tool == "plan_bake" else {}),
-        **({"writes_files": False, "renders": False, "execute": "apply_viewport",
-            "restore": "restore_viewport", "automatic_restore": False,
+        **({"writes_files": False, "renders": False, "automatic_restore": False,
             "modes": ["LOCAL", "SCENE", "PERSP", "ORTHO"]}
            if tool in ("viewports", "plan_viewport", "apply_viewport", "restore_viewport") else {}),
         **({"writes_files": tool == "render_sequence", "renders": tool == "render_sequence",
-            "execute": "render_sequence", "restore": "restore_sequence", "automatic_restore": True,
+            "automatic_restore": True,
             "max_frames": 32} if tool in ("plan_render_sequence", "render_sequence", "restore_sequence") else {}),
         **({"writes_files": tool == "render_still", "renders": tool == "render_still",
-            "execute": "render_still", "restore": "restore_still", "automatic_restore": True}
+            "automatic_restore": True}
            if tool in ("plan_render_still", "render_still", "restore_still") else {}),
         **({"offline": tool not in ("cache_manifest", "cache_slots_manifest"), "writes_files": tool in WRITES,
-            "bakes": False, "advances_time": False, "max_package_bytes": 67108864,
-            "execute": "repair_cache_copy" if tool == "plan_cache_repair" else None,
-            "restore": "restore_cache_copy" if tool in ("plan_cache_repair", "repair_cache_copy") else None}
+            "bakes": False, "advances_time": False, "max_package_bytes": 67108864}
            if tool in _PACKAGE_TOOLS else {}),
-        **({"writes_files": False, "bakes": False, "advances_time": False, "execute": None,
+        **({"writes_files": False, "bakes": False, "advances_time": False,
             "limit": [1, 100], "max_cache_files": 4096, "max_content_bytes": 67108864}
            if tool in _CACHE_PLANS else {}),
         **({"writes_files": False, "bakes": False, "advances_time": False, "limit": [1, 100]}

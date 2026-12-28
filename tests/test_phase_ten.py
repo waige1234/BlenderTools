@@ -37,10 +37,13 @@ class Coverage(unittest.TestCase):
     def test_workflows(self):
         rows = self.combine()
         self.assertEqual(len(rows), 129)
-        self.assertEqual(sum(bool(row.get("declared")) for row in rows.values()), 10)
+        self.assertEqual(sum(bool(row.get("declared")) for row in rows.values()), 30)
         self.assertEqual(sum(row.get("workflow") is not None for row in rows.values()), 30)
         self.assertEqual(rows["plan_weld"]["workflow"], "model")
-        self.assertIsNone(rows["plan_weld"]["declared"])
+        self.assertEqual(rows["plan_weld"]["declared"], "model")
+        self.assertEqual(rows["plan_weld"]["restore"], "restore_model")
+        self.assertEqual(rows["plan_clip_conform"]["restore_from"], "data.token")
+        self.assertEqual(rows["plan_clip_exchange"]["restore_arg"], "receipt")
         self.assertIsNone(rows["plan_bake"]["workflow"])
         self.assertEqual(rows["plan_bake_execution"]["workflow"], "bake")
         self.assertEqual(rows["restore_bake"]["kind"], "write")
@@ -49,6 +52,21 @@ class Coverage(unittest.TestCase):
     def test_reject_wrong_route(self):
         with patch.dict(review.EXECUTORS, plan_cache_repair="model"), self.assertRaises(ValueError):
             self.combine()
+
+    def test_route_drift(self):
+        original = review.audit.bt.help
+        for name, field, value in (
+                ("plan_weld", "execute", None), ("plan_bevel", "restore", "restore_clip"),
+                ("plan_clip_exchange", "restore_arg", "token"),
+                ("plan_clip_conform", "restore_from", "data.recovery"),
+                ("plan_bake", "execute", "bake"), ("plan_render_sequence", "restore", None)):
+            def changed(tool):
+                doc = original(tool)
+                if tool == name:
+                    doc[field] = value
+                return doc
+            with self.subTest(name=name), patch.object(review.audit.bt, "help", changed), self.assertRaises(ValueError):
+                self.combine()
 
     def test_no_substitution(self):
         self.full["tools"]["restore_bake"]["case"] = "tasks"

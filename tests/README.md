@@ -693,6 +693,12 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 首轮维护复测
+
+先运行 `python -B -X utf8 -W error tools/audit_compatibility.py --details` 核查注册、执行与恢复入口、凭据路径和参数，再按下节复测。对照[工作流](../docs/MAINTENANCE_01.md)核实 37 项，`explicit_routes` 应有 30 项，`legacy_routes` 应为空，`reports` 应有 7 项。用 `--details` 核对每项的 `workflow`、`declared`、`restore`、`restore_from`、`restore_arg` 和 `recovery_notes`。拒绝把缺字段当作只读报告。
+
+跨版本比较请分别在两个独立解释器加载对应源码，逐项对照目录、签名、既有帮助键值、快捷与统一调用。保留本版独立回执，帮助摘要变化时不要覆盖旧记录或跳过版本检查。专项另跑 `tests/blender_curve.py`、`tests/blender_sculpt.py` 的原有工厂测试，覆盖两个早期工作流的默认试写、保留与恢复。
+
 ## 第十阶段收尾复核
 
 [复核器](../tools/review_phase_ten.py)只读取现有证据。先固定可信 Git 树、Python 和宿主构建，核准现场及可用桌面。写入只在新建工厂样例进行。前四条命令按顺序生成新目录，最后一条按原路径复核。父目录必须存在。使用同一源码和构建，中途不要更新运行包或测试脚本。可用 `git write-tree` 或 `git rev-parse "HEAD^{tree}"` 记录开始与结束版本。

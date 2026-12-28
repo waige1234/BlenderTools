@@ -40,6 +40,10 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(rows["scene"]["factory"]["result"], "NOT_RUN")
         self.assertEqual(rows["plan_cache_repair"]["factory"]["result"], "TEMPLATE")
         self.assertEqual(rows["render_still"]["factory"]["result"], "WRITE_SKIPPED")
+        self.assertEqual(rows["plan_weld"]["workflow"], "model")
+        self.assertEqual(rows["plan_weld"]["declared"], "model")
+        self.assertEqual(rows["plan_clip_exchange"]["restore_from"], "data.receipt")
+        self.assertIsNone(rows["plan_bake"]["declared"])
 
     def test_documentation_drift(self):
         real = bt.help
@@ -52,6 +56,41 @@ class AuditTests(unittest.TestCase):
                 return row
             with patch.object(bt, "help", broken), self.assertRaises(RuntimeError):
                 audit.declarations()
+
+    def test_all_plan_links_offline(self):
+        with patch.dict("sys.modules", bpy=None), patch.object(bt, "call", side_effect=AssertionError("ran tool")):
+            for name in audit.REPORTS | audit.EXECUTORS.keys():
+                doc = bt.help(name)
+                self.assertTrue(doc["read_only"] and doc["batch"])
+                self.assertTrue(audit.valid_route(name, doc), name)
+                if name in audit.REPORTS:
+                    self.assertIsNone(doc["execute"])
+                    self.assertIsNone(doc["restore"])
+                else:
+                    for target in (doc["execute"], doc["restore"]):
+                        self.assertFalse(bt.help(target)["batch"])
+                        self.assertFalse(bt.help(target)["read_only"])
+                doc["restore"] = "changed"
+                self.assertNotEqual(bt.help(name)["restore"], "changed")
+
+    def test_missing_or_misleading_links(self):
+        for field in ("execute", "restore", "restore_arg", "restore_from", "recovery_notes"):
+            for name in ("plan_weld", "plan_export", "plan_clip_conform"):
+                doc = bt.help(name)
+                del doc[field]
+                self.assertFalse(audit.valid_route(name, doc), (name, field))
+        self.assertFalse(audit.valid_route("plan_weld", bt.help("plan_export")))
+        self.assertFalse(audit.valid_route("plan_weld", bt.help("plan_clip_conform")))
+        original = bt.help
+
+        def broken(name):
+            doc = original(name)
+            if name == "plan_clip_exchange":
+                doc["restore_from"] = "data.token"
+            return doc
+
+        with patch.object(bt, "help", broken), self.assertRaisesRegex(RuntimeError, "workflow plan_clip_exchange"):
+            audit.declarations()
 
     def test_rejection_and_positive_are_distinct(self):
         expected = {k: code for code, names in audit.EXPECTED.items() for k in names.split()}

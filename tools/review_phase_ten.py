@@ -15,20 +15,7 @@ from tools import audit_compatibility as audit, audit_delivery, run_conflicts_te
 from tools.audit_catalog import compare, read_catalog
 from tools.delivery_metrics import digest, require
 from tools.run_material_test import read
-
-
-# 人工审定的工作流。没有 execute 字段的早期帮助不能一律当作只出报告。
-REPORTS = {"plan_"+k for k in ("retarget", "animation_export", "export", "bake",
-                               "cache_impact", "cache_invalidation", "cache_playback")}
-MODEL = {"plan_"+k for k in (
-    "move boolean bevel single_user weld uv_transform material_edit texture_edit udim_edit "
-    "compositor_edit geometry_input_edit curve_edit sculpt_edit weight_edit shape_edit pose_edit "
-    "constraint_edit keyframe_edit nla_edit retarget_transfer support_edit adaptive_support support_ik"
-).split()}
-EXECUTORS = dict.fromkeys(MODEL, "model")
-EXECUTORS.update(plan_cache_repair="repair_cache_copy", plan_bake_execution="bake",
-                 plan_render_still="render_still", plan_render_sequence="render_sequence",
-                 plan_viewport="apply_viewport", plan_clip_exchange="export_clips", plan_clip_conform="conform_clip")
+from tools.audit_compatibility import EXECUTORS, MODEL, REPORTS
 
 
 def routes(entries):
@@ -38,9 +25,10 @@ def routes(entries):
     for name in sorted(plans):
         target = EXECUTORS.get(name)
         doc = audit.bt.help(name)
-        require(entries[name]["read_only"] and doc.get("execute") in (None, target)
-                and (not target or target in entries and not entries[target]["read_only"]), "plan route "+name)
-        result[name] = dict(workflow=target, declared=doc.get("execute"))
+        require(entries[name]["read_only"] and audit.valid_route(name, doc)
+                and all(k in entries and not entries[k]["read_only"] for k in (target, doc["restore"]) if k),
+                "plan route "+name)
+        result[name] = audit.route_row(doc)
     return result
 
 
