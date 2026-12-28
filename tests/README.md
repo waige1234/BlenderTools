@@ -693,6 +693,29 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第十阶段兼容性审计
+
+从仓库根目录执行。实机命令的最后一级输出目录必须全新，父目录已存在。使用本次授权的 Blender 可执行文件和私有路径。独立工厂进程关闭自动执行，使用隔离配置、临时目录和自建副本。
+
+```powershell
+python -B -X utf8 -W error tools/audit_compatibility.py
+python -B -X utf8 -W error tools/audit_compatibility.py --blender "路径/blender.exe" "私有目录/audit1"
+python -B -X utf8 -W error tools/audit_compatibility.py --review "私有目录/audit1" --details
+python -B -X utf8 -W error -m unittest discover -s tests -p test_compatibility.py
+```
+
+[审计器](../tools/audit_compatibility.py)无参数时只检查声明。`--details` 增加逐项结果，`factory` 为原示例，`fixture` 为解析实际标识后的补充调用。`WRITE_SKIPPED`、`TEMPLATE`、`NOT_RUN` 均未执行对应调用。`OK` 仍需看 `ready` 与业务判定。复核会比对当前声明摘要，历史证据需配套源码。[工厂样例](blender_compatibility.py)核对已测构建的行为，出现差异须调查日志和回执，不能据此自动认定其他版本不可用。
+
+## 第九阶段收尾复核
+
+```powershell
+python -B -X utf8 -W error tools/review_phase_nine.py "任务目录" "资产目录" "角色目录" "动画目录" "回归目录"
+python -B -X utf8 -W error tools/run_conflicts_test.py --blender "路径/blender.exe" "私有目录/guard1"
+python -B -X utf8 -W error tools/run_conflicts_test.py --review "私有目录/guard1"
+```
+
+[五批复核](../tools/review_phase_nine.py)读取每批两轮完整证据。默认资产批使用正式留存的 full2、full3，其他批使用 full1、full2。新建资产两轮从 full1 起时加 `--assets-start 1`。另用[冲突样例](blender_conflicts.py)与[复核器](../tools/run_conflicts_test.py)核对操作符失败、共享引用、局部恢复及重开，详见[收尾结论](../docs/PHASE_NINE_REVIEW.md)。
+
 ## 第九阶段自动回归
 
 先在仓库根目录离线运行 [test_regression.py](test_regression.py)。实机运行时将示例中的可执行文件和目录换成实际路径，父目录须已存在，最后一级必须全新。每轮保留独立证据。完整运行会启动五个工厂后台进程和一个工厂窗口，按顺序执行。

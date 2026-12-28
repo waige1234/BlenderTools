@@ -2,7 +2,9 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
-**第九阶段第五批已完成[自动回归](docs/PHASE_NINE_REGRESSION.md)。** [quality_regression](BlenderTools/README.md#自动回归) 在同一场景逐项核对资产、角色与动画检查预期。[独立运行器](tests/README.md#第九阶段自动回归) 重建样例，验证任务状态、恢复和文件重开，支持离线复核。
+**第十阶段已开始，首批完成[兼容性审计](docs/PHASE_TEN_COMPATIBILITY.md)。** [第九阶段五批复核](docs/PHASE_NINE_REVIEW.md)及[进入检查](docs/PHASE_TEN_PREREQUISITES.md)通过。[compatibility](BlenderTools/README.md#兼容性审计) 只读探测当前构建，配合[离线声明与实机核查](tests/README.md#第十阶段兼容性审计)区分接口注册、上下文限制及实际读数。
+
+第九阶段第五批已完成[自动回归](docs/PHASE_NINE_REGRESSION.md)。 [quality_regression](BlenderTools/README.md#自动回归) 在同一场景逐项核对资产、角色与动画检查预期。[独立运行器](tests/README.md#第九阶段自动回归) 重建样例，验证任务状态、恢复和文件重开，支持离线复核。
 
 第九阶段第四批已完成[动画质量与交换约束检查](docs/PHASE_NINE_ANIMATION_CHECK.md)。 [animation_check](BlenderTools/README.md#动画质量与交换约束检查) 按实际绑定槽检查动画曲线，反算普通 NLA 条带的场景时刻，区分导出采样遗漏和接收帧取整冲突。
 

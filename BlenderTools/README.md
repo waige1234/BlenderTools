@@ -35,6 +35,31 @@ result = bt.scene()
 
 模块在当前进程缓存，示例不改启动文件。开发期间新加文件若已存在却无法导入，先核对包路径、已加载子模块和该目录的导入缓存。刷新查找器只能重新发现文件，已加载的源码应在干净会话复测。通过 Blender MCP 使用时先查已有专用摘要，需补查时再用 `execute_blender_code`。每次独立请求重新 `import BlenderTools as bt`，将字典赋给 `result`，多项结果用字典包装。
 
+## 兼容性审计
+
+在 Blender 主线程运行 `bt.compatibility()`，当前场景需要有视图层。查询不切换模式，不启用插件，不执行操作符。可放在只读 `batch` 中。
+
+```python
+import BlenderTools as bt
+
+reply = bt.compatibility()
+if reply["ok"]:
+    host = reply["data"]
+    print(host["version"], host["build"], host["background"], host["mode"])
+    print(host["rna"], host["unavailable"], host["context_blocked"])
+    for op in host["operators"]:
+        if op["missing"] or op["incompatible"] or op["dynamic"]:
+            print(op["name"], op["missing"], op["incompatible"], op["dynamic"])
+else:
+    print(reply["error"])
+```
+
+- `reference_match` 仅比较版本号及构建哈希。当前拿 Blender 5.1.2 的已测构建作对照。其他版本需重新验证。
+- `rna` 检查代表性字段是否存在及其类型。`operators` 核对注册、当前 `poll()` 和部分参数。`formats` 分别保留四格式的阻止原因与动态选项，GLTF、GLB 共用操作符。
+- 缺失和类型不符应先定位构建差异。上下文受限时核准活动对象、模式及缓存归属。动态枚举与实际写入效果需在独立样例核查。相机活动时即使 `mode_set.poll()` 通过，进入编辑模式仍可能失败。
+
+普通 Python 使用[审计命令](../tests/README.md#第十阶段兼容性审计)核对目录、签名、帮助、示例、读写边界和任务白名单。[实测记录](../docs/PHASE_TEN_COMPATIBILITY.md)区分声明核对、示例拒绝、实际读数和未运行项目。
+
 ## 自动回归
 
 `quality_regression` 在当前场景只读重跑三类质量检查。默认按资产、角色、动画顺序各查一次，均预期 `PASS`。静态资产可只选所需项目。需要构造样例、改动后还原、重开文件或启动独立窗口时，用[独立运行器](../tests/README.md#第九阶段自动回归)。
