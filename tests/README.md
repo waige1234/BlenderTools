@@ -693,6 +693,21 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第十阶段交付审计
+
+在可信的完整 Git 工作区根目录用普通 Python 运行。输出目录的父目录要已存在，生成时目标目录必须不存在。默认取本地 `HEAD`，未提交的候选版用 `--staged` 读取暂存树并在复核时使用同一树。审计器本身从当前工作区加载。请先确认审计代码与目标版本一致。
+
+```text
+python -B -X utf8 -W error tools/audit_delivery.py <new-offline-folder>
+python -B -X utf8 -W error tools/audit_delivery.py --blender <blender-executable> <new-host-folder>
+python -B -X utf8 -W error tools/audit_delivery.py --review <existing-folder>
+python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py"
+```
+
+第一条只做清单、打包、禁用 site 的离线调用与帮助核对，返回 `OFFLINE_ONLY`。第二条另启两个隔离的工厂后台进程，在临时副本中增加共享使用者、重开并复验基线，完成时返回 `VERIFIED`。同时查看每个宿主的 `reference_match`。第三条按相同 Git 树只读复核产物、离线记录和已有宿主读数，重新计算样本统计，不启动 Blender。最后一条全量测试在工作区及解出的完整 Git 归档中各跑一次。交互 MCP 另行核对实例后测量，不随命令自动连接。
+
+只取 `runtime.zip` 作为本地候选运行包。旁边的 `runtime/` 留作逐文件比对，使用时另解压一份。保留原目录的清单、结果、日志和工厂基线用于复核。失败后先查已有记录，在新目录重新验收。见[依赖、样本和实测结果](../docs/PHASE_TEN_DELIVERY.md)及[边界测试](test_delivery.py)。
+
 ## 第十阶段专项覆盖
 
 [运行器](../tools/run_coverage.py)提供离线清单、完整实测和只读复核。先核准 Blender 可执行文件及可用桌面。实机输出父目录须存在，最后一级须全新。脚本不会打开用户作品。

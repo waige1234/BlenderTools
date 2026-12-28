@@ -2,6 +2,8 @@
 
 面向 Blender 5.1 的自动化工具库项目。目标是用简短调用完成重复的模型检查、骨骼动画处理和跨软件交换，同时让调用者核对修改范围、数据精度与恢复情况。
 
+**第十阶段第三批已完成[干净副本与交付审计](docs/PHASE_TEN_DELIVERY.md)。** [生成与复核命令](tests/README.md#第十阶段交付审计)可从本地 Git 树提取仅含 Python 源码的运行包。普通 Python 可离线查看帮助，Blender 中可按[最短示例](BlenderTools/README.md#最短只读示例)查询。实测合并请求减少往返，也会增加批次状态字段。当前没有发布或安装扩展。
+
 **第十阶段第二批已完成[正向样例与写入恢复核查](docs/PHASE_TEN_COVERAGE.md)。** [专项运行器](tests/README.md#第十阶段专项覆盖)重建节点、动画、缓存、任务与交付样例，逐项核对 28 个原先仅验证拒绝的入口、9 个只读模板和 22 个写入及状态入口。
 
 第十阶段已开始，首批完成[兼容性审计](docs/PHASE_TEN_COMPATIBILITY.md)。 [第九阶段五批复核](docs/PHASE_NINE_REVIEW.md)及[进入检查](docs/PHASE_TEN_PREREQUISITES.md)通过。[compatibility](BlenderTools/README.md#兼容性审计) 只读探测当前构建，配合[离线声明与实机核查](tests/README.md#第十阶段兼容性审计)区分接口注册、上下文限制及实际读数。

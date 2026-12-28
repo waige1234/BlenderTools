@@ -2,7 +2,7 @@
 
 ## 离线发现与加载
 
-在含本包的仓库根目录运行普通 Python。不需要安装 `bpy`。
+在含本包的仓库根目录或解压 `runtime.zip` 后的父目录（可直接看到 `BlenderTools/__init__.py`）运行普通 Python。不需要安装 `bpy`。运行包仅含代码，开发命令和文档保留在源码仓库。
 
 ```python
 import BlenderTools as bt
@@ -13,7 +13,7 @@ print(bt.help("objects"))       # 条件、字段、默认字段、枚举、示�
 
 也可用 `python -B -X utf8 -m BlenderTools help mesh`。`catalog` 和 `help` 标明 `read_only`。帮助中 `batch=True` 的示例可以放入批量请求。示例中的对象 UID、动作 UID 和槽句柄需分别换成本次实查值。需要宿主的查询在普通 Python 中返回 `NO_HOST`，不会启动软件。`help` 标明 `offline=True` 的缓存包入口可直接在普通 Python 主线程运行。
 
-在 Blender 中首次使用，先核准当前实例、工作文件与可信源码目录。若仓库根目录不在模块搜索路径，可在当前 Blender Python 会话临时加载。替换示例路径为含内层 `BlenderTools` 文件夹的**仓库根目录**。已加载同名模块时先核对来源，升级后使用干净会话重新验证。
+在 Blender 中首次使用，先核准当前实例、工作文件与可信源码目录。若仓库根目录不在模块搜索路径，可在当前 Blender Python 会话临时加载。替换示例路径为含内层 `BlenderTools` 文件夹的**仓库根目录或解压目录**。已加载同名模块时先核对来源，升级后使用干净会话重新验证。
 
 ```python
 from pathlib import Path
@@ -34,6 +34,26 @@ result = bt.scene()
 ```
 
 模块在当前进程缓存，示例不改启动文件。开发期间新加文件若已存在却无法导入，先核对包路径、已加载子模块和该目录的导入缓存。刷新查找器只能重新发现文件，已加载的源码应在干净会话复测。通过 Blender MCP 使用时先查已有专用摘要，需补查时再用 `execute_blender_code`。每次独立请求重新 `import BlenderTools as bt`，将字典赋给 `result`，多项结果用字典包装。
+
+## 最短只读示例
+
+先按上文加载并确认来源。在 Blender 主线程中，单查场景可直接使用 `bt.scene()`。下面的三项示例用工厂场景、对象模式和活动网格验证过。检查每个返回的 `ok` 后再读取 `data`。
+
+```python
+import BlenderTools as bt
+scene = bt.scene()
+objects = bt.objects()
+mesh = bt.mesh()
+```
+
+通过 MCP 一次取回三项时可写成下面两行。批量结果带有索引、工具名和执行状态，按 `results` 逐条查看。没有活动网格时应先查对象，避免为查询改变选区。
+
+```python
+import BlenderTools as bt
+result = bt.batch([{"tool": "scene"}, {"tool": "objects"}, {"tool": "mesh"}])
+```
+
+[实测与范围](../docs/PHASE_TEN_DELIVERY.md)同时比较了同一请求内的直接查询、分开发送与批量查询。运行包无需安装为扩展。
 
 ## 兼容性审计
 
