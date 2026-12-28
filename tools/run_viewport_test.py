@@ -17,7 +17,7 @@ else:
     from run_render_test import decode
 
 
-def launch(blender, output, *, bake=False, tasks=False):
+def launch(blender, output, *, bake=False, tasks=False, record_calls=False):
     exe = Path(blender).resolve(strict=True)
     root = Path(output).resolve()
     root.mkdir()
@@ -32,6 +32,12 @@ def launch(blender, output, *, bake=False, tasks=False):
     args = [exe, "--factory-startup", "--disable-autoexec", "--offline-mode", "--no-window-focus",
             "-noaudio", "-p", "30", "30", "940", "720", "--threads", "2",
             "--python-exit-code", "1", "--python", script, "--", root/"result"]
+    if record_calls:
+        if __package__:
+            from .run_material_test import _record_calls
+        else:
+            from run_material_test import _record_calls
+        _record_calls(args)
     if bake:
         args.insert(1, "--enable-event-simulate")
     with (root/"log.txt").open("xb") as log:

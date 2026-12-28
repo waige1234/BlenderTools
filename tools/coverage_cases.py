@@ -1,0 +1,72 @@
+"""第十阶段补充样例的预期入口、输入来源和保护边界。"""
+
+# 每个入口指定正例来源。空值或缺少依赖引发的拒绝不能代替成功读数。
+CASES = {
+    "modeling": "plan_move plan_boolean model restore_model",
+    "uv": "plan_uv_transform",
+    "shape": "plan_shape_edit",
+    "constraint_edit": "plan_constraint_edit",
+    "keyframe_edit": "plan_keyframe_edit",
+    "nla_edit": "plan_nla_edit nla_time",
+    "retarget": "plan_retarget retarget_motion",
+    "retarget_transfer": "plan_retarget_transfer",
+    "adaptive_support": "plan_adaptive_support plan_support_edit",
+    "support_ik": "plan_support_ik",
+    "materials": "shader_instances shader_sockets",
+    "material_edit": "plan_material_edit",
+    "texture_edit": "plan_texture_edit",
+    "udim_edit": "udim_tiles plan_udim_edit",
+    "geometry_input_edit": "geometry_inputs plan_geometry_input_edit",
+    "compositor": "compositor_sockets",
+    "compositor_edit": "plan_compositor_edit",
+    "physics": "simulation_result",
+    "tasks": "task_result task_status start_task advance_task cancel_task release_task",
+    "still": "plan_render_still render_still restore_still",
+    "sequence": "plan_render_sequence render_sequence restore_sequence",
+    "bake_execution": "plan_bake_execution bake restore_bake resume_bake",
+    "viewport": "plan_viewport apply_viewport restore_viewport",
+    "bake_window": "finish_bake",
+    "package": "cache_manifest cache_package plan_cache_repair repair_cache_copy restore_cache_copy",
+    "gaps": "cache_slots_manifest plan_cache_playback",
+    "clips": "export_clips restore_exchange",
+    "fidelity": "plan_clip_conform conform_clip restore_clip",
+}
+
+# 模板需使用样例现场产生的值。不能将文档中的路径或数字当成可复用凭据。
+DEPENDENCIES = {
+    "cache_package": "独立包目录、该项目及缓存的可信清单",
+    "plan_cache_repair": "损坏包、同源完整供体、可信清单、未占用的副本目录",
+    "plan_cache_playback": "多槽包目录、可信槽清单、含重复和子帧的访问顺序",
+    "plan_viewport": "当前窗口真实 VIEW_3D 区域的 view_id 和取景参数",
+    "plan_bake_execution": "网格 UID、可用 UV 和材质图像目标、输出目录",
+    "plan_render_still": "场景 UID、可用相机、帧和独立输出位置",
+    "plan_render_sequence": "场景 UID、逐帧相机、帧列表和隔离输出目录",
+    "plan_clip_conform": "实际导入的骨架与网格 UID、主文件、对应片段交接摘要、接收时钟",
+    "plan_compositor_edit": "场景与合成树 UID、节点路径、插口标识和独立文件分支目录",
+}
+
+# 按作用域记录，任务生命周期、保留交付物与凭据撤回有不同语义。
+BOUNDARIES = {
+    "model": "过期预检拒绝，临时执行自动恢复，保留写入需撤回",
+    "restore_model": "外改冲突阻止撤回，解除冲突后恢复，拒绝凭据重用",
+    "repair_cache_copy": "只修新副本，拒绝目标复用，复读后核对源包",
+    "restore_cache_copy": "外部文件冲突时不撤回，移出后恢复损坏基线",
+    "bake": "副本烘焙，保护目标和已有交付",
+    "finish_bake": "窗口完成或 Esc 取消后收尾，释放回调",
+    "restore_bake": "外改未解除时阻止，解除后恢复现场",
+    "resume_bake": "部分交付后只补缺项，复查已交付内容",
+    "apply_viewport": "核对窗口与预检，临时调整单一视口",
+    "restore_viewport": "同窗口撤回，外部取景变化阻止覆盖",
+    "render_sequence": "逐帧保护与缺帧续跑，保留交付",
+    "restore_sequence": "只撤回冲突现场，拒绝凭据复用",
+    "render_still": "保护已占用位置与合成分支，正常结束恢复现场",
+    "restore_still": "外改冲突解除后恢复，保留已交付文件",
+    "export_clips": "拒绝过期方案与占用输出，检查中断清理",
+    "restore_exchange": "核对片段清单，冲突不删文件，撤回后拒绝重放",
+    "conform_clip": "校验交接、方向和时钟，过期输入阻止校正",
+    "restore_clip": "外部帧变化阻止恢复，恢复原曲线后令牌失效",
+    "start_task": "运行标识及步骤预检，只读任务",
+    "advance_task": "后台推进并保留部分结果，窗口由定时器推进",
+    "cancel_task": "协作取消保留已完成项，不撤销场景",
+    "release_task": "释放终态任务并核查回调清理",
+}

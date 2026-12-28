@@ -693,6 +693,28 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第十阶段专项覆盖
+
+[运行器](../tools/run_coverage.py)提供离线清单、完整实测和只读复核。先核准 Blender 可执行文件及可用桌面。实机输出父目录须存在，最后一级须全新。脚本不会打开用户作品。
+
+```powershell
+python -B -X utf8 -W error tools/run_coverage.py --requirements
+python -B -X utf8 -W error tools/run_coverage.py --blender "路径/blender.exe" "私有目录/full1"
+python -B -X utf8 -W error tools/run_coverage.py --review "私有目录/full1"
+python -B -X utf8 -W error -m unittest discover -s tests -p test_coverage.py
+```
+
+- 整轮包含 29 组专项，共 45 个工厂进程，包括独立窗口取景、窗口烘焙及模拟 Esc。执行会生成临时副本、渲染、烘焙、缓存和 GLB 样例。保留受控样例与日志，可能运行多分钟。进程超时先查状态和目录，不要直接重发。
+- [调用记录器](coverage_probe.py)只在指定工厂进程启用。记录参数名和简短结果，不复制参数值或令牌。使用完整独立回执的缓存和交换样例按其原验收器复算。含测试故障注入的调用次数不能用作性能基准。
+- `coverage.json` 的 `tools` 列出本批 59 项，`stages.baseline` 记录原始正例，`read_results` 合计只读入口。`counts.write` 含任务状态管理。每项均需对应专项通过。复核从固定目录重新读证据，原报告不改写。保留原路径，合成、单帧和烘焙等专项会核对输出路径或文件身份，搬移整轮目录可能导致复核失败。退出 0 表示整轮通过。参见[依赖与限制](../docs/PHASE_TEN_COVERAGE.md)。
+
+另用[就绪条件对照](../tools/run_ready_test.py)检查首批返回未就绪的五项预检。四个独立工厂样例同时需要就绪和阻止证据。
+
+```powershell
+python -B -X utf8 -W error tools/run_ready_test.py --blender "路径/blender.exe" "私有目录/ready1"
+python -B -X utf8 -W error tools/run_ready_test.py --review "私有目录/ready1"
+```
+
 ## 第十阶段兼容性审计
 
 从仓库根目录执行。实机命令的最后一级输出目录必须全新，父目录已存在。使用本次授权的 Blender 可执行文件和私有路径。独立工厂进程关闭自动执行，使用隔离配置、临时目录和自建副本。

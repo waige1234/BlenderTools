@@ -162,7 +162,13 @@ def review_edit(folder):
                 samples={name: row["samples"] for name, row in rows.items()}, restored=True)
 
 
-def _background(blender, output, script, monitor=None):
+def _record_calls(args):
+    probe = Path(__file__).resolve().parents[1]/"tests"/"coverage_probe.py"
+    pos = args.index("--python")
+    args[pos:pos] = ["--python-expr", f"import runpy; runpy.run_path({str(probe)!r}, run_name='__main__')"]
+
+
+def _background(blender, output, script, monitor=None, *, record_calls=False):
     exe = Path(blender).resolve(strict=True)
     folder = Path(output).resolve()
     folder.mkdir()
@@ -174,6 +180,8 @@ def _background(blender, output, script, monitor=None):
     script = Path(__file__).resolve().parents[1]/"tests"/script
     args = [exe, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode", "--threads", "2",
             "--python-exit-code", "1", "--python", script, "--", folder/"result"]
+    if record_calls:
+        _record_calls(args)
     with (folder/"console.log").open("xb") as stream:
         proc = subprocess.Popen(args, cwd=folder, env=env, stdout=stream, stderr=subprocess.STDOUT)
         try:

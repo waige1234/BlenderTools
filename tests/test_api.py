@@ -14,6 +14,10 @@ import BlenderTools as bt
 from BlenderTools import _core
 
 
+# CLI 需要冷启动独立解释器。该时限不参与 Blender 内的协作式查询计时。
+CLI_TIMEOUT = 60
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         modules = patch.dict(sys.modules, {"bpy": None})
@@ -86,10 +90,9 @@ class ApiTests(unittest.TestCase):
 
     def test_offline_command(self):
         def invoke(*args):
-            # 包含新解释器的冷启动时间，独立于宿主查询的协作式时限。
             p = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "BlenderTools", *args],
                                cwd=Path(__file__).resolve().parents[1], capture_output=True,
-                               encoding="utf-8", timeout=60)
+                               encoding="utf-8", timeout=CLI_TIMEOUT)
             self.assertFalse(p.stderr)
             return p.returncode, json.loads(p.stdout)
         self.assertEqual(invoke(), (0, bt.catalog()))
@@ -138,7 +141,7 @@ class ApiTests(unittest.TestCase):
 
     def test_help_on_legacy_stdout(self):
         p = subprocess.run([sys.executable, "-B", "-m", "BlenderTools", "help", "mesh"],
-                           cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=10,
+                           cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=CLI_TIMEOUT,
                            env={**os.environ, "PYTHONIOENCODING": "cp1252"}, check=True)
         self.assertEqual(json.loads(p.stdout), bt.help("mesh"))
 
