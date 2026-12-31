@@ -207,9 +207,12 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
     NORMAL 按 RGB 解包 XYZ，用度数判断方向。ISOLATED 检查串色，SOURCE 对照原始中心方向。
     NORMAL 可同时传入贴图 normal_y 与接收端 receiver_y（POS_Y 或 NEG_Y），逐点检查绿通道
     约定导致的方向差。与过滤角度分别统计，共用角度容限。不会推断约定或改写图像。
-    CONTINUOUS 模式只支持 RAW。按完整核心像素格检查连续位置，可另传按归属分组的像素空间
+    CONTINUOUS 支持 RAW 和 NORMAL。按完整核心像素格检查连续位置，可另传按归属分组的像素空间
     triangles 检查实际三角形（仅双线性或三线性）。probes 是左下角起算的位置，像素中心为
     (i+0.5,j+0.5)。每个归属颜色恒定时给出连续最大误差，否则报告保守上界与点位实测。
+    连续 NORMAL 只支持 ISOLATED，用 normal_tolerance_degrees 设限，默认细分深度 3。
+    angle 是过滤夹角，Y 约定相反时另报 convention（仅翻 Y）与 received（翻 Y 后对隔离参考）。
+    每项都有上下界与实测点。零向量或 RGB8 量化范围内方向不定为 FAIL，无法排除时为 RISK。
     非恒色连续检查可传 local_depth=0 至 6，按归属给出局部实测下界、可靠上界与最坏点。
     上界未达标且未观测到超限返回 RISK。limit 限制显示的归属数，不改变检查范围。
     CENTER 模式的 points 为左下原点的核心整数坐标列表。limit 限制风险样本和各级岛对。大图请增加 timeout。
@@ -232,13 +235,19 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
                                     or sample_domain != "CONTINUOUS"):
         _invalid("local_depth", "仅限连续模式的 0 至 6 级细分")
     if sample_domain == "CONTINUOUS":
-        if color_space != "RAW" or compare_color_spaces or type(points) not in (list, tuple) or points:
-            _invalid("sample_domain", "连续复核仅接受 RAW 与 probes")
+        if color_space not in ("RAW", "NORMAL") or compare_color_spaces or type(points) not in (list, tuple) or points:
+            _invalid("sample_domain", "连续复核仅接受 RAW 或 NORMAL 与 probes")
+        normal = None
+        if color_space == "NORMAL":
+            if normal_reference != "ISOLATED" or tolerance:
+                _invalid("normal_reference", "连续法线仅支持 ISOLATED，请用 normal_tolerance_degrees 设置角度")
+            normal = (3 if local_depth is None else local_depth, normal_tolerance_degrees, limit,
+                      normal_y, receiver_y)
         if triangles is not None and "NEAREST" in filters:
             _invalid("triangles", "三角形复核仅支持双线性和三线性")
         from ._atlas_continuous import prepare
         return prepare(path, owners, width, height, margin, labels, mapping, profile,
-                       sorted(levels), tuple(filters), probes, triangles, tolerance, local_depth, limit)
+                       sorted(levels), tuple(filters), probes, triangles, tolerance, local_depth, limit, normal)
     if triangles is not None or type(probes) not in (list, tuple) or probes:
         _invalid("probes", "请先指定 CONTINUOUS")
     if (type(points) not in (list, tuple) or len(points) > 64 or len(points)*len(levels)*len(filters) > 256

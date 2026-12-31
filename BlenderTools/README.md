@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+[AO 与法线方向联合选优](../docs/MAINTENANCE_11.md)可在连续候选查询中传 `normal_maps={"NORMAL": 5}`，对名为 NORMAL 的图限制方向偏差为 5°，其余图仍用 RGB8 码值预算。用 `atlas_mipmaps(sample_domain="CONTINUOUS", color_space="NORMAL", ...)` 查看夹角区间与最坏位置。贴图和接收端的 Y 约定成对给出，疑似零向量等未确认结果会阻止入选。
+
 [非恒色局部复核与排布选优](../docs/MAINTENANCE_10.md)使用 `atlas_mipmaps(sample_domain="CONTINUOUS", local_depth=3, ...)`，报告实际点、上界及归属。`plan_uv_pack(optimize=True, ...)` 在像素模式细搜可用缩放。对每个候选重新烘焙并恢复，收集实际成图和覆盖回执给 `atlas_spacing(..., candidates=...)`，按 `selection.index` 重放同一批中的完整计划。只选所有图均达标且面积足够的候选。
 
 [允许有限串色](../docs/MAINTENANCE_09.md)时给 `atlas_spacing` 传 `sample_domain="CONTINUOUS", max_error=8`，按 RAW RGB8 每通道最多偏差 8 规划。排布前用 `pack_args`，已有固定覆盖时另查 `fixed.minimum_margin_px`。复烤后用同域的 `atlas_mipmaps` 加 `tolerance=8` 复核。可传按归属分组的像素空间三角形，检查斜边内部极值。非恒色归属的 `RISK` 表示证据不足。

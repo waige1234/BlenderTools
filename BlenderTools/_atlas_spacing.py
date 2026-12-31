@@ -104,7 +104,8 @@ def _fixed(profile, size, coarsest, blend, radius):
 
 
 def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, max_error=None,
-                  sample_domain="CENTER", triangles=None, candidates=None, local_depth=3, min_coverage=0.):
+                  sample_domain="CENTER", triangles=None, candidates=None, local_depth=3, min_coverage=0.,
+                  normal_maps=None):
     """无需宿主或贴图，按目标层级反推单块图集的保守像素间距。
 
     image_size=[宽, 高]。levels 为非负层级，小数层级用 TRILINEAR，默认零串色按较粗一级规划。
@@ -122,6 +123,10 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
     {path, profile} 的字典，按同一来源、成员、顺序和约定制作。仅 CONTINUOUS 并指定 max_error。
     此模式只读所列 PNG。local_depth 控制非恒色细分。selection 仅从所有图都通过且核心占比
     不低于 min_coverage 的候选中选面积最大项，按从 0 开始的 index 取用原计划。无解返回 NO_MATCH。
+    normal_maps 按 maps 名称单独设角度，如 {"NORMAL": 5} 或
+    {"NORMAL": {"tolerance_degrees": 5, "normal_y": "POS_Y", "receiver_y": "POS_Y"}}。
+    未指定的图按 RAW max_error 检查。顶层间距估计仍仅按 RAW；法线角度需要看 selection。
+    同面积优先最大容限占用比例更低的候选。未通过或未能证明达标的图都阻止入选。
     像素归属无法代替 UV 轮廓核验或 PNG 复读。大图请增加 timeout。
     """
     if (type(image_size) not in (list, tuple) or len(image_size) != 2
@@ -145,6 +150,8 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
         if (not continuous or max_error is None or profile is not None or triangles is not None
                 or type(candidates) not in (list, tuple) or not 1 <= len(candidates) <= 16):
             _invalid("candidates", "请用 CONTINUOUS 和 max_error，按候选分别传入贴图和三角形")
+    elif normal_maps is not None:
+        _invalid("normal_maps", "法线角度选优需要提供实际烘焙候选 candidates")
     elif min_coverage or local_depth != 3:
         _invalid("candidates", "仅候选复核接受面积门槛与细分设置")
     adaptive = continuous or max_error is not None
@@ -177,7 +184,8 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
             data.update(max_error=budget, sample_domain=sample_domain, color_space="RAW")
             if candidates is not None:
                 from ._atlas_selection import select
-                data["selection"] = select(candidates, size, selected, modes, local_depth, budget, min_coverage)
+                data["selection"] = select(candidates, size, selected, modes, local_depth, budget, min_coverage,
+                                           normal_maps)
             if profile is not None:
                 from ._atlas_continuous import fixed
                 data["fixed"] = fixed(_coverage(profile), size, rows, continuous, budget, triangles)

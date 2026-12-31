@@ -122,7 +122,7 @@ def bake(root, scene, objects, margin, kind, snapshot):
     return row, [meshes[0][0], meshes[1][0], meshes[0][1]]
 
 
-def _pick(root, rows, plans, before, snapshot):
+def _pick(root, rows, plans, before, snapshot, budgets):
     # 档位顺序贯穿预检、独立烘焙和选择，切勿重新生成计划覆盖过期检查。
     candidates = []
     for row in rows:
@@ -131,10 +131,13 @@ def _pick(root, rows, plans, before, snapshot):
         candidates[-1]["maps"][row["kind"]] = dict(
             path=str(root/row["source"]), profile=json.loads((root/row["profile"]).read_bytes()))
     results = []
-    for tolerance in (0, 8, 16):
+    for tolerance, angle in budgets:
+        options = {}
+        if angle is not None:
+            options["normal_maps"] = {"NORMAL": dict(tolerance_degrees=angle, normal_y="POS_Y", receiver_y="POS_Y")}
         start, cpu = perf_counter(), process_time()
         advice = success(bt.atlas_spacing(image_size=[SIZE, SIZE], levels=[2.5], max_error=tolerance,
-                         sample_domain="CONTINUOUS", candidates=candidates, timeout=600))
+                         sample_domain="CONTINUOUS", candidates=candidates, timeout=600, **options))
         elapsed, used = perf_counter()-start, process_time()-cpu
         choice = advice["selection"]
         check(choice["status"] == "SELECTED" and snapshot() == before, "unchanged source")
@@ -155,10 +158,12 @@ def _pick(root, rows, plans, before, snapshot):
         check(before == snapshot(), "winner source state")
         results.append(dict(max_error=tolerance, selection=choice, applied=current, restored=True,
                             elapsed_s=elapsed, cpu_s=used))
+        if angle is not None:
+            results[-1]["angle"] = angle
     return results
 
 
-def exercise(root, scene):
+def exercise(root, scene, budgets):
     a, b, high, image = setup(scene)
     objects = (a, b, high)
     ids = [a.session_uid, b.session_uid]
@@ -211,12 +216,13 @@ def exercise(root, scene):
         check(before == snapshot(), "source changed")
         for row in rows[-2:]:
             row["restored"] = True
-    decisions = _pick(root, rows, plans, before, snapshot)
+    decisions = _pick(root, rows, plans, before, snapshot, budgets)
     return dict(rows=rows, decisions=decisions, device="CPU", size=SIZE, original=original, evaluated=evaluated,
                 source_uv=source_uv, peak_bytes=peak_bytes(), restored=True)
 
 
-if __name__ == "__main__":
+def run(script, budgets):
+    global bpy, bt, state, geometry, execute, check, destination, digest, success, peak_bytes, fixture, sample, atlas
     import bpy
     sys.dont_write_bytecode = True
     folder = Path(__file__).resolve().parent
@@ -231,7 +237,7 @@ if __name__ == "__main__":
 
     fixture.bpy = sample.bpy = atlas.bpy = bpy
     fixture.sample, fixture.atlas = sample, atlas
-    root = destination(__file__)
+    root = destination(script)
     check(bpy.context.mode == "OBJECT" and bpy.context.active_object.type == "MESH"
           and bpy.context.active_object.data.users == 1 and len(bpy.context.selected_objects) == 1,
           "fresh factory mesh")
@@ -239,7 +245,7 @@ if __name__ == "__main__":
     scene = bpy.data.scenes.new("Pack and project")
     bpy.context.window.scene = scene
     try:
-        receipt = exercise(root, scene)
+        receipt = exercise(root, scene, budgets)
     finally:
         bpy.context.window.scene = original
         bpy.context.view_layer.update()
@@ -247,3 +253,7 @@ if __name__ == "__main__":
     receipt.update(pid=os.getpid(), build=bpy.app.build_hash.decode(), version=bpy.app.version_string)
     with (root/"receipt.json").open("x", encoding="utf8") as stream:
         json.dump(receipt, stream, allow_nan=False, indent=2)
+
+
+if __name__ == "__main__":
+    run(__file__, ((0, None), (8, None), (16, None)))

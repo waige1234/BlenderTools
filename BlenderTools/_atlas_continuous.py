@@ -141,7 +141,7 @@ def _uniform(labels, pixels):
 
 
 def _peak(labels, tags, w, h, mapping, level, mode, continuous, surfaces,
-          *, pixels=None, uniform=None, probes=(), local=None):
+          *, pixels=None, uniform=None, probes=(), local=None, normal=None):
     value, sample, denom, xs, ys, color = _kernel(tags, w, h, level, mode, pixels, mapping, uniform)
     peaks = [0, 0, 0]
     highest = largest = -1
@@ -192,6 +192,11 @@ def _peak(labels, tags, w, h, mapping, level, mode, continuous, surfaces,
             initial = [point, *((labels[int(y)*w+int(x)], 2*Fraction(x), 2*Fraction(y)) for x, y in probes)]
             out["local"] = analyze(labels, w, h, surfaces, xs, ys, mode == "NEAREST", color,
                                    sample, denom, mapping, *local, 255*loss, initial)
+        if normal:
+            from ._atlas_angles import analyze as angles
+            initial = [point, *((labels[int(y)*w+int(x)], 2*Fraction(x), 2*Fraction(y)) for x, y in probes)]
+            angles(out, labels, w, h, surfaces, xs, ys, mode == "NEAREST", color,
+                   sample, denom, mapping, *normal, initial)
     return out
 
 
@@ -265,7 +270,7 @@ def fixed(coverage, size, rows, continuous, budget, triangles):
 
 
 def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes, probes, triangles, tolerance,
-            local_depth, limit):
+            local_depth, limit, normal=None):
     if (type(probes) not in (list, tuple) or len(probes) > 64 or len(probes)*len(levels)*len(modes) > 256
             or any(type(p) not in (list, tuple) or len(p) != 2 or
                    any(type(v) not in (int, float) or not 0 <= v < n for v, n in zip(p, (w, h))) or
@@ -288,7 +293,10 @@ def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes,
             for mode in modes:
                 row = _peak(labels, buffers["members"], w, h, mapping, level, mode, True, surfaces,
                             pixels=pixels, uniform=uniform, probes=probes,
-                            local=None if local_depth is None else (local_depth, tolerance, limit))
+                            normal=normal, local=None if normal or local_depth is None else (local_depth, tolerance, limit))
+                if normal:
+                    rows.append(row)
+                    continue
                 # 不同色的同一岛内，归一化后的参考是有理函数，不能用离散样本宣称全域达标。
                 observed = [row["weight_worst"], *row["samples"]]
                 failed = (row["missing_reference"] or
@@ -303,7 +311,10 @@ def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes,
         failed = changed or base["status"] == "FAIL" or any(r["status"] == "FAIL" for r in rows)
         uncertain = any(r["status"] == "RISK" for r in rows)
         return dict(status="FAIL" if failed else "RISK" if uncertain else "PASS", complete=True,
-                    size=[w, h], margin_px=margin, tolerance=tolerance, color_space="RAW",
+                    size=[w, h], margin_px=margin,
+                    **(dict(color_space="NORMAL", normal_reference="ISOLATED", normal_tolerance_degrees=normal[1],
+                            normal_y=normal[3], receiver_y=normal[4], convention_mismatch=normal[3] != normal[4])
+                       if normal else dict(tolerance=tolerance, color_space="RAW")),
                     sample_domain="CONTINUOUS", domain=_domain(True, surfaces),
                     ownership="ISLAND" if mapping else "OBJECT", core_pixels=len(labels)-labels.count(0),
                     file_changed=profile["png_sha256"] != base["png_sha256"], core_changed=changed,

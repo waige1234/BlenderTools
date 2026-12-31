@@ -892,6 +892,15 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十一轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --joint --blender blender.exe ./joint-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./joint-evidence
+```
+
+[第十一轮样例](../docs/MAINTENANCE_11.md)使用新的私有输出目录和两个工厂后台。第一组渲染法线板与夹角板，独立核对 32 个连续位置的完整方向、隔离方向和翻转绿色通道后的误差。第二组对五档排布分别烘焙 AO 和切线法线，根据六组容限重放获选计划并恢复。复核命令在普通 Python 中复读文件与回执，检查每张成图、实际 UV、获选面积、恢复及进程退出状态。
+
 ## 第十轮维护
 
 ```sh

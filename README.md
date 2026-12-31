@@ -15,7 +15,8 @@
 | 这个场景有哪些网格？哪些数据被复用？ | [场景、分页对象与共享网格](docs/PHASE_ONE.md) · `scene`、`objects`、`mesh` |
 | 模型有没有重复点、非流形边、跨块 UV？ | [拓扑](docs/PHASE_TWO.md)与 [UV 岛](docs/PHASE_TWO_UV.md) · `topology`、`uv_islands`、`plan_weld` |
 | 怎样保留锐边、避免 UV 岛误叠、从高模烘焙到低模？ | [选边倒角](docs/EDGE_BEVEL.md) · [UV 重叠检查](docs/UV_OVERLAPS.md) · [切线法线与 AO 烘焙](docs/BAKE_PROJECTION.md) |
-| 渐变、棋盘、AO 与法线共图，哪档排布更合适？ | [非恒色局部误差与自动选优](docs/MAINTENANCE_10.md) · 在所有贴图都符合容限的布局中选有效面积最大的一个 |
+| AO 要少串色，法线要保持方向，怎样多留有效面积？ | [按色差与角度联合排布](docs/MAINTENANCE_11.md) · 连续位置找方向峰值，区分过滤和绿色通道约定，按两项容限筛选 |
+| 渐变、棋盘和其他非恒色纹理怎样比较排布？ | [非恒色局部误差与自动选优](docs/MAINTENANCE_10.md) · 在所有贴图都符合容限的布局中选有效面积最大的一个 |
 | 允许少量串色，能多留多少贴图面积？ | [按误差预算选间距](docs/MAINTENANCE_09.md) · 用实际 UV 三角形复核连续位置和最小扩边 |
 | 远处会采到相邻岛吗？AO 要烘焙多少次？ | [按目标层级计算间距、比较 AO 预算与法线绿通道](docs/MAINTENANCE_08.md) · 支持新排布和已有图集 |
 | 同一件模型的不同 UV 岛会串色吗？法线偏了多少度？ | [逐岛归属](docs/ATLAS_ISLANDS.md)和[三线性、sRGB 与法线方向复核](docs/MAINTENANCE_07.md) · 对照实际图集的过滤结果 |
@@ -137,7 +138,7 @@ if active["ok"] and active["data"]["active"]:
 ## 适用范围与反馈
 
 - 已验证的对象类型、模式与限制见[调用手册](BlenderTools/README.md)。其他 Blender 构建、操作系统和项目资产需要单独验证。交换预检不保证跨软件无损，也不包含外部 DCC、引擎或其插件。
-- 查看[项目验收](docs/PROJECT_ACCEPTANCE.md)、[首轮维护](docs/MAINTENANCE_01.md)、[第二轮维护](docs/MAINTENANCE_02.md)、[第三轮维护](docs/MAINTENANCE_03.md)、[第四轮维护](docs/MAINTENANCE_04.md)、[第五轮维护](docs/MAINTENANCE_05.md)、[第六轮维护](docs/MAINTENANCE_06.md)、[第七轮维护](docs/MAINTENANCE_07.md)、[第八轮维护](docs/MAINTENANCE_08.md)、[第九轮维护](docs/MAINTENANCE_09.md)、[第十轮维护](docs/MAINTENANCE_10.md)和[复测步骤](tests/README.md)。历史文档中的版本、许可及发布状态记录的是当时的环境，以当前首页和许可证为准。
+- 查看[项目验收](docs/PROJECT_ACCEPTANCE.md)、[首轮维护](docs/MAINTENANCE_01.md)、[第二轮维护](docs/MAINTENANCE_02.md)、[第三轮维护](docs/MAINTENANCE_03.md)、[第四轮维护](docs/MAINTENANCE_04.md)、[第五轮维护](docs/MAINTENANCE_05.md)、[第六轮维护](docs/MAINTENANCE_06.md)、[第七轮维护](docs/MAINTENANCE_07.md)、[第八轮维护](docs/MAINTENANCE_08.md)、[第九轮维护](docs/MAINTENANCE_09.md)、[第十轮维护](docs/MAINTENANCE_10.md)、[第十一轮维护](docs/MAINTENANCE_11.md)和[复测步骤](tests/README.md)。历史文档中的版本、许可及发布状态记录的是当时的环境，以当前首页和许可证为准。
 - [报告问题](https://github.com/waige1234/BlenderTools/issues)时请附 Blender 版本、操作系统、模式、最小复现代码、预期和实际结果。先去掉作品、真实路径和敏感信息。
 
 ## 许可
