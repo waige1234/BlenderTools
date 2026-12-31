@@ -697,6 +697,15 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第五轮维护复测
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --margins --blender blender.exe ./margin-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./margin-evidence
+```
+
+选择一个尚不存在的私有目录。四个工厂后台分别复查岛内重叠、像素排布、两种分辨率的三种贴图，以及排布到交付全过程。最后一个样例故意把异物体的一个像素写入临时图的边距，要求停止交付。测试目录保留故障见证文件与未交付的暂存件供调查。独立复核会检查干净图、污染见证、像素坐标和故障后的恢复回执。见[第五轮维护](../docs/MAINTENANCE_05.md)。
+
 ## 第四轮维护复测
 
 ```sh

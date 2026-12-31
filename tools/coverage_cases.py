@@ -5,6 +5,7 @@ CASES = {
     "modeling": "plan_move plan_boolean model restore_model",
     "uv": "plan_uv_transform",
     "uv_pack": "plan_uv_pack",
+    "atlas_edge_check": "atlas_edges",
     "shape": "plan_shape_edit",
     "constraint_edit": "plan_constraint_edit",
     "keyframe_edit": "plan_keyframe_edit",
@@ -35,6 +36,7 @@ CASES = {
 
 # 模板需使用样例现场产生的值。不能将文档中的路径或数字当成可复用凭据。
 DEPENDENCIES = {
+    "atlas_edges": "可信烘焙回执中的覆盖数据与实际导出的 RGB8 PNG",
     "cache_package": "独立包目录、该项目及缓存的可信清单",
     "plan_cache_repair": "损坏包、同源完整供体、可信清单、未占用的副本目录",
     "plan_cache_playback": "多槽包目录、可信槽清单、含重复和子帧的访问顺序",

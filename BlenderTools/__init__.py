@@ -10,6 +10,7 @@ from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
 from ._delivery_check import delivery_check
 from ._uv_overlap import OVERLAP_DEFAULT_FIELDS, OVERLAP_FIELDS, uv_overlaps
+from ._uv_self_overlap import SELF_OVERLAP_DEFAULT_FIELDS, SELF_OVERLAP_FIELDS, uv_self_overlaps
 from ._render import cameras, lights, render_settings, world_environment
 from ._compositor_edit import plan_compositor_edit
 from ._geometry_input_edit import plan_geometry_input_edit
@@ -39,6 +40,7 @@ from ._sequence import render_sequence, restore_sequence
 from ._still import plan_render_still, render_still, restore_still
 from ._repair import MESH_PLANNERS
 from ._uv_pack import plan_uv_pack
+from ._atlas_edges import atlas_edges
 from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
 from ._curve_edit import plan_curve_edit
 from ._sculpt import SCULPT_FIELDS, sculpt
@@ -181,6 +183,10 @@ QUERIES["compatibility"] = _compatibility.compatibility
 QUERIES["quality_regression"] = _regression.quality_regression
 QUERIES["asset_check"] = _assets.asset_check
 QUERIES.update(delivery_check=delivery_check, uv_overlaps=uv_overlaps)
+QUERIES["atlas_edges"] = atlas_edges
+QUERIES["uv_self_overlaps"] = uv_self_overlaps
+FIELDS["uv_self_overlaps"] = SELF_OVERLAP_FIELDS
+DEFAULT_FIELDS["uv_self_overlaps"] = SELF_OVERLAP_DEFAULT_FIELDS
 FIELDS["uv_overlaps"] = OVERLAP_FIELDS
 DEFAULT_FIELDS["uv_overlaps"] = OVERLAP_DEFAULT_FIELDS
 QUERIES["rig_check"] = _rig_check.rig_check
@@ -198,6 +204,8 @@ _EXAMPLES = {
     **{k: {"run_id": "audit_1"} for k in _TASK_TOOLS},
     "compatibility": {},
     "delivery_check": {"limit": 5, "max_triangles": 5000},
+    "atlas_edges": {"path": "/path/atlas.png", "profile": "<bake 回执中的 data.atlas.edge_check.profile>"},
+    "uv_self_overlaps": {"limit": 5, "fields": ["layer", "complete", "total", "items"]},
     "uv_overlaps": {"limit": 5, "fields": ["layer", "complete", "total", "unexpected", "items"]},
     "quality_regression": {"cases": [{"tool": "asset_check", "expect": "PASS"}]},
     "animation_check": {"format": "GLB", "receiver_fps": 30, "rules": {"max_receiver_collisions": 0}},
@@ -478,7 +486,12 @@ def help(tool):
             "statuses": ["MATCH", "MISMATCH"]} if tool == "quality_regression" else {}),
         **({"writes_files": False, "advances_time": False, "executes_operators": False}
            if tool == "compatibility" else {}),
-        "requires": ("当前 Blender 上下文，仅检查 RNA、注册及 poll" if tool == "compatibility"
+        **({"offline": True, "writes_files": False, "tolerance": [0, 255], "limit": [1, 100],
+            "pixel_origin": "BOTTOM_LEFT", "statuses": ["PASS", "FAIL"]} if tool == "atlas_edges" else {}),
+        **({"margin_px": [0, 64], "max_atlas_pixels": 1048576}
+           if tool in ("plan_uv_pack", "plan_bake_execution") else {}),
+        "requires": ("普通 Python，可信覆盖回执及 RGB8 PNG 的绝对路径" if tool == "atlas_edges"
+                     else "当前 Blender 上下文，仅检查 RNA、注册及 poll" if tool == "compatibility"
                      else "当前场景，只读重跑质量检查，不创建或重开样例" if tool == "quality_regression"
                      else "当前场景动作、NLA 及已注册交换入口，只读" if tool == "animation_check"
                      else "当前场景原始网格与静止骨架，建议对象模式" if tool == "rig_check"
@@ -555,7 +568,7 @@ def help(tool):
             "projection_geometry_sources": ["ORIGINAL", "EVALUATED"], "atlas_target_count": [2, 16],
             "evaluated_bake_types": ["NORMAL", "AO"]}
            if tool == "plan_bake_execution" else {}),
-        **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands", "uv_overlaps") else {}),
+        **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands", "uv_overlaps", "uv_self_overlaps") else {}),
         **({"sources": ["REST", "EDIT"]} if tool == "armature" else {}),
         **({"spaces": list(POSE_SPACES)} if tool in ("pose_bones", "plan_pose_edit", "plan_constraint_edit") else {}),
         **({"target_spaces": list(_constraint_deps.TARGET_SPACES),

@@ -3,7 +3,7 @@
 from array import array
 from hashlib import sha256
 
-from . import _bake_copy as copies, _bake_state as state, _projection as projection
+from . import _bake_copy as copies, _bake_delivery as delivery, _bake_state as state, _projection as projection
 from ._core import QueryError, check_time, checked
 from ._plans import digest
 from ._queries import _host
@@ -77,11 +77,32 @@ def invoke(record, bpy, options, operator):
         count = _merge(data, result, owners, i)
         counts.append(dict(uid=child["uid"], pixels=count))
     verify(record)
+    coverage = dict(members=counts, size=[width, height], uncovered=owners.count(0))
+    if record.get("margin_px"):
+        from ._atlas_margin import pad_atlas
+        coverage["padding"] = pad_atlas(result, owners, width, height, record["margin_px"])
+        record["atlas_owners"] = owners
     image.pixels.foreach_set(result)
     image.update()
     first["pixel_guard"] = sha256(_pixels(image)).hexdigest()
-    record["atlas_result"] = dict(members=counts, size=[width, height], uncovered=owners.count(0))
+    record["atlas_result"] = coverage
     return {"FINISHED"}
+
+
+def inspect_stage(record):
+    """仅接受与已核验暂存图一致的 PNG。失败时仍处在保存阶段，不产生续交凭据。"""
+    from ._atlas_margin import inspect_stage as inspect_edges
+
+    owners = record.pop("atlas_owners")
+    image, = record["images"]
+    width, height = image["size"]
+    path = delivery.checked_atlas_path(record)
+    report = inspect_edges(path, owners, None, width, height, record["margin_px"])
+    state._require(report["complete"] and report["status"] == "PASS" and not report["contaminated_pixels"]
+                   and report["checked_pixels"] == record["atlas_result"]["padding"]["padded_pixels"],
+                   "ATLAS_EDGE_CHECK_FAILED")
+    delivery.checked_atlas_path(record)
+    record["atlas_result"]["edge_check"] = report
 
 
 def verify(record):

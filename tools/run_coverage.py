@@ -22,6 +22,7 @@ from tools.run_material_test import _background, read, require
 
 
 REVIEWS = {
+    "atlas_edge_check": lambda path: run_delivery_workflows._check(path, "atlas_edge_check"),
     "uv_pack": lambda path: run_delivery_workflows._check(path, "uv_pack"),
     "materials": run_material_test.review, "material_edit": run_material_test.review_edit,
     "texture_edit": run_texture_test.review, "udim_edit": run_udim_test.review,
@@ -91,6 +92,7 @@ def _observations(path, name, host):
 
 # 同一次正常调用必须提供整组依赖，不能从多次不完整的调用拼出。
 INPUTS = {
+    "atlas_edges": {"path", "profile"},
     "plan_uv_pack": {"object_uids", "layer"},
     "plan_viewport": {"view_id", "mode"},
     "plan_bake_execution": {"object_uid", "uv_layer", "output_dir"},
@@ -106,7 +108,9 @@ def check_calls(name, rows):
     for key in CASES[name].split():
         calls = [r for r in rows if r["tool"] == key]
         ok = [r for r in calls if r["ok"] is True and r.get("ready", True) is True
-              and not r.get("blocked") and r.get("status") != "BLOCKED" and r.get("items", 1) > 0
+              and not r.get("blocked") and r.get("status") != "BLOCKED"
+              and (r.get("status") == "PASS" and r.get("complete") and r.get("checked_pixels", 0) > 0
+                   if key == "atlas_edges" else r.get("items", 1) > 0)
               and INPUTS.get(key, set()) <= set(r["args"])]
         if key in ("finish_bake", "resume_bake", "bake"):
             ok = [r for r in ok if r.get("status") == "FINISHED" and r.get("restored")]

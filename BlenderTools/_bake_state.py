@@ -107,7 +107,7 @@ def selection():
 
 def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames=None, interactive=False,
                         bake_type="EMIT", source_uids=None, cage_extrusion=0., max_ray_distance=0.,
-                        geometry_source="ORIGINAL", object_uids=None):
+                        geometry_source="ORIGINAL", object_uids=None, margin_px=0):
     """先做 plan_bake，再核对源图缓冲、磁盘或打包内容、材质树、UV、几何与设备。只读，不预留输出。
 
     默认独立未保存后台。interactive=True 仅用于独立工厂窗口的原生异步任务，须调用 finish_bake。
@@ -119,14 +119,18 @@ def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames
 
     图集用 object_uids 代替 object_uid。后台 2 至 16 个低模共用同一目标图与同名 UV 层，
     首项活动，仅选首项或全选清单。支持共用高模的 NORMAL、AO，或原始网格常量发光 EMIT。
-    输出单张 RGB8 PNG，拒绝越界、岛间及跨对象重叠。未检查岛内自重叠。
+    输出单张 RGB8 PNG，拒绝越界、岛内、岛间及跨对象的正面积重叠。
+    margin_px 为 0 至 64 的整数，仅图集可设正边距。预检按输出分辨率与岛包围盒核对空间，
+    执行时用实际像素归属填充，复读图像后才交付。默认零边距。
     """
+    if type(margin_px) is not int or not 0 <= margin_px <= 64 or (margin_px and object_uids is None):
+        _invalid("margin_px", "需要 0 至 64 的整数，正边距仅适用于多对象图集")
     options = dict(object_uid=object_uid, output_dir=output_dir, uv_layer=uv_layer, filenames=filenames,
                    interactive=interactive, bake_type=bake_type, source_uids=source_uids,
                    cage_extrusion=cage_extrusion, max_ray_distance=max_ray_distance, geometry_source=geometry_source)
     if object_uids is not None:
         from . import _atlas_plan
-        return _atlas_plan.plan(object_uids=object_uids, **options)
+        return _atlas_plan.plan(object_uids=object_uids, margin_px=margin_px, **options)
     return _single_plan(**options)
 
 

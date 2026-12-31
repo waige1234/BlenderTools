@@ -34,7 +34,7 @@ def install():
         if not row["ok"]:
             row["error"] = response["error"]["code"]
         elif isinstance(data, dict):
-            for key in ("ready", "restored", "status", "state", "total", "complete", "completed", "available"):
+            for key in ("ready", "restored", "status", "state", "total", "complete", "completed", "available", "checked_pixels"):
                 if type(data.get(key)) in (str, int, bool):
                     row[key] = data[key]
             if isinstance(data.get("items"), list):

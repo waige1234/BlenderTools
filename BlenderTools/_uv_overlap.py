@@ -116,7 +116,7 @@ def _positive(a, b):
     return True
 
 
-def _shapes(geo, owners, invalid, budget):
+def _shapes(geo, owners, invalid, budget, *, triangulate=None):
     # 对所有有限面共用二进制分母，使接触和极薄覆盖均能以整数判定。
     scale = 1
     start = 0
@@ -139,7 +139,8 @@ def _shapes(geo, owners, invalid, budget):
         stop = start + len(face)
         if index in owners:
             points = [(integer(u), integer(v)) for u, v in checked(geo.uv[start:stop])]
-            triangles = _triangles(points, budget)
+            triangles = (_triangles(points, budget) if triangulate is None
+                         else triangulate(index, points, budget))
             if triangles is None:
                 invalid.append(index)
             else:
@@ -163,22 +164,26 @@ def _combine(parts):
                    tuple((u * factor, v * factor) for u, v in tri))
 
 
-def _scan(shapes, hits, budget, *, cross=False):
+def _scan(shapes, hits, budget, *, cross=False, within=False):
     active = []
-    for shape in checked(sorted(shapes)):
+    # 自重叠时各岛独立扫描，不让其他岛的有意叠放消耗面间候选预算。
+    key = (lambda shape: (shape[4], shape)) if within else None
+    for shape in checked(sorted(shapes, key=key)):
         x, _end, lo, hi, island, _face, triangle = shape
+        if within and active and active[-1][4] != island:
+            active = []
         keep = []
         for other in checked(active):
             _charge(budget)
             if other[1] <= x:
                 continue
             keep.append(other)
-            if other[4] == island or other[3] <= lo or other[2] >= hi:
+            if (not within and other[4] == island) or other[3] <= lo or other[2] >= hi:
                 continue
             if cross and other[4][0] == island[0]:
                 continue
             first, second = (shape, other) if island < other[4] else (other, shape)
-            pair = first[4], second[4]
+            pair = ((island, *sorted((_face, other[5]))) if within else (first[4], second[4]))
             if pair not in hits and _positive(triangle, other[6]):
                 if len(hits) >= _MAX_PAIRS:
                     raise _Exhausted

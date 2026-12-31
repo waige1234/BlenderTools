@@ -1,4 +1,4 @@
-"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，用 --atlas 单独运行第四轮。"""
+"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，--atlas 或 --margins 分别运行第四、五轮。"""
 
 import argparse
 from hashlib import sha256
@@ -19,6 +19,102 @@ _EXTENDED = ("edge_bevel_stack", "uv_overlap_cross", "projection_modifiers", "de
 
 
 _ATLAS = ("bevel_position", "uv_pack", "atlas_bake", "render_evaluation", "atlas_pipeline")
+
+
+_MARGINS = ("uv_self_overlap", "uv_pixel_pack", "atlas_padding", "atlas_edge_check")
+
+
+def _verify_self(receipt):
+    def one(key, kind, faces):
+        rows = receipt[key]
+        return len(rows) == 1 and rows[0]["kind"] == kind and rows[0]["faces"] == faces
+
+    if (receipt["original"] != "PASS" or receipt["degenerate"] != "INCOMPLETE"
+            or receipt["missing"] != "NO_UV" or not receipt["readonly_verified"]
+            or receipt["between_islands"] != 0 or receipt["evaluated_folded"] != 3
+            or not one("folded", "FOLDED_FACE", [0, 0]) or not one("edit", "FOLDED_FACE", [0, 0])
+            or not one("evaluated", "FACE_PAIR", [0, 1])):
+        raise RuntimeError("岛内折叠、同岛面重叠或完整性证据不符")
+
+
+def _verify_pixel_pack(result, receipt):
+    expected = {(64, 32, 2), (64, 128, 2), (128, 64, 3), (128, 32, 4)}
+    cases = receipt["cases"]
+    flags = ("protected_gap_blocked", "protected_border_blocked", "self_blocked",
+             "incomplete_blocked", "preview_restored", "reopened")
+    if (not all(receipt[k] is True for k in flags) or len(cases) != len(expected)
+            or sha256((result/"baseline.blend").read_bytes()).hexdigest() != receipt["baseline"]
+            or {(*s["image_size"], s["margin_px"]) for s in cases} != expected
+            or any(not (s["min_border_px"] >= s["margin_px"] and s["min_gap_px"] >= 2*s["margin_px"]
+                        and 0 < s["scale"] <= 1) for s in cases)):
+        raise RuntimeError("像素间距、受保护区域或重开基线不符")
+
+
+def _verify_padding(result, receipt):
+    """将独立解码的像素与矩形样例的预期范围比较。"""
+    rows = receipt["results"]
+    if [(r["size"], r["margin_px"]) for r in rows] != [(32, 1), (64, 3)]:
+        raise RuntimeError("图集分辨率与边距样例不完整")
+    if not all(rows[0]["protection"][k] is True for k in ("external", "replacement", "contamination", "restored")):
+        raise RuntimeError("缺少暂存冲突或污染保护证据")
+    for row in rows:
+        size, pad = row["size"], row["margin_px"]
+        x0, x1 = size//8, size*7//16
+        y0, y1 = size//8, size*7//8
+        core = (x1-x0)*(y1-y0)*2
+        padded = (x1-x0+2*pad)*(y1-y0+2*pad)*2-core
+        if (row["inside"] != core or row["padded"] != padded or not row["folded_blocked"]
+                or row["remaining"] != size*size-core-padded or row["gap_blocked"] is not (size == 32)):
+            raise RuntimeError("图集覆盖、空白像素或预检不符")
+        for kind in ("EMIT", "NORMAL", "AO"):
+            stem = kind.lower()+str(size)
+            raw, grown = [decode((result/(stem+suffix)).read_bytes(), size, size)
+                          for suffix in ("_plain.png", ".png")]
+            count = 0
+            for i in range(size*size):
+                y, x = divmod(i, size)
+                u = min(x, size-1-x)
+                body = x0 <= u < x1 and y0 <= y < y1
+                outer = x0-pad <= u < x1+pad and y0-pad <= y < y1+pad
+                changed = raw[3*i:3*i+3] != grown[3*i:3*i+3]
+                if changed and (body or not outer):
+                    raise RuntimeError("核心或保护留白被更改")
+                if kind == "EMIT":
+                    rgb = bytes([255, 0, 0] if x < size//2 else [0, 255, 0]) if outer else bytes(3)
+                    if grown[3*i:3*i+3] != rgb:
+                        raise RuntimeError("跨对象发光串色")
+                count += changed
+            stats = row["channels"][kind]
+            positions = [(size//2-1)*size+x for x in (x0, x1-1, x1, size-x1-1, size-x1, size-x0-1)]
+            if (not count or count != stats["changed"] or stats["checked"] != padded
+                    or [list(grown[3*i:3*i+3]) for i in positions] != stats["center"]):
+                raise RuntimeError("贴图差异计数或中心行与回执不符")
+
+
+def _verify_edges(result, receipt):
+    if not __package__:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        from BlenderTools import atlas_edges
+    finally:
+        if not __package__:
+            sys.path.pop(0)
+    for name, expected in (("clean", 0), ("witness", 1)):
+        image = result/(name+".png")
+        report = atlas_edges(path=str(image), profile=receipt["profile"], timeout=60)
+        if not report["ok"] or report["data"] != receipt[name]:
+            raise RuntimeError("贴图或覆盖回执已改变")
+        data = report["data"]
+        if (data["contaminated_pixels"] != expected or data["core_changed"]
+                or data["checked_pixels"] != 128 or data["status"] != ("FAIL" if expected else "PASS")):
+            raise RuntimeError("污染样本或供体不符")
+        raw = decode(image.read_bytes(), 32, 16)
+        offset = ((15-4)*32+7)*3
+        if list(raw[offset:offset+3]) != ([0, 255, 0] if expected else [255, 0, 0]):
+            raise RuntimeError("独立解码的边距样点颜色不符")
+    if not receipt["rejected"] or (result/"blocked.png").exists():
+        raise RuntimeError("污染图集被交付")
 
 
 def _verify_render(result, receipt):
@@ -133,6 +229,14 @@ def _check(folder, case):
     if (host["code"] != 0 or receipt["pid"] != host["pid"] or not receipt["build"]
             or receipt["restored"] is not True):
         raise RuntimeError(f"{case} 进程、版本或恢复回执不一致")
+    if case == "uv_self_overlap":
+        _verify_self(receipt)
+    if case == "uv_pixel_pack":
+        _verify_pixel_pack(result, receipt)
+    if case == "atlas_padding":
+        _verify_padding(result, receipt)
+    if case == "atlas_edge_check":
+        _verify_edges(result, receipt)
     if case == "bevel_position":
         _verify_position(receipt)
     if case == "uv_pack":
@@ -154,7 +258,7 @@ def review(output):
     """复查已有摘要和回执。只接受启动器生成的完整清单。"""
     root = Path(output).resolve(strict=True)
     recorded = json.loads((root/"summary.json").read_text(encoding="utf8"))
-    if not isinstance(recorded, dict) or set(recorded) not in (set(_CASES), set(_CASES+_EXTENDED), set(_ATLAS)):
+    if not isinstance(recorded, dict) or set(recorded) not in (set(_CASES), set(_CASES+_EXTENDED), set(_ATLAS), set(_MARGINS)):
         raise RuntimeError("流程列表不完整")
     actual = {case: _check(root/case, case) for case in recorded}
     if recorded != actual or len({row["build"] for row in actual.values()}) != 1:
@@ -162,15 +266,17 @@ def review(output):
     return actual
 
 
-def run(blender, output, *, extended=False, atlas=False):
-    if extended and atlas:
+def run(blender, output, *, extended=False, atlas=False, margins=False):
+    if sum((extended, atlas, margins)) > 1:
         raise ValueError("每次只运行一组")
     exe = Path(blender).resolve(strict=True)
     root = Path(output).resolve()
     root.mkdir()
     summary = {}
     builds = set()
-    cases = _ATLAS if atlas else _CASES + _EXTENDED if extended else _CASES
+    cases = _CASES + _EXTENDED if extended else _CASES
+    if atlas or margins:
+        cases = _ATLAS if atlas else _MARGINS
     for case in cases:
         folder = _launch(exe, root/case, f"blender_{case}.py")
         summary[case] = _check(folder, case)
@@ -188,11 +294,12 @@ if __name__ == "__main__":
     mode.add_argument("--blender", help="可信 Blender 可执行文件")
     mode.add_argument("--review", action="store_true", help="只读复核现有目录和贴图，无需 Blender")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--margins", action="store_true", help="第五轮岛内折叠、像素边距和边缘污染复测")
     group.add_argument("--atlas", action="store_true", help="单独运行第四轮指定栈位置、排布与共用图集测试")
     group.add_argument("--extended", action="store_true", help="追加第三轮的四组实机测试")
     parser.add_argument("output", help="新建的私有目录路径或现有复测目录")
     args = parser.parse_args()
-    if args.review and (args.extended or args.atlas):
-        parser.error("复核时按现有摘要确认范围，省略 --extended 和 --atlas")
+    if args.review and (args.extended or args.atlas or args.margins):
+        parser.error("复核时按现有摘要确认范围，省略 --extended、--atlas 和 --margins")
     print(json.dumps(review(args.output) if args.review else run(
-        args.blender, args.output, extended=args.extended, atlas=args.atlas)))
+        args.blender, args.output, extended=args.extended, atlas=args.atlas, margins=args.margins)))

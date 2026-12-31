@@ -24,7 +24,7 @@ def _regular(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def inspect_png(path, size):
+def inspect_png(path, size, *, scanlines=None):
     """核对常规 RGB(A) 8/16 位非交错 PNG。逐块计算 CRC，限制解压内存。"""
     identity = _regular(path)
     _valid(45 <= identity[2] <= 512*1024*1024)
@@ -70,6 +70,8 @@ def inspect_png(path, size):
                                 raise QueryError("INVALID_RENDER", "PNG 压缩流损坏") from error
                             _valid(not stream.unused_data and count+len(raw) <= stride*h
                                    and all(v < 5 for v in raw[(-count) % stride::stride]))
+                            if scanlines is not None:
+                                scanlines.extend(raw)
                             count += len(raw)
                             data = stream.unconsumed_tail
             _valid(crc == int.from_bytes(read(4), "big"))

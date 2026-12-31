@@ -39,6 +39,18 @@ def stage(record, scene, targets):
             raise QueryError("OUTPUT_MISMATCH", "暂存位置被占用或目标未烘焙")
         _save(image, path, scene)
         record["images"].append(_inspect(path, list(image.size)))
+        if record.get("margin_px"):
+            record["atlas_file"] = files._regular(path)
+
+
+def checked_atlas_path(record):
+    """边距复核只读受控的暂存文件。交付时仍按原流程复核占用和内容。"""
+    image, = record["images"]
+    folder = paths.verify(record["layout"], record["stamp"])
+    path = folder/image["file"]
+    if files._regular(path) != record["atlas_file"] or _inspect(path, image["size"]) != image:
+        raise QueryError("OUTPUT_CHANGED", "待复核的图集文件已改变")
+    return path
 
 
 def _move(src, dst):
@@ -62,6 +74,8 @@ def _verify(record):
             if os.path.lexists(dst):
                 raise QueryError("OUTPUT_OCCUPIED", "交付路径已被占用", file=name)
             path = folder/name
+            if record.get("margin_px") and files._regular(path) != record["atlas_file"]:
+                raise QueryError("OUTPUT_CHANGED", "已复核的图集文件被替换", file=name)
         else:
             if not os.path.lexists(dst) or list(files._regular(dst)) != record["confirmed"].get(name):
                 raise QueryError("OUTPUT_CHANGED", "已交付文件身份改变", file=name)

@@ -29,7 +29,7 @@ def _member(plan, geometry_source):
     uid = plan["args"]["object_uid"]
     blockers = set(plan["blockers"])
     uv = info["uv"]["target"] if info["uv"] else None
-    overlap = None
+    overlap = self_overlap = None
     if not blockers:
         if info["bake_type"] == "EMIT":
             _, scene, _ = _host()
@@ -50,12 +50,19 @@ def _member(plan, geometry_source):
             blockers.add("ATLAS_UV_INCOMPLETE")
         if overlap["known_total"]:
             blockers.add("ATLAS_ISLAND_OVERLAP")
+        from ._uv_self_overlap import uv_self_overlaps
+        self_overlap = uv_self_overlaps(uid=uid, source=geometry_source, layer=uv, limit=5)()
+        if not self_overlap["complete"]:
+            blockers.add("ATLAS_SELF_INCOMPLETE")
+        if self_overlap["known_total"]:
+            blockers.add("ATLAS_SELF_OVERLAP")
     return dict(uid=uid, guard=plan["guard"], uv=uv, slots=info["slots"], overlap=overlap,
-                projection=info.get("projection"), image_uids=[i["uid"] for i in info["images"]],
+                self_overlap=self_overlap, projection=info.get("projection"),
+                image_uids=[i["uid"] for i in info["images"]],
                 blockers=sorted(blockers), warnings=info["warnings"])
 
 
-def plan(*, object_uid, object_uids, geometry_source, **options):
+def plan(*, object_uid, object_uids, geometry_source, margin_px, **options):
     if object_uid is not None or type(object_uids) not in (list, tuple) or not 2 <= len(object_uids) <= 16:
         _invalid("object_uids", "需要 2 至 16 个低模 UID，与 object_uid 互斥")
     ids = list(object_uids)
@@ -72,6 +79,8 @@ def plan(*, object_uid, object_uids, geometry_source, **options):
         members = [_member(p, geometry_source) for p in checked(plans)]
         args = dict(plans[0]["args"], object_uids=ids)
         del args["object_uid"]
+        if margin_px:
+            args["margin_px"] = margin_px
         base = plans[0]["report"]
         blockers = {code for row in members for code in row["blockers"]}
         if not bpy.app.background or args["interactive"]:
@@ -92,9 +101,17 @@ def plan(*, object_uid, object_uids, geometry_source, **options):
                 blockers.add("ATLAS_UV_INCOMPLETE")
             if cross["known_total"]:
                 blockers.add("ATLAS_CROSS_OVERLAP")
+        margin = None
+        if margin_px and not blockers:
+            from ._atlas_margin import inspect_margin
+            margin = inspect_margin(ids, layer, geometry_source, base["images"][0]["size"], margin_px)
+            blockers.update(margin["blockers"])
+            if not margin["complete"]:
+                blockers.add("ATLAS_MARGIN_INCOMPLETE")
+        checked_self = all(m["self_overlap"] and m["self_overlap"]["complete"] for m in members)
         atlas = dict(object_uids=ids, geometry_source=geometry_source, members=members,
-                     uv_layer=layer, cross_uv=cross, overlap_policy="REJECT", margin=0,
-                     island_self_overlap_checked=False)
+                     uv_layer=layer, cross_uv=cross, overlap_policy="REJECT", margin=margin_px,
+                     margin_px=margin_px, margin_check=margin, island_self_overlap_checked=checked_self)
         info = dict(atlas=atlas, scope="ISOLATED_ATLAS", in_place_allowed=False,
                     bake_type=base["bake_type"], bake_options=dict(base["bake_options"], use_clear=False),
                     scene=base["scene"], context=base["context"], output=base["output"],

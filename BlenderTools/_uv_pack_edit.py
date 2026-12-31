@@ -13,7 +13,8 @@ from ._plans import _object, digest, measure
 from ._queries import _host
 from ._repair import _blockers
 from ._uv_overlap import uv_overlaps
-from ._uv_pack_layout import layout, overlaps
+from ._uv_pack_layout import layout, overlaps, read_checks
+from ._uv_self_overlap import capture_triangles
 
 
 def _locate(ids):
@@ -30,6 +31,8 @@ def _read(objects, name):
         view = MeshView(obj, obj.data, "ORIGINAL")
         layer = view.layers.get(name)
         geos[uid] = view.snapshot(topology=False, layer=layer, pins=True) if layer is not None else None
+        if layer is not None:
+            geos[uid].uv_triangles = capture_triangles(view)
     return geos
 
 
@@ -65,8 +68,14 @@ def assess(spec):
     record = dict(kind="uv_pack", spec=spec, meshes=meshes, copies={}, context=context, geometry=geometry,
                   targets={r["uid"]: r["data_uid"] for r in rows}, before=info["overlap_before"],
                   evaluated_before=evaluated)
+    for phase in ("before", "after"):
+        metrics = dict(self_overlap=info["self_"+phase])
+        if "image_size" in spec:
+            metrics["pixel"] = info["pixel_"+phase]
+        record["checks_"+phase] = metrics
     plan = dict(action="UV_PACK", args=spec, status=status, ready=status == "READY", guard=digest(record),
-                object_uids=ids, objects=rows, layer=spec["layer"], source="ORIGINAL", margin=spec["margin"],
+                object_uids=ids, objects=rows, layer=spec["layer"], source="ORIGINAL",
+                margin=None if "image_size" in spec else spec["margin"],
                 frame=scene.frame_current, subframe=scene.frame_subframe, evaluated_before=evaluated, **info)
     return plan, record, data, updates
 
@@ -100,7 +109,10 @@ def _observe(record):
     spec = record["spec"]
     geometry, evaluated = _evaluate(spec)
     _, _, objects, _, _ = _check(record)
-    original = overlaps(_read(objects, spec["layer"]), spec)
+    geos = _read(objects, spec["layer"])
+    phase = "after" if any(row["linked"] for row in record["copies"].values()) else "before"
+    _require(read_checks(geos, spec) == record["checks_"+phase], "岛内重叠或像素间距读数与预期不符")
+    original = overlaps(geos, spec)
     return geometry, original, evaluated
 
 
@@ -263,6 +275,10 @@ def execute(request, supplied, keep, pending):
                       copies=[dict(uid=uid, original_data_uid=record["targets"][uid],
                                    copy_data_uid=row["identity"][0][0])
                               for uid, row in record["copies"].items()])
+        for key in ("image_size", "margin_px", "border_uv", "gap_uv", "pixel_before", "pixel_after",
+                    "self_before", "self_after"):
+            if key in plan:
+                result[key] = plan[key]
         digest(result)
         check_time()
         if keep:

@@ -21,11 +21,19 @@ class CoverageTests(unittest.TestCase):
     def test_scope(self):
         tools = suite.requirements(self.entries)
         self.assertEqual([sum(v["kind"] == k for v in tools.values())
-                          for k in ("query", "template", "write")], [29, 9, 22])
+                          for k in ("query", "template", "write")], [29, 10, 22])
         self.assertEqual({k for k, v in tools.items() if "protection" in v}, set(suite.audit.bt.WRITES))
         self.assertEqual(tools["plan_uv_pack"], dict(kind="query", case="uv_pack"))
         self.assertEqual(set(suite.INPUTS) - {"plan_uv_pack"} | {"cache_package", "plan_cache_repair", "plan_cache_playback",
                                             "plan_clip_conform"}, set(suite.DEPENDENCIES))
+
+    def test_atlas_positive_requires_checked_clean_pixels(self):
+        data = row("atlas_edges", status="PASS", complete=True, checked_pixels=14,
+                   items=0, args=["profile", "path"])
+        self.assertEqual(suite.check_calls("atlas_edge_check", [data])["atlas_edges"]["positive"], 1)
+        for bad in (dict(status="FAIL", items=1), dict(complete=False), dict(checked_pixels=0)):
+            with self.assertRaises(RuntimeError):
+                suite.check_calls("atlas_edge_check", [dict(data, **bad)])
 
     def test_pack_needs_a_positive_multi_object_example(self):
         name = "plan_uv_pack"

@@ -2086,6 +2086,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 在对象模式用 `bt.delivery_check(object_uids=ids, max_triangles=budget)` 对比原始和求值几何，排查倒角后才出现的短边、退化面。详见[按交付清单复核及导出复读](../docs/MAINTENANCE_02.md)。
 
+检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
+
 多个对象要共用一张图时，先用 [`plan_uv_pack`](../docs/UV_PACK.md) 规划同名 UV 层，`model(keep=True, plan=...)` 在独立副本排布。对当前结果重新做 [`plan_bake_execution`](../docs/ATLAS_BAKE.md) 预检，传 `object_uids`。烘焙要求分区互斥。恢复时先完成烘焙收尾，再用同一个 `restore_model` 凭据撤回整组排布。见[第四轮实测](../docs/MAINTENANCE_04.md)。
 
 把三项组合使用时请参阅[第三轮维护实测](../docs/MAINTENANCE_03.md)，其中有跨对象图集检查、原始边与求值几何的区别，以及保留修改、烘焙和恢复的次序。

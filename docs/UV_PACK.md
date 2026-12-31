@@ -15,7 +15,7 @@ def data(reply):
     return reply["data"]
 
 def inspect_layout(uids, layer, allow_pairs=()):
-    plan = data(bt.plan_uv_pack(object_uids=uids, layer=layer, margin=8/2048,
+    plan = data(bt.plan_uv_pack(object_uids=uids, layer=layer, margin=0.01,
                                 allow_pairs=allow_pairs, limit=10, timeout=60))
     print(plan["status"], plan["blockers"], plan["protected"])
     print(plan["changed_objects"], plan["changed_loops"], plan["scale"])
@@ -25,9 +25,28 @@ def inspect_layout(uids, layer, allow_pairs=()):
 
 - `layer` 必须是每个对象上都存在的同名原始 UV 层。`epsilon` 默认 0.000001，决定岛连通性，与 `uv_islands` 一致。
 - 任一面角被固定时，所在整岛保留原坐标。明确允许叠放的岛也保持原位。若已确认对象 A 的岛 0 与对象 B 的岛 3 应共用，可传 `allow_pairs=[[[uid_a, 0], [uid_b, 3]]]`。同对象两个不同岛也可配对。每对必须实际重叠，列表不可重复，最多 100 对。三岛相互覆盖需逐对声明。
-- `margin` 为可移动岛包围盒与其他岛包围盒及图块边界的最小 UV 间距，默认 0.01，取值从 0 到小于 0.5。例如 2048 像素方图上 8 像素为 `8/2048`。固定区域之间及其与图块边界可以小于此间距，仍须处在图块内且不能有未许可的正面积重叠。烘焙外扩像素需要单独预留。
+- `margin` 为可移动岛包围盒与其他岛包围盒及图块边界的最小 UV 间距，默认 0.01，取值从 0 到小于 0.5。固定区域之间及其与图块边界可以小于此间距，仍须处在图块内且不能有未许可的正面积重叠。需要为烘焙外扩留空间时，可改用下文的像素模式。
 - 可移动岛只做平移和统一等比缩小。先尝试保持原尺寸，从长边较大的岛开始放置，每件取可用的最低空位，同高时取最左侧。无解时按 0.85 倍缩小重试，最多尝试 20 轮。预留单精度写回空间，再复核实际面角、间距、岛分区、断边与有向面积。仅使用轴对齐包围盒，不旋转、不填入凹形内部，也不保证达到最密排布。
 - `overlap_before` 与 `overlap_after` 同时检查各对象内部的不同岛和对象间的岛对。每个端点都是 `[对象 UID, 岛号]`。`protected`、`placements` 仅展示前 `limit` 个样本，`protected_total` 和 `placement_total` 反映对应总数。计划保留当前对象、共享关系、活跃帧、修改器和数据指纹。
+- 两种间距模式都检查原始层同一岛内的面重叠及单面折叠。按 Blender 实际面角三角剖分判断，单纯接边不算覆盖。`self_before` 和 `self_after` 提供 `complete`、`total`、`known_total`、`items` 和 `incomplete_uids`。如果有自重叠，请先修正展开。许可列表只用于不同岛。
+
+## 按贴图像素预留外扩空间
+
+同时传入 `image_size=[宽, 高]` 和 `margin_px=p`。宽、高为正整数，总像素数不超过 1,048,576。每侧外扩量 `p` 为 0 至 64 的整数。像素模式取代默认 UV 间距，不能再传自定义的 `margin`。请传实际图集尺寸，本工具不会读取图像或推断使用哪张贴图。
+
+```python
+def inspect_pixels(uids, layer, allow_pairs=()):
+    plan = data(bt.plan_uv_pack(object_uids=uids, layer=layer, image_size=[1024, 512],
+                                margin_px=4, allow_pairs=allow_pairs, timeout=60))
+    print(plan["status"], plan["blockers"], plan["border_uv"], plan["gap_uv"])
+    print(plan["pixel_before"], plan["pixel_after"])
+    return plan
+```
+
+- 岛到块边至少留 `p` 像素，相邻两岛为两侧留出至少 `2p` 像素。固定岛也参与。许可对只免除彼此的间距要求，仍须满足到边界和其他岛的间距。
+- 对 1024 × 512 的图集，每侧 4 像素对应 U、V 边距 `[4/1024, 4/512]`，两岛的间距为 `[8/1024, 8/512]`。间距按轴对齐包围盒计算，横向或纵向空隙至少有一项须达到要求。斜向或凹形布局可能因此被保守阻止。0 像素仍须在单块内且不能有未许可重叠。
+- 查看 `pixel_before` 和 `pixel_after` 的 `min_border_px`、`min_gap_px`、`conflict_total`、`protected_conflicts` 和 `conflicts`。没有需要比较的岛对时 `min_gap_px` 为空。报告优先列出无法移动的冲突岛。只有 `complete=True` 时才可使用最小值和总数。计划未能生成排布时，拟写入报告可以为空。
+- 保留副本前会按实际写入坐标重新测量，恢复时再对照基线。更换贴图尺寸、外扩量或修改器后需要重新检查。烘焙前仍须核对接收对象、目标图像与求值来源。
 
 | 计划结果 | 如何处理 |
 | --- | --- |
@@ -35,6 +54,8 @@ def inspect_layout(uids, layer, allow_pairs=()):
 | `NO_CHANGE` | 图集已符合约束，无需执行。 |
 | `BLOCKED` | 先看 `blockers`。不执行部分排布。缺少 UV、退化、无法验证、未支持的属性和数据依赖均可能阻止写入。 |
 | `PROTECTED_OVERLAP`、`PROTECTED_OUTSIDE_TILE` | 检查原位保护区域的冲突或越界。仅在明确需要共用时声明岛对。 |
+| `PROTECTED_MARGIN` | 固定岛或许可共用区域的间距不够。查看 `pixel_before.conflicts`，其中 `BORDER` 指块边，`GAP` 指岛间。 |
+| `SELF_OVERLAP`、`SELF_OVERLAP_INCOMPLETE` | 岛内重叠或检查不完整。核对 `self_before`、`self_after` 及相应对象的 `uv_self_overlaps`。 |
 | `NO_SPACE`、`PACK_BUDGET_EXHAUSTED` | 指定间距下找不到空位，或已用完布局工作量预算。可复查固定区域、间距和图集成员。 |
 | `ALLOW_PAIR_NOT_OVERLAPPING` | 许可列表中至少有一对没有实际覆盖，请重新确认源层和岛号。 |
 
@@ -67,15 +88,16 @@ def inspect_retained(plan):
 - 显式恢复失败时原凭据仍保留。若实际状态与预检不符，先核对原始引用、源数据、当前副本和共享使用者。预览没有给出可重试凭据时，也须检查现场并保留独立备份。
 - 若在准备副本时中断，每个尚未挂接的副本单独核对。只有身份正确、没有使用者、待改面角仍是原值或本次计划的精确值，且其他属性都与原始快照一致时才清理。出现在 `copy_uids` 里的未确认副本需要人工核查，不能当作无用数据直接删除。
 
-`before` 和 `after` 反映原始图集。`evaluated_before` 与 `evaluated_after` 单独报告当前视口依赖图中的跨对象重叠。修改器可能改变岛号，因此求值报告列出全部跨对象命中，不自动套用原始岛的许可列表。还须逐件核对修改器产生的对象内部重叠与实际渲染设置。检查范围不含同一岛内部的折叠、材质节点的额外坐标变换或渲染器使用的重复采样。
+`before` 和 `after` 反映原始图集。`evaluated_before` 与 `evaluated_after` 单独报告当前视口依赖图中的跨对象重叠。修改器可能改变岛号，因此求值报告列出全部跨对象命中，不自动套用原始岛的许可列表。还须逐件核对修改器产生的对象内部重叠与实际渲染设置。检查范围不含材质节点的额外坐标变换或渲染器使用的重复采样。
 
 ## 复测
 
-在仓库根目录执行。后台脚本仅用于工厂启动的独立实例，事先为其新建空目录并替换命令末尾的 `pack-output`。目录中会生成合成基线和回执。
+在仓库根目录执行。后台脚本仅用于工厂启动的独立实例。分别新建两个空目录并替换命令末尾的路径。目录中会生成合成基线和回执。
 
 ```sh
 python -B -m unittest discover -s tests -p "test_uv*.py"
 blender --background --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python tests/blender_uv_pack.py -- pack-output
+blender --background --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python tests/blender_uv_pixel_pack.py -- pixel-pack-output
 ```
 
 Blender 5.1.2 工厂后台样例中，两件目标物和一件清单外的物体共用原网格。两个目标各有一个带固定面角的岛和一个明确允许共用的岛。四个保护岛位置不变，其余两岛按 0.52200625 倍缩小并平移，共改动八个面角。
@@ -86,3 +108,14 @@ Blender 5.1.2 工厂后台样例中，两件目标物和一件清单外的物体
 | 视口求值跨对象重叠 | 14 对 | 4 对，含阵列复制 | 14 对 |
 
 检查同时核对了其他 UV 层、固定标记、形态键、权重和清单外的原始网格。故意改变副本或共享原件时，恢复会在切换任何对象前停止。模拟第二件对象挂接或恢复失败时，第一件回到本次调用前的状态。再次核对后整批恢复成功，重新打开基线文件仍为原来的共享关系与七对原始跨对象重叠。
+
+像素模式另用两件共享网格、四个保护岛和两个可移动岛复测。在 Blender 5.1.2 中保留排布副本后，直接读取各面角坐标并换算为图像像素，测量值与报告一致。下表保留五位小数。
+
+| 贴图宽 × 高 | 每侧预留 | 实测最小块边距 | 实测最小岛间距 |
+| --- | ---: | ---: | ---: |
+| 64 × 32 | 2 | 2.00002 | 4.00000 |
+| 64 × 128 | 2 | 2.00003 | 4.00000 |
+| 128 × 64 | 3 | 3.00003 | 6.00003 |
+| 128 × 32 | 4 | 4.00000 | 8.00000 |
+
+把第一组尺寸换为 32 × 64 时，固定岛的横向空隙从 4 像素变为 2 像素，低于两侧合计所需的 4 像素。改用 128 × 16、每侧 3 像素时，固定岛距块边仅 2 像素。这两种排布均被阻止。另测同岛两面折回重叠、三角形退化、预览恢复、保留后恢复和文件重开。

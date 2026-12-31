@@ -84,10 +84,13 @@ def _finish(record, error=None):
             if record.get("sources") or record.get("atlas"):
                 scene = _projection.scene_for(target, bpy)
             delivery.stage(record, scene, copies.targets(target, bpy))
+            if record.get("margin_px"):
+                _backend(record).inspect_stage(record)
             check_time()
     except (Exception, KeyboardInterrupt) as exc:
         error = exc
     finally:
+        record.pop("atlas_owners", None)
         with recovery_scope():
             try:
                 _backend(record).restore(record)
@@ -104,6 +107,10 @@ def _finish(record, error=None):
         code = error.code if isinstance(error, QueryError) else (
             "CANCELLED" if isinstance(error, KeyboardInterrupt) else "BAKE_FAILED")
         details = _details(record)
+        if code == "ATLAS_EDGE_CONTAMINATION":
+            details["edge_check"] = error.details.get("report")
+        if code in ("ATLAS_MARGIN_COLLISION", "ATLAS_MARGIN_BORDER", "ATLAS_PIXEL_CONFLICT"):
+            details["conflict"] = error.details
         if not retained:
             details["staging"] = None
         raise QueryError(code, "烘焙未交付，现场已恢复。请核对保留文件",
@@ -116,7 +123,7 @@ def _launch(plan):
     args = plan["args"]
     evaluated = args.get("geometry_source") == "EVALUATED"
     record = dict(uid=args.get("object_uid"), source=plan["guard"], selection=state.selection(),
-                  sources=args.get("source_uids"), atlas="object_uids" in args,
+                  sources=args.get("source_uids"), atlas="object_uids" in args, margin_px=args.get("margin_px", 0),
                   projection_uv=plan["report"]["bake_options"]["uv_layer"] if evaluated else None,
                   phase="COPY", started=False, events=[], handlers={},
                   owned={kind: [] for kind in ("objects", "meshes", "materials", "images")})
@@ -157,6 +164,7 @@ def bake(*, plan):
     后台支持自身 EMIT 或指定来源的 NORMAL、AO 投射。工厂窗口仅支持 EMIT。
     EVALUATED 只投射已核准的静态求值网格，原件修改器不应用、不移除。
     多对象图集逐件烘焙，检查实际像素归属后合并，返回 atlas.members 各件覆盖像素及 uncovered。
+    正边距图集另返回 atlas.padding 填充统计和 atlas.edge_check 暂存 PNG 边缘复核。
     工厂窗口返回 RUNNING 时保留 job，等待主循环后用 finish_bake 读取并收尾。
     错误详情的 recovery 用于 restore_bake，resume 仅供 resume_bake 继续交付。超时不能抢占同步操作符。
     """

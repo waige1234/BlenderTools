@@ -1,6 +1,7 @@
 """单块 UV 图集的确定性排布。只接收值快照，不操作宿主。"""
 
 from copy import copy
+from math import isfinite
 from struct import pack, unpack
 
 from ._core import checked
@@ -10,6 +11,70 @@ from ._uv_overlap import _Exhausted, _charge, _cross_report
 
 _MAX_WORK = 2_000_000
 _PAD = 2**-21  # 预留单精度舍入空间，写入值仍按请求的实际间距逐对复核。
+
+
+def pixel_clearance(boxes, allowed, size, margin_px, limit=10, *, fixed=frozenset(), budget=None):
+    """在图像像素坐标中比较轴对齐包围盒。两侧各保留 p，明确许可的岛对免除彼此间距。"""
+    width, height = size
+    budget = [_MAX_WORK] if budget is None else budget
+    keys = sorted(boxes)
+    border = gap = None
+    count = protected = 0
+    anchors, movable = [], []
+
+    def conflict(kind, endpoints, value, required):
+        nonlocal count, protected
+        if value >= required:
+            return
+        held = all(k in fixed for k in endpoints)
+        count += 1
+        protected += int(held)
+        rows = anchors if held else movable
+        if len(rows) < limit:
+            rows.append(dict(kind=kind, islands=[list(k) for k in endpoints], actual_px=value,
+                             required_px=required, protected=held))
+
+    complete, exhausted = bool(keys), False
+    try:
+        for i, key in enumerate(checked(keys)):
+            _charge(budget)
+            a, b, c, d = boxes[key]
+            if not all(isfinite(z) for z in (a, b, c, d)) or a >= c or b >= d:
+                complete = False
+                break
+            value = min(a*width, (1-c)*width, b*height, (1-d)*height)
+            border = value if border is None else min(border, value)
+            conflict("BORDER", (key,), value, margin_px)
+            for j in checked(range(i)):
+                _charge(budget)
+                other = keys[j]
+                if (other, key) in allowed or (key, other) in allowed:
+                    continue
+                x, y, u, v = boxes[other]
+                value = max(0., max(a-u, x-c)*width, max(b-v, y-d)*height)
+                gap = value if gap is None else min(gap, value)
+                conflict("GAP", (other, key), value, 2*margin_px)
+    except _Exhausted:
+        complete, exhausted = False, True
+    return dict(complete=complete, budget_exhausted=exhausted,
+                status="INCOMPLETE" if not complete else "FAIL" if count else "PASS",
+                min_border_px=border if complete else None, min_gap_px=gap if complete else None,
+                conflict_total=count if complete else None, protected_conflicts=protected if complete else None,
+                conflicts=(anchors+movable)[:limit], truncated=count > limit)
+
+
+def _self_report(geos, epsilon, limit):
+    from ._uv_self_overlap import inspect_self
+
+    known, items, incomplete = 0, [], []
+    for uid, geo in checked(sorted(geos.items())):
+        result = inspect_self(geo, epsilon, limit)
+        if not result["complete"]:
+            incomplete.append(uid)
+        known += result["known_total"]
+        items.extend(dict(uid=uid, **item) for item in result["items"][:limit-len(items)])
+    return dict(complete=not incomplete, total=known if not incomplete else None,
+                known_total=known, items=items, truncated=known > limit, incomplete_uids=incomplete)
 
 
 def overlaps(geos, spec):
@@ -39,42 +104,43 @@ def _fits(boxes, fixed, margin, budget):
     return True
 
 
-def _slot(rectangles, w, h, gap, budget):
+def _slot(rectangles, w, h, edge, gap, budget):
     """从左边界及每个已有盒的右边界出发，沿 Y 轴寻找最低的空位。"""
     best = None
+    mx, my = edge
+    gx, gy = gap
     obstacles = sorted(rectangles, key=lambda r: r[1])
-    for x in checked(sorted({gap, *(r[2]+gap for r in rectangles)})):
-        if x + w + gap > 1:
+    for x in checked(sorted({mx, *(r[2]+gx for r in rectangles)})):
+        if x + w + mx > 1:
             break
-        y = gap
+        y = my
         for a, b, c, d in checked(obstacles):
             _charge(budget)
-            if x >= c+gap or x+w+gap <= a:
+            if x >= c+gx or x+w+gx <= a:
                 continue
-            if y+h+gap <= b:
+            if y+h+gy <= b:
                 break
-            y = max(y, d+gap)
-        if y+h+gap <= 1 and (best is None or (y, x) < best):
+            y = max(y, d+gy)
+        if y+h+my <= 1 and (best is None or (y, x) < best):
             best = (y, x)
-            if y == gap:
+            if y == my:
                 break
     if best is not None:
         y, x = best
         return x, y, x+w, y+h
 
 
-def _place(boxes, fixed, gap, budget):
+def _place(boxes, fixed, edge, gap, budget):
     sizes = {key: (c-a, d-b) for key, (a, b, c, d) in boxes.items() if key not in fixed}
     order = sorted(sizes, key=lambda k: (-max(sizes[k]), -min(sizes[k]), k))
-    max_size = max(max(size) for size in sizes.values())
-    scale = min(1., (1-2*gap)/max_size)
+    scale = min(1., *((1-2*edge[i])/max(size[i] for size in sizes.values()) for i in range(2)))
     if scale <= 0:
         return None, None
     for _ in range(20):
         layout = {key: boxes[key] for key in sorted(fixed)}
         for key in checked(order):
             w, h = sizes[key]
-            rect = _slot(layout.values(), w*scale, h*scale, gap, budget)
+            rect = _slot(layout.values(), w*scale, h*scale, edge, gap, budget)
             if rect is None:
                 break
             layout[key] = rect
@@ -126,12 +192,35 @@ def _geometry_preserved(before, after, epsilon):
     return True
 
 
+def _pixels(boxes, fixed, spec, budget):
+    pairs = {(tuple(a), tuple(b)) for a, b in spec["allow_pairs"]}
+    return pixel_clearance(boxes, pairs, spec["image_size"], spec["margin_px"],
+                           spec["limit"], fixed=fixed, budget=budget)
+
+
+def read_checks(geos, spec):
+    """从本次实际坐标重新测量，避免把预检数值当作写入后的读数。"""
+    report = dict(self_overlap=_self_report(geos, spec["epsilon"], spec["limit"]))
+    if "image_size" in spec:
+        _, _, boxes, pinned = _collect(geos, spec)
+        fixed = pinned | {tuple(end) for pair in spec["allow_pairs"] for end in pair}
+        report["pixel"] = _pixels(boxes, fixed, spec, None)
+    return report
+
+
 def layout(geos, spec):
     """允许对的两个岛与所有带固定点的岛均原位保留，报告限制不改变实际范围。"""
     limit, margin, eps = spec["limit"], spec["margin"], spec["epsilon"]
     initial = overlaps(geos, spec)
+    initial_self = _self_report(geos, eps, limit)
     out = dict(overlap_before=initial, overlap_after=None, blockers=[], changed_loops=0,
-               changed_objects=0, protected=[], placement_total=0, placements=[], scale=None)
+               self_before=initial_self, self_after=None, changed_objects=0, protected=[],
+               placement_total=0, placements=[], scale=None)
+    pixels = "image_size" in spec
+    if pixels:
+        size, p = spec["image_size"], spec["margin_px"]
+        out.update(image_size=size, margin_px=p, border_uv=[p/n for n in size], gap_uv=[2*p/n for n in size],
+                   pixel_before=None, pixel_after=None)
 
     def blocked(reason):
         out["blockers"].append(reason)
@@ -139,6 +228,10 @@ def layout(geos, spec):
 
     if not initial["complete"]:
         return blocked("UV_INCOMPLETE")
+    if not initial_self["complete"]:
+        return blocked("SELF_OVERLAP_INCOMPLETE")
+    if initial_self["known_total"]:
+        return blocked("SELF_OVERLAP")
     if any(not row["island_count"] for row in initial["objects"]):
         return blocked("EMPTY_UV")
     if initial["allowed"] != len(spec["allow_pairs"]):
@@ -155,25 +248,51 @@ def layout(geos, spec):
         return blocked("DEGENERATE_FACE")
     budget = [_MAX_WORK]
     try:
-        if _fits(boxes, fixed, margin, budget):
+        if pixels:
+            current = out["pixel_before"] = _pixels(boxes, fixed, spec, budget)
+            if not current["complete"]:
+                return blocked("PACK_BUDGET_EXHAUSTED" if current["budget_exhausted"] else "UV_INCOMPLETE")
+            if current["protected_conflicts"]:
+                return blocked("PROTECTED_MARGIN")
+            fits = not current["conflict_total"] and not initial["unexpected"]
+            edge = tuple(v + _PAD for v in out["border_uv"])
+            gap = tuple(max(v, eps) + _PAD for v in out["gap_uv"])
+        else:
+            fits = _fits(boxes, fixed, margin, budget)
+            gap = edge = (max(margin, eps) + _PAD,) * 2
+        if fits or len(fixed) == len(boxes):
             if initial["unexpected"]:
                 return blocked("PROTECTED_OVERLAP")
-            out.update(scale=1., overlap_after=initial)
+            if pixels:
+                out["pixel_after"] = current
+            out.update(scale=1., overlap_after=initial, self_after=initial_self)
             return out, {}
-        goal, scale = _place(boxes, fixed, max(margin, eps) + _PAD, budget)
+        goal, scale = _place(boxes, fixed, edge, gap, budget)
         if goal is None:
             return blocked("NO_SPACE")
         proposed, updates = _moved(geos, goal, fixed, boxes, corners, scale)
         final = overlaps(proposed, spec)
-        out.update(overlap_after=final, scale=scale)
+        final_self = _self_report(proposed, eps, limit)
+        out.update(overlap_after=final, self_after=final_self, scale=scale)
         if not final["complete"]:
             return blocked("UV_INCOMPLETE")
+        if not final_self["complete"]:
+            return blocked("SELF_OVERLAP_INCOMPLETE")
+        if final_self["known_total"]:
+            return blocked("SELF_OVERLAP")
         after, _, actual, _ = _collect(proposed, spec)
         if any(not _geometry_preserved(analyses[uid], after[uid], eps) for uid in checked(geos)):
             return blocked("ISLAND_OR_AREA_CHANGED")
         if final["unexpected"] or final["allowed"] != initial["allowed"]:
             return blocked("PROTECTED_OVERLAP")
-        if not _fits(actual, fixed, margin, budget):
+        if pixels:
+            proposed_margin = out["pixel_after"] = _pixels(actual, fixed, spec, budget)
+            if not proposed_margin["complete"]:
+                return blocked("PACK_BUDGET_EXHAUSTED" if proposed_margin["budget_exhausted"] else "UV_INCOMPLETE")
+            fits = not proposed_margin["conflict_total"]
+        else:
+            fits = _fits(actual, fixed, margin, budget)
+        if not fits:
             return blocked("MARGIN_NOT_MET")
         movable = sorted(boxes.keys() - fixed)
         out.update(placement_total=len(movable), changed_objects=len(updates),
