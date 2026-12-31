@@ -1,4 +1,4 @@
-"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，--atlas、--margins、--sampling、--quality、--budget 分别运行第四至八轮。"""
+"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，--atlas、--margins、--sampling、--quality、--budget、--adaptive 分别运行第四至九轮。"""
 
 import argparse
 from hashlib import sha256
@@ -28,6 +28,9 @@ _MARGINS = ("uv_self_overlap", "uv_pixel_pack", "atlas_padding", "atlas_edge_che
 
 
 _SAMPLING = ("uv_sloped", "atlas_filter", "atlas_large")
+
+
+_ADAPTIVE = ("atlas_adaptive", "atlas_continuous")
 
 
 _BUDGET = ("atlas_spacing", "atlas_conventions", "atlas_guarded")
@@ -241,6 +244,13 @@ def _check(folder, case):
     if (host["code"] != 0 or receipt["pid"] != host["pid"] or not receipt["build"]
             or receipt["restored"] is not True):
         raise RuntimeError(f"{case} 进程、版本或恢复回执不一致")
+    if case in _ADAPTIVE:
+        if __package__:
+            from . import review_atlas_adaptive, review_atlas_continuous
+        else:
+            import review_atlas_adaptive, review_atlas_continuous
+        audit = review_atlas_adaptive if case == "atlas_adaptive" else review_atlas_continuous
+        audit.review(result, receipt)
     if case in _BUDGET:
         if __package__:
             from . import review_atlas_spacing, review_atlas_conventions, review_atlas_budget
@@ -294,7 +304,7 @@ def review(output):
     """复查已有摘要和回执。只接受启动器生成的完整清单。"""
     root = Path(output).resolve(strict=True)
     recorded = json.loads((root/"summary.json").read_text(encoding="utf8"))
-    groups = (_CASES, _CASES+_EXTENDED, _ATLAS, _MARGINS, _SAMPLING, _QUALITY, _BUDGET)
+    groups = (_CASES, _CASES+_EXTENDED, _ATLAS, _MARGINS, _SAMPLING, _QUALITY, _BUDGET, _ADAPTIVE)
     if not isinstance(recorded, dict) or set(recorded) not in [set(group) for group in groups]:
         raise RuntimeError("流程列表不完整")
     actual = {case: _check(root/case, case) for case in recorded}
@@ -303,8 +313,9 @@ def review(output):
     return actual
 
 
-def run(blender, output, *, extended=False, atlas=False, margins=False, sampling=False, quality=False, budget=False):
-    if sum((extended, atlas, margins, sampling, quality, budget)) > 1:
+def run(blender, output, *, extended=False, atlas=False, margins=False, sampling=False, quality=False, budget=False,
+        adaptive=False):
+    if sum((extended, atlas, margins, sampling, quality, budget, adaptive)) > 1:
         raise ValueError("每次只运行一组")
     exe = Path(blender).resolve(strict=True)
     root = Path(output).resolve()
@@ -320,6 +331,8 @@ def run(blender, output, *, extended=False, atlas=False, margins=False, sampling
         cases = _QUALITY
     if budget:
         cases = _BUDGET
+    if adaptive:
+        cases = _ADAPTIVE
     for case in cases:
         folder = _launch(exe, root/case, f"blender_{case}.py")
         summary[case] = _check(folder, case)
@@ -337,6 +350,7 @@ if __name__ == "__main__":
     mode.add_argument("--blender", help="可信 Blender 可执行文件")
     mode.add_argument("--review", action="store_true", help="只读复核现有目录和贴图，无需 Blender")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--adaptive", action="store_true", help="第九轮有限串色排布与连续位置采样")
     group.add_argument("--budget", action="store_true", help="第八轮目标层级间距、法线绿通道和 AO 采样预算")
     group.add_argument("--quality", action="store_true", help="第七轮多岛、三线性与高分辨率法线及 AO 投射")
     group.add_argument("--sampling", action="store_true", help="第六轮斜边、缩小采样与高分辨率图集复测")
@@ -345,8 +359,9 @@ if __name__ == "__main__":
     group.add_argument("--extended", action="store_true", help="追加第三轮的四组实机测试")
     parser.add_argument("output", help="新建的私有目录路径或现有复测目录")
     args = parser.parse_args()
-    if args.review and (args.extended or args.atlas or args.margins or args.sampling or args.quality or args.budget):
+    if args.review and (args.extended or args.atlas or args.margins or args.sampling or args.quality or args.budget
+                        or args.adaptive):
         parser.error("复核时按现有摘要确认范围，省略样例组选项")
     print(json.dumps(review(args.output) if args.review else run(
         args.blender, args.output, extended=args.extended, atlas=args.atlas, margins=args.margins,
-        sampling=args.sampling, quality=args.quality, budget=args.budget)))
+        sampling=args.sampling, quality=args.quality, budget=args.budget, adaptive=args.adaptive)))

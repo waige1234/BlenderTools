@@ -892,6 +892,15 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第九轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --adaptive --blender blender.exe ./adaptive-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./adaptive-evidence
+```
+
+[第九轮样例](../docs/MAINTENANCE_09.md)运行两个独立工厂进程，输出目录需尚不存在。先按三档容限排布固定梯形与凹 L，读回实际面角剖分、核心覆盖和 RGB8，再保持位置不变复烤最小扩边与不足一像素的反例。另一进程用两张梯形图集和 Cycles 节点板验证 64 个连续位置。复核命令只读本次输出，按独立轮廓、BOX 和混合计算对照实图，并检查回执、恢复和退出状态。输出含本机证据，留在私有目录。
+
 ## 第八轮维护
 
 ```text

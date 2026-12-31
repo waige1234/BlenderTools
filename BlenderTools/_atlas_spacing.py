@@ -103,15 +103,21 @@ def _fixed(profile, size, coarsest, blend, radius):
     return dict(result, status="COVERED" if current >= minimum else "EXPAND", minimum_margin_px=minimum)
 
 
-def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None):
+def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, max_error=None,
+                  sample_domain="CENTER", triangles=None):
     """无需宿主或贴图，按目标层级反推单块图集的保守像素间距。
 
-    image_size=[宽, 高]。levels 为非负层级，允许小数的 TRILINEAR 取较粗一级。
+    image_size=[宽, 高]。levels 为非负层级，小数层级用 TRILINEAR，默认零串色按较粗一级规划。
     在原始核心像素中心，按 BOX、边界钳制和八邻域扩边计算最坏相位。margin_px 是每侧扩边和
     块边留白，gap_px 是两座岛之间应有的空白像素数。feasible 仅核对预算及两颗核心的最小空间。
     可行时把 pack_args、bake_args 分别传给 plan_uv_pack、plan_bake_execution，还须做实际预检。
     可选 profile 为可信烘焙覆盖回执。fixed 按不移动的原覆盖计算所需扩边，COVERED 已足够，
-    EXPAND 要加宽，REPACK 需重排或降低层级。基础回执仅区分对象，逐岛请传 island_profile。
+    EXPAND 要加宽，REDUCE 表示当前扩边冲突但可缩小，REPACK 需重排或降低层级。基础回执仅区分对象，逐岛请传 island_profile。
+    可选 max_error 为 RAW RGB8 单通道允许的绝对偏差上限（整数 0 至 255）。规划按最坏颜色差
+    255 乘外来权重向上取整。sample_domain 默认为 CENTER，CONTINUOUS 保护整个核心像素格。
+    两种模式均按所有目标层级中最严格的间距规划，超出 64 时不提供执行参数。
+    传入 profile 可在固定布局上另求下限。CONTINUOUS 可补充 triangles（按归属分组的三角形，
+    左下原点像素坐标），只用于固定布局复核。此时只用双线性或三线性。跨块与非 RAW 另查。
     像素归属无法代替 UV 轮廓核验或 PNG 复读。大图请增加 timeout。
     """
     if (type(image_size) not in (list, tuple) or len(image_size) != 2
@@ -120,22 +126,45 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None):
         _invalid("image_size", f"需要正整数 [宽, 高]，总像素不超过 {MAX_PIXELS}")
     _levels(levels, filters)
     _validate_size(*image_size, levels)
+    if type(sample_domain) is not str or sample_domain not in ("CENTER", "CONTINUOUS"):
+        _invalid("sample_domain", "需要 CENTER 或 CONTINUOUS")
+    if max_error is not None and (type(max_error) is not int or not 0 <= max_error <= 255):
+        _invalid("max_error", "需要 0 至 255 的整数")
+    continuous = sample_domain == "CONTINUOUS"
+    if triangles is not None and (profile is None or not continuous or "NEAREST" in filters):
+        _invalid("triangles", "需要固定覆盖回执与连续双线性或三线性检查")
+    adaptive = continuous or max_error is not None
+    budget = max_error or 0
     size, selected, modes = list(image_size), sorted(levels), tuple(filters)
 
     def read():
         rows = [_bound(size, level, mode) for level in selected for mode in modes]
-        p = max(row["margin_px"] for row in rows)
+        if adaptive:
+            from ._atlas_envelope import bound
+            for row in rows:
+                row["center_strict_px"] = row["margin_px"]
+                row["center_reach_px"] = row.pop("reach_px")
+                row.update(bound(size, row["level"], row["filter"], budget, continuous))
+                p = row["margin_px"]
+                row.update(gap_px=None if p is None else 2*p)
+        p = None if any(r["margin_px"] is None for r in rows) else max(r["margin_px"] for r in rows)
         blockers = []
-        if p > 64:
+        if p is None or p > 64:
             blockers.append("MARGIN_LIMIT")
-        if min(size) < 2*p+1 or max(size) < 4*p+2:
+        if p is not None and (min(size) < 2*p+1 or max(size) < 4*p+2):
             blockers.append("INSUFFICIENT_SPACE")
-        data = dict(image_size=size, margin_px=p, gap_px=2*p,
-                    margin_uv=[p/n for n in size], gap_uv=[2*p/n for n in size],
+        data = dict(image_size=size, margin_px=p, gap_px=None if p is None else 2*p,
+                    margin_uv=None if p is None else [p/n for n in size],
+                    gap_uv=None if p is None else [2*p/n for n in size],
                     feasible=not blockers, blockers=blockers, results=rows,
                     pack_args=None if blockers else dict(image_size=size.copy(), margin_px=p),
                     bake_args=None if blockers else dict(margin_px=p))
-        if profile is not None:
+        if adaptive:
+            data.update(max_error=budget, sample_domain=sample_domain, color_space="RAW")
+            if profile is not None:
+                from ._atlas_continuous import fixed
+                data["fixed"] = fixed(_coverage(profile), size, rows, continuous, budget, triangles)
+        elif profile is not None:
             data["fixed"] = _fixed(profile, size, 1 << ceil(max(selected)), modes != ("NEAREST",), p)
         return data
 

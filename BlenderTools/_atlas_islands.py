@@ -73,11 +73,12 @@ def decode_islands(profile, owners):
     return raw, [pair.copy() for pair in mapping]
 
 
-def _spans(uv, width, height, budget):
+def _spans(uv, width, height, budget, *, pixel_space=False):
     """逐行给出与三角形有正面积相交的像素区间。使用二进制浮点的精确有理数。"""
     values = [(u.as_integer_ratio(), v.as_integer_ratio()) for u, v in uv]
     scale = max(den for pair in values for _, den in pair)
-    points = [(x*(scale//a)*width, y*(scale//b)*height) for (x, a), (y, b) in values]
+    sx, sy = (1, 1) if pixel_space else (width, height)
+    points = [(x*(scale//a)*sx, y*(scale//b)*sy) for (x, a), (y, b) in values]
     (x, y), (s, t), (u, v) = points
     cross = (s-x)*(v-y) - (u-x)*(t-y)
     if not cross:
