@@ -138,12 +138,7 @@ def _measure(tags, w, h, level, width, height, owners, buffers, core, filters, c
     return list(rows.values())
 
 
-def _options(levels, filters, color_space, compare_color_spaces, normal_reference,
-             normal_tolerance_degrees, tolerance, limit):
-    if type(tolerance) is not int or not 0 <= tolerance <= 255:
-        _invalid("tolerance", "需要 0 至 255 的整数")
-    if type(limit) is not int or not 1 <= limit <= 100:
-        _invalid("limit", "需要 1 至 100 的整数")
+def _levels(levels, filters):
     if (type(filters) not in (list, tuple) or not 1 <= len(filters) <= len(_FILTERS)
             or any(type(k) is not str or k not in _FILTERS for k in filters) or len(set(filters)) != len(filters)):
         _invalid("filters", "传入不重复的 NEAREST、BILINEAR、TRILINEAR 名称列表")
@@ -153,6 +148,37 @@ def _options(levels, filters, color_space, compare_color_spaces, normal_referenc
         _invalid("levels", "需要从 0 起的不重复层级列表，最多 23 项")
     if any(k != int(k) for k in levels) and tuple(filters) != ("TRILINEAR",):
         _invalid("levels", "小数层级需单独选择 TRILINEAR")
+
+
+def _coverage(profile):
+    profile = dict(profile) if type(profile) is dict else profile
+    islands = type(profile) is dict and "islands" in profile
+    base_profile = {k: v for k, v in profile.items() if k != "islands"} if islands else profile
+    owners, width, height, margin = _unpack(base_profile, allow_zero=True)
+    mapping = None
+    if islands:
+        from ._atlas_islands import decode_islands
+        labels, mapping = decode_islands(profile, owners)
+    else:
+        labels = owners
+    return owners, width, height, margin, labels, mapping
+
+
+def _validate_size(width, height, levels):
+    w, h = width, height
+    for _ in range(ceil(max(levels))):
+        if w == h == 1 or (w > 1 and w % 2) or (h > 1 and h % 2):
+            _invalid("levels", "层级超出图像可精确减半范围")
+        w, h = max(1, w//2), max(1, h//2)
+
+
+def _options(levels, filters, color_space, compare_color_spaces, normal_reference,
+             normal_tolerance_degrees, tolerance, limit):
+    if type(tolerance) is not int or not 0 <= tolerance <= 255:
+        _invalid("tolerance", "需要 0 至 255 的整数")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        _invalid("limit", "需要 1 至 100 的整数")
+    _levels(levels, filters)
     if type(color_space) is not str or color_space not in ("RAW", "SRGB", "NORMAL"):
         _invalid("color_space", "需要 RAW、SRGB 或 NORMAL")
     if type(compare_color_spaces) is not bool or (compare_color_spaces and color_space == "NORMAL"):
@@ -170,7 +196,7 @@ def _options(levels, filters, color_space, compare_color_spaces, normal_referenc
 
 def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, tolerance=0, limit=10,
                   color_space="RAW", compare_color_spaces=False, normal_reference="ISOLATED",
-                  normal_tolerance_degrees=1.0, points=()):
+                  normal_tolerance_degrees=1.0, points=(), normal_y=None, receiver_y=None):
     """离线复读 RGB8 图集，检查跨岛、跨对象和空白贡献。只读取指定 PNG。
 
     逐岛检查使用同一次烘焙的 data.atlas.island_profile。旧 edge_check.profile 或零边距
@@ -178,27 +204,22 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
     filters=["TRILINEAR"]。按原始核心像素中心采样，边界钳制，BOX 平均后双线性并按小数混合。
     RAW 直接按码值过滤，SRGB 解码到线性空间过滤，compare_color_spaces=True 时比较两者。
     NORMAL 按 RGB 解包 XYZ，用度数判断方向。ISOLATED 检查串色，SOURCE 对照原始中心方向。
+    NORMAL 可同时传入贴图 normal_y 与接收端 receiver_y（POS_Y 或 NEG_Y），逐点检查绿通道
+    约定导致的方向差。与过滤角度分别统计，共用角度容限。不会推断约定或改写图像。
     points 为左下原点的核心整数坐标列表。limit 限制风险样本和各级岛对。大图请增加 timeout。
     """
     if type(path) is not str or not path or "\x00" in path or not Path(path).is_absolute():
         _invalid("path", "请指定 RGB8 PNG 的绝对路径")
     options = _options(levels, filters, color_space, compare_color_spaces, normal_reference,
                        normal_tolerance_degrees, tolerance, limit)
-    profile = dict(profile) if type(profile) is dict else profile
-    islands = type(profile) is dict and "islands" in profile
-    base_profile = {k: v for k, v in profile.items() if k != "islands"} if islands else profile
-    owners, width, height, margin = _unpack(base_profile, allow_zero=True)
-    mapping = None
-    if islands:
-        from ._atlas_islands import decode_islands
-        labels, mapping = decode_islands(profile, owners)
-    else:
-        labels = owners
-    w, h = width, height
-    for _ in range(ceil(max(levels))):
-        if w == h == 1 or (w > 1 and w % 2) or (h > 1 and h % 2):
-            _invalid("levels", "层级超出图像可精确减半范围")
-        w, h = max(1, w//2), max(1, h//2)
+    if normal_y is not None or receiver_y is not None:
+        if color_space != "NORMAL" or any(type(v) is not str or v not in ("POS_Y", "NEG_Y")
+                                          for v in (normal_y, receiver_y)):
+            _invalid("normal_y", "仅 NORMAL 可同时传入 normal_y 与 receiver_y，均为 POS_Y 或 NEG_Y")
+        options.update(normal_y=normal_y, receiver_y=receiver_y)
+    owners, width, height, margin, labels, mapping = _coverage(profile)
+    islands = mapping is not None
+    _validate_size(width, height, levels)
     if (type(points) not in (list, tuple) or len(points) > 64 or len(points)*len(levels)*len(filters) > 256
             or any(type(p) not in (tuple, list) or len(p) != 2 or not all(type(v) is int for v in p)
                    or not (0 <= p[0] < width and 0 <= p[1] < height) or not owners[p[1]*width+p[0]]
@@ -226,6 +247,7 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
         risks = sum(row["risk_pixels"] for row in rows)
         bad = sum(row["contaminated_pixels"] for row in rows)
         warning = risks or any(r["status"] == "RISK" for r in rows)
+        failed = failed or any(r["status"] == "FAIL" for r in rows)
         report = dict(status="FAIL" if failed or bad else "RISK" if warning else "PASS", complete=True,
                       size=[width, height], margin_px=margin, tolerance=tolerance, core_pixels=core,
                       checked_pixels=core*len(rows), risk_pixels=risks, contaminated_pixels=bad,
@@ -236,6 +258,9 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
             report.update(color_space=color_space, ownership="ISLAND" if islands else "OBJECT")
         if color_space == "NORMAL":
             report.update(normal_reference=normal_reference, normal_tolerance_degrees=normal_tolerance_degrees)
+        if normal_y is not None:
+            report.update(normal_y=normal_y, receiver_y=receiver_y,
+                          convention_error_pixels=sum(r["convention_error_pixels"] for r in rows))
         if compare_color_spaces:
             report["compare_color_spaces"] = True
         return report

@@ -23,6 +23,7 @@ def plan_uv_pack(*, object_uids, layer, margin=0.01, allow_pairs=(), epsilon=1e-
 
     含固定面角的整岛、allow_pairs 如 [[[uid_a, 0], [uid_b, 2]]] 指定的两端均留在原位。
     可移动岛仅平移和等比缩小，margin 为与块边界、其他岛包围盒的最小 UV 间距。
+    可先用离线 atlas_spacing 按目标 MipMap 层级计算 pack_args。
     同时传 image_size=[宽, 高] 和 margin_px=0 至 64 时改按像素计算，块边至少 p，
     非许可岛间至少 2p，包含固定岛。像素模式对疑似相交的边距复核八邻域轮廓距离。
     所有模式阻止岛内自重叠和无法核实的排布。

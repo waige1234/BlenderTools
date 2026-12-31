@@ -43,6 +43,7 @@ from ._uv_pack import plan_uv_pack
 from ._atlas_edges import atlas_edges
 from ._atlas_limits import MAX_PIXELS
 from ._atlas_mipmaps import atlas_mipmaps
+from ._atlas_spacing import atlas_spacing
 from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
 from ._curve_edit import plan_curve_edit
 from ._sculpt import SCULPT_FIELDS, sculpt
@@ -187,6 +188,7 @@ QUERIES["asset_check"] = _assets.asset_check
 QUERIES.update(delivery_check=delivery_check, uv_overlaps=uv_overlaps)
 QUERIES["atlas_edges"] = atlas_edges
 QUERIES["atlas_mipmaps"] = atlas_mipmaps
+QUERIES["atlas_spacing"] = atlas_spacing
 QUERIES["uv_self_overlaps"] = uv_self_overlaps
 FIELDS["uv_self_overlaps"] = SELF_OVERLAP_FIELDS
 DEFAULT_FIELDS["uv_self_overlaps"] = SELF_OVERLAP_DEFAULT_FIELDS
@@ -207,6 +209,7 @@ _EXAMPLES = {
     **{k: {"run_id": "audit_1"} for k in _TASK_TOOLS},
     "compatibility": {},
     "delivery_check": {"limit": 5, "max_triangles": 5000},
+    "atlas_spacing": {"image_size": [512, 512], "levels": [2, 2.5]},
     "atlas_mipmaps": {"path": "/path/atlas.png", "profile": "<同一次烘焙的图集覆盖回执>", "levels": [1, 2]},
     "atlas_edges": {"path": "/path/atlas.png", "profile": "<bake 回执中的 data.atlas.edge_check.profile>"},
     "uv_self_overlaps": {"limit": 5, "fields": ["layer", "complete", "total", "items"]},
@@ -496,11 +499,17 @@ def help(tool):
            if tool in ("atlas_edges", "atlas_mipmaps") else {}),
         **({"filters": ["NEAREST", "BILINEAR", "TRILINEAR"], "reduction": "BOX", "boundary": "CLAMP",
             "color_spaces": ["RAW", "SRGB", "NORMAL"], "normal_references": ["ISOLATED", "SOURCE"],
+            "normal_y": ["POS_Y", "NEG_Y"], "receiver_y": ["POS_Y", "NEG_Y"],
             "ownership": ["OBJECT", "ISLAND"], "max_points": 64, "max_samples": 256}
            if tool == "atlas_mipmaps" else {}),
         **({"margin_px": [0, 64], "max_atlas_pixels": MAX_PIXELS}
            if tool in ("plan_uv_pack", "plan_bake_execution") else {}),
-        "requires": ("普通 Python，可信覆盖回执及 RGB8 PNG 的绝对路径" if tool in ("atlas_edges", "atlas_mipmaps")
+        **({"offline": True, "writes_files": False, "max_atlas_pixels": MAX_PIXELS,
+            "max_margin_px": 64, "filters": ["NEAREST", "BILINEAR", "TRILINEAR"],
+            "fixed_statuses": ["COVERED", "EXPAND", "REPACK"], "reduction": "BOX", "boundary": "CLAMP"}
+           if tool == "atlas_spacing" else {}),
+        "requires": ("普通 Python，明确图像尺寸与目标层级，可选可信覆盖回执" if tool == "atlas_spacing"
+                     else "普通 Python，可信覆盖回执及 RGB8 PNG 的绝对路径" if tool in ("atlas_edges", "atlas_mipmaps")
                      else "当前 Blender 上下文，仅检查 RNA、注册及 poll" if tool == "compatibility"
                      else "当前场景，只读重跑质量检查，不创建或重开样例" if tool == "quality_regression"
                      else "当前场景动作、NLA 及已注册交换入口，只读" if tool == "animation_check"
@@ -576,7 +585,7 @@ def help(tool):
            if tool == "uv_overlaps" else {}),
         **({"bake_types": ["EMIT", "NORMAL", "AO"], "max_projection_sources": 32,
             "projection_geometry_sources": ["ORIGINAL", "EVALUATED"], "atlas_target_count": [2, 16],
-            "evaluated_bake_types": ["NORMAL", "AO"]}
+            "evaluated_bake_types": ["NORMAL", "AO"], "normal_y": ["POS_Y", "NEG_Y"], "ao_samples": [1, 4096]}
            if tool == "plan_bake_execution" else {}),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands", "uv_overlaps", "uv_self_overlaps") else {}),
         **({"sources": ["REST", "EDIT"]} if tool == "armature" else {}),

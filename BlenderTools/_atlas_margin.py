@@ -47,14 +47,14 @@ def inspect_margin(ids, layer, source, size, margin_px):
     return dict(report, size=list(size), margin_px=margin_px, island_count=len(boxes))
 
 
-def donors(owners, width, height, radius):
+def donors(owners, width, height, radius, *, island_labels=False):
     """多源广度优先搜索。按行从下往上、从左往右播种，同距离时先到的样本保留。"""
     import re
     from ._atlas_limits import MAX_PIXELS
 
     size = len(owners)
     if (size != width*height or not 1 <= size <= MAX_PIXELS or min(width, height) < 1
-            or not 0 <= radius <= 64 or not 2 <= max(owners) <= 16
+            or not 0 <= radius <= 64 or not 2 <= max(owners) <= (254 if island_labels else 16)
             or set(owners)-{0} != set(range(1, max(owners)+1))):
         raise QueryError("ATLAS_INVALID_COVERAGE", "图集像素归属清单不完整")
     donor = array("i", [-1])*size

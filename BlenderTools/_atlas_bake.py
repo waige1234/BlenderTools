@@ -22,11 +22,14 @@ def create(record, plan):
     record["atlas_layer"] = report["atlas"].get("uv_layer")
     for row in checked(report["atlas"]["members"]):
         child = dict(uid=row["uid"], source=row["guard"], atlas_member=True, sources=record["sources"] or [],
+                     controls=record.get("controls"),
                      selection=record["selection"], projection_uv=record["projection_uv"],
                      owned={k: [] for k in ("objects", "meshes", "images", "materials", "scenes")})
         members.append(child)
         details = dict(images=report["images"], slots=row["slots"], projection=row["projection"])
         child["copy"] = projection.create(child, dict(report=details))
+        if "applied" in child:
+            state._require(record.setdefault("applied", child["applied"]) == child["applied"], "CHANGE_MISMATCH")
     return members[0]["copy"]
 
 

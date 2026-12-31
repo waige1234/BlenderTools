@@ -46,7 +46,8 @@ class Measure:
         self.linear = options["color_space"] == "SRGB" or options["compare_color_spaces"]
         self.normal = options["color_space"] == "NORMAL"
         self.source = options["normal_reference"] == "SOURCE"
-        self.interior = self.source or options["compare_color_spaces"]
+        self.convention = "normal_y" in options
+        self.interior = self.source or options["compare_color_spaces"] or self.convention
         self.limit = options["limit"]
         self.num_items = 0
 
@@ -58,6 +59,9 @@ class Measure:
             result.update(same_object_pixels=0, max_same_object_weight=0.0, pairs={})
         if self.normal:
             result.update(max_angle_degrees=0., invalid_normals=0, angle_worst=None, rgb_error_pixels=0)
+        if self.convention:
+            result.update(convention_error_pixels=0, max_convention_degrees=0.,
+                          invalid_conventions=0, convention_worst=None)
         if self.options["compare_color_spaces"]:
             result.update(max_space_error=0, space_error_pixels=0, space_worst=None)
         if self.options["points"]:
@@ -120,6 +124,22 @@ class Measure:
             angle = _angle(value, source if self.source else isolated)
             sample.update(angle_degrees=angle, source=source)
             fail = angle is None or angle > self.options["normal_tolerance_degrees"]
+        if self.convention:
+            # 用同一个过滤向量分别解码，单独隔离接收端符号与贴图约定的差异。
+            x0, y0, z0 = value
+            y1 = 255-y0 if self.options["normal_y"] != self.options["receiver_y"] else y0
+            delta = _angle(value, (x0, y1, z0))
+            sample["convention_degrees"] = delta
+            if not sample_only:
+                row["convention_error_pixels"] += delta is None or delta > self.options["normal_tolerance_degrees"]
+                if delta is None:
+                    if not row["invalid_conventions"]:
+                        row["convention_worst"] = sample
+                    row["invalid_conventions"] += 1
+                elif delta > row["max_convention_degrees"]:
+                    row["max_convention_degrees"] = delta
+                    if not row["invalid_conventions"]:
+                        row["convention_worst"] = sample
         if sample_only:
             return sample
 
@@ -164,4 +184,5 @@ class Measure:
             row.update(island_pairs=[pairs[k] for k in keys[:self.limit]], pair_count=len(keys),
                        pairs_truncated=len(keys) > self.limit)
         warning = row["risk_pixels"] or row.get("space_error_pixels")
-        row["status"] = "FAIL" if row["contaminated_pixels"] else "RISK" if warning else "PASS"
+        failed = row["contaminated_pixels"] or row.get("convention_error_pixels")
+        row["status"] = "FAIL" if failed else "RISK" if warning else "PASS"

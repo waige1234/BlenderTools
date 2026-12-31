@@ -9,11 +9,16 @@ from ._plans import _validate_uid, digest
 from ._queries import _host, _invalid, _ref, _uid
 
 
-def request(uid, kind, sources, extrusion, distance, geometry_source="ORIGINAL"):
+def request(uid, kind, sources, extrusion, distance, geometry_source="ORIGINAL", *, normal_y=None, ao_samples=None):
     if geometry_source not in ("ORIGINAL", "EVALUATED") or (kind == "EMIT" and geometry_source != "ORIGINAL"):
         _invalid("geometry_source", "仅 NORMAL 和 AO 支持 EVALUATED，默认 ORIGINAL")
     if kind not in ("EMIT", "NORMAL", "AO"):
         _invalid("bake_type", "支持 EMIT、NORMAL 或 AO")
+    if normal_y is not None and (kind != "NORMAL" or type(normal_y) is not str
+                                 or normal_y not in ("POS_Y", "NEG_Y")):
+        _invalid("normal_y", "仅 NORMAL 支持 POS_Y 或 NEG_Y")
+    if ao_samples is not None and (kind != "AO" or type(ao_samples) is not int or not 1 <= ao_samples <= 4096):
+        _invalid("ao_samples", "仅 AO 支持 1 至 4096 的整数采样数")
     for key, value in (("cage_extrusion", extrusion), ("max_ray_distance", distance)):
         if type(value) not in (float, int) or not 0 <= value <= 1e6 or not isfinite(value):
             _invalid(key, "需要 [0, 1000000] 范围内的 BU 值")
@@ -31,7 +36,16 @@ def request(uid, kind, sources, extrusion, distance, geometry_source="ORIGINAL")
                 cage_extrusion=float(extrusion), max_ray_distance=float(distance))
     if geometry_source == "EVALUATED":
         args["geometry_source"] = geometry_source
+    if normal_y is not None:
+        args["normal_y"] = normal_y
+    if ao_samples is not None:
+        args["ao_samples"] = ao_samples
     return args
+
+
+def controls(args):
+    """把通道和显式选项绑定进签名，区分随源采样和固定采样。"""
+    return {key: args[key] for key in ("bake_type", "normal_y", "ao_samples") if key in args}
 
 
 def describe(info, args, blockers):
@@ -61,10 +75,16 @@ def describe(info, args, blockers):
     options.update(type=kind, use_selected_to_active=True, use_cage=False,
                    cage_extrusion=args["cage_extrusion"], max_ray_distance=args["max_ray_distance"])
     if kind == "NORMAL":
-        options.update(normal_space="TANGENT", normal_r="POS_X", normal_g="POS_Y", normal_b="POS_Z")
+        options.update(normal_space="TANGENT", normal_r="POS_X", normal_g=args.get("normal_y", "POS_Y"),
+                       normal_b="POS_Z")
+    samples = args.get("ao_samples", getattr(getattr(scene, "cycles", None), "samples", None))
     info.update(bake_type=kind, projection=dict(
         sources=sources, geometry_only=True, isolated_scene=True, color_space="Non-Color",
-        ray_hits_verified=False, samples=getattr(getattr(scene, "cycles", None), "samples", None)))
+        ray_hits_verified=False, samples=samples))
+    if kind == "NORMAL":
+        info["projection"]["normal_y"] = options["normal_g"]
+    else:
+        info["projection"]["ao_samples"] = samples
     if args.get("geometry_source") == "EVALUATED":
         info["projection"].update(geometry_source="EVALUATED", evaluation="VIEWPORT", evaluated=[],
                                   render_equivalence_verified=False)
@@ -87,24 +107,25 @@ def _static(obj, *, evaluated=False):
     return state._object(obj), [list(v) for v in basis], geometry.normals(obj.data)
 
 
-def signature(uid, sources, uv=None, report=None, *, atlas=False):
+def signature(uid, sources, uv=None, report=None, *, atlas=False, controls=None):
     if not sources:
         return state.source(uid, atlas=True) if atlas else state.source(uid)
     bpy, scene, layer = _host()
+    original_y = scene.render.bake.normal_g if controls and controls["bake_type"] == "NORMAL" else None
     if uv is not None:
         target = state.source(uid, evaluated=True, atlas=atlas)
         objects = [resolve(scene.objects, i, "OBJECT") for i in checked([uid, *sources])]
         original = [_static(obj, evaluated=True) for obj in checked(objects)]
         measured = geometry.inspect(bpy, scene, layer, objects, uv, report)
-        return digest((target, original, measured))
+        return digest((target, original, measured, controls, original_y))
     target = state.source(uid, atlas=atlas)
     original = [_static(resolve(scene.objects, i, "OBJECT")) for i in checked([uid, *sources])]
-    return digest((target, original))
+    return digest((target, original, controls, original_y))
 
 
 def recheck(record):
     return signature(record["uid"], record.get("sources"), record.get("projection_uv"),
-                     atlas=bool(record.get("atlas_member")))
+                     atlas=bool(record.get("atlas_member")), controls=record.get("controls"))
 
 
 def scene_for(record, bpy):
@@ -131,10 +152,28 @@ def _guard(record):
                    fmt.file_format, fmt.color_mode, fmt.color_depth, scene.cycles.use_denoising,
                    scene.view_settings.exposure, scene.view_settings.gamma,
                    scene.name, scene.users, scene.render.engine, scene.cycles.samples, scene.cycles.device,
+                   scene.render.bake.normal_g, scene.cycles.use_adaptive_sampling, scene.cycles.seed,
                    scene.view_settings.view_transform, scene.render.dither_intensity,
                    [_static(o) for o in objects], [state._material(m) for m in mats],
                    [(im.name, im.users, im.filepath, im.colorspace_settings.name,
                      im.source, list(im.size)) for im in images]))
+
+
+def configure(scene, original, record):
+    params = record.get("controls") or {}
+    samples = params.get("ao_samples", original.cycles.samples)
+    scene.cycles.samples = samples
+    if "ao_samples" in params:
+        scene.cycles.use_adaptive_sampling = False
+        state._require(not scene.cycles.use_adaptive_sampling, "CHANGE_MISMATCH")
+    state._require(scene.cycles.samples == samples, "CHANGE_MISMATCH")
+    if params.get("bake_type") == "NORMAL":
+        direction = params.get("normal_y", "POS_Y")
+        scene.render.bake.normal_g = direction
+        state._require(scene.render.bake.normal_g == direction, "CHANGE_MISMATCH")
+        record["applied"] = dict(normal_y=direction)
+    elif params.get("bake_type") == "AO":
+        record["applied"] = dict(ao_samples=samples)
 
 
 def create(record, plan):
@@ -144,7 +183,7 @@ def create(record, plan):
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.use_denoising = False
-    scene.cycles.samples = original.cycles.samples
+    configure(scene, original, record)
     scene.view_settings.view_transform = "Raw"
     scene.render.dither_intensity = 0
     fmt = scene.render.image_settings

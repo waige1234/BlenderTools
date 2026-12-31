@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+[按目标层级反推间距](../docs/MAINTENANCE_08.md)可先在普通 Python 调用 `bt.atlas_spacing(image_size=[512, 512], levels=[2.5])`。确认 `data.feasible` 后，把 `pack_args`、`bake_args` 分别展开给排布和投射预检。传入已有图集回执可另看 `fixed`。AO 投射用 `ao_samples` 显式指定 1 至 4096 次采样，法线投射用 `normal_y="POS_Y"` 或 `"NEG_Y"`。在 `atlas_mipmaps` 的 NORMAL 模式同时指定 `normal_y` 和 `receiver_y` 可单独检查绿通道约定。
+
 [逐岛、三线性和方向误差](../docs/MAINTENANCE_07.md)使用同一 `atlas_mipmaps` 入口。多岛图集优先保留 `data.atlas.island_profile`。使用 `levels=[2.5], filters=["TRILINEAR"]` 对照小数层级。颜色图按文件编码选择 `color_space="SRGB"` 或 `"RAW"`。法线图用 `"NORMAL"`，方向误差按度统计。传入 `points=[[x,y]]` 可以同时读出左下原点的核心像素样本。
 
 [缩小过滤与 MipMap 串色](../docs/MAINTENANCE_06.md)可在普通 Python 中用 `atlas_mipmaps(path=绝对路径, profile=覆盖回执, levels=[1, 2, 3], timeout=120)` 复读 RGB8。正边距用 `data.atlas.edge_check.profile`，零边距用 `data.atlas.profile`。按 `results` 中的层级与过滤方式检查跨对象和背景贡献，区分可见差异、潜在风险与读取错误。像素排布和共用图集预算为 4,194,304 像素。

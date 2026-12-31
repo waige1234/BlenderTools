@@ -107,13 +107,15 @@ def selection():
 
 def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames=None, interactive=False,
                         bake_type="EMIT", source_uids=None, cage_extrusion=0., max_ray_distance=0.,
-                        geometry_source="ORIGINAL", object_uids=None, margin_px=0):
+                        geometry_source="ORIGINAL", object_uids=None, margin_px=0, normal_y=None, ao_samples=None):
     """先做 plan_bake，再核对源图缓冲、磁盘或打包内容、材质树、UV、几何与设备。只读，不预留输出。
 
     默认独立未保存后台。interactive=True 仅用于独立工厂窗口的原生异步任务，须调用 finish_bake。
     静态本地网格、根层目标材质树、CPU Cycles、RGB8 PNG。默认自身 EMIT。后台可用 NORMAL
     切线法线或 AO 几何投射。仅选活动低模，另给 1 至 32 个高模 source_uids。笼外扩及射线距离
     为非负 BU，max_ray_distance=0 不限距离。高模仅取几何。命中和遮蔽质量须另核对。
+    NORMAL 的 normal_y 可选 POS_Y（默认）或 NEG_Y，分别按正、负 Y 写入绿色通道。
+    AO 的 ao_samples 可选 1 至 4096 的整数，仅覆盖临时场景采样数。省略时沿用原场景采样数。
     默认 ORIGINAL 禁止修改器。仅投射可显式用 EVALUATED，在当前帧冻结高低模的视口网格。
     限视口和渲染设置一致的静态局部栈。检查求值 UV、岛间重叠和材质归属，拒绝实例。
 
@@ -130,7 +132,8 @@ def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames
         _invalid("margin_px", "需要 0 至 64 的整数，正边距仅适用于多对象图集")
     options = dict(object_uid=object_uid, output_dir=output_dir, uv_layer=uv_layer, filenames=filenames,
                    interactive=interactive, bake_type=bake_type, source_uids=source_uids,
-                   cage_extrusion=cage_extrusion, max_ray_distance=max_ray_distance, geometry_source=geometry_source)
+                   cage_extrusion=cage_extrusion, max_ray_distance=max_ray_distance, geometry_source=geometry_source,
+                   normal_y=normal_y, ao_samples=ao_samples)
     if object_uids is not None:
         from . import _atlas_plan
         return _atlas_plan.plan(object_uids=object_uids, margin_px=margin_px, **options)
@@ -138,7 +141,7 @@ def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames
 
 
 def _single_plan(*, object_uid, output_dir, uv_layer, filenames, interactive, bake_type, source_uids,
-                 cage_extrusion, max_ray_distance, geometry_source, atlas_member=False):
+                 cage_extrusion, max_ray_distance, geometry_source, atlas_member=False, normal_y=None, ao_samples=None):
     _text("output_dir", output_dir)
     if type(interactive) is not bool:
         _invalid("interactive", "需要布尔值")
@@ -149,7 +152,7 @@ def _single_plan(*, object_uid, output_dir, uv_layer, filenames, interactive, ba
 
     from . import _projection
     projection = _projection.request(object_uid, bake_type, source_uids, cage_extrusion, max_ray_distance,
-                                     geometry_source)
+                                     geometry_source, normal_y=normal_y, ao_samples=ao_samples)
     args.update(projection)
 
     def read():
@@ -179,7 +182,8 @@ def _single_plan(*, object_uid, output_dir, uv_layer, filenames, interactive, ba
         if not blockers:
             try:
                 uv = info["uv"]["target"] if geometry_source == "EVALUATED" else None
-                guard = _projection.signature(object_uid, args.get("source_uids"), uv, info, atlas=atlas_member)
+                guard = _projection.signature(object_uid, args.get("source_uids"), uv, info, atlas=atlas_member,
+                                              controls=_projection.controls(args))
             except QueryError as error:
                 if error.code == "TIMEOUT":
                     raise

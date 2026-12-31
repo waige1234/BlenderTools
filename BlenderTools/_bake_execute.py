@@ -70,6 +70,8 @@ def _publish(record, token=None):
         del _pending[token]
     if record.get("atlas"):
         result["atlas"] = record["atlas_result"]
+    if "applied" in record:
+        result["projection"] = record["applied"]
     return dict(result, status="FINISHED", events=list(record["events"]), resumed=token is not None)
 
 
@@ -123,6 +125,7 @@ def _launch(plan):
     args = plan["args"]
     evaluated = args.get("geometry_source") == "EVALUATED"
     record = dict(uid=args.get("object_uid"), source=plan["guard"], selection=state.selection(),
+                  controls=_projection.controls(args),
                   sources=args.get("source_uids"), atlas="object_uids" in args, margin_px=args.get("margin_px", 0),
                   projection_uv=plan["report"]["bake_options"]["uv_layer"] if evaluated else None,
                   phase="COPY", started=False, events=[], handlers={},
@@ -162,6 +165,7 @@ def bake(*, plan):
     """仅执行 plan_bake_execution 的完整 data。独立副本烘焙，先恢复再交付。不会重发或覆盖。
 
     后台支持自身 EMIT 或指定来源的 NORMAL、AO 投射。工厂窗口仅支持 EMIT。
+    成功投射时，projection.normal_y 或 projection.ao_samples 记录临时场景采用的方向或采样数。
     EVALUATED 只投射已核准的静态求值网格，原件修改器不应用、不移除。
     多对象图集逐件烘焙，检查实际像素归属后合并，返回 atlas.members 各件覆盖像素及 uncovered。
     正边距图集另返回 atlas.padding 填充统计和 atlas.edge_check 暂存 PNG 边缘复核。
