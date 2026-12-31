@@ -141,7 +141,7 @@ def _uniform(labels, pixels):
 
 
 def _peak(labels, tags, w, h, mapping, level, mode, continuous, surfaces,
-          *, pixels=None, uniform=None, probes=(), local=None, normal=None):
+          *, pixels=None, uniform=None, probes=(), local=None, normal=None, support=False):
     value, sample, denom, xs, ys, color = _kernel(tags, w, h, level, mode, pixels, mapping, uniform)
     peaks = [0, 0, 0]
     highest = largest = -1
@@ -197,7 +197,7 @@ def _peak(labels, tags, w, h, mapping, level, mode, continuous, surfaces,
             initial = [point, *((labels[int(y)*w+int(x)], 2*Fraction(x), 2*Fraction(y)) for x, y in probes)]
             angles(out, labels, w, h, surfaces, xs, ys, mode == "NEAREST", color,
                    sample, denom, mapping, *normal, initial)
-    return out
+    return (out, point, loss) if support else out
 
 
 def _domain(continuous, surfaces):
@@ -270,26 +270,34 @@ def fixed(coverage, size, rows, continuous, budget, triangles):
 
 
 def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes, probes, triangles, tolerance,
-            local_depth, limit, normal=None):
-    if (type(probes) not in (list, tuple) or len(probes) > 64 or len(probes)*len(levels)*len(modes) > 256
-            or any(type(p) not in (list, tuple) or len(p) != 2 or
+            local_depth, limit, normal=None, continuous_lod=False):
+    if (type(probes) not in (list, tuple) or len(probes) > 64 or not continuous_lod and len(probes)*len(levels)*len(modes) > 256
+            or any(type(p) not in (list, tuple) or len(p) != (3 if continuous_lod else 2) or
+                   continuous_lod and (type(p[2]) not in (int, float) or not levels[0] <= p[2] <= levels[-1]) or
                    any(type(v) not in (int, float) or not 0 <= v < n for v, n in zip(p, (w, h))) or
-                   not labels[int(p[1])*w+int(p[0])] for p in probes)):
-        _invalid("probes", "请传最多 64 个实际核心格内的 [x, y]，展开后最多 256 项")
+                   not (continuous_lod and triangles is not None) and not labels[int(p[1])*w+int(p[0])]
+                   for p in probes)):
+        _invalid("probes", "请传最多 64 个检查域内的 [x, y, lod]，层级须在区间内" if continuous_lod
+                 else "请传最多 64 个实际核心格内的 [x, y]，展开后最多 256 项")
     probes = tuple(map(tuple, probes))
 
     def read():
         surfaces = contours(triangles, labels, w, h)
-        validate_probes(probes, surfaces, labels, w)
+        tags = validate_probes([p[:2] for p in probes], surfaces, labels, w, resolve=continuous_lod)
         buffers = dict(labels=labels)
         base = _scan(Path(path), owners, w, h, margin, 0, 1, buffers=buffers)
         changed = base["core_sha256"] != profile["core_sha256"]
         pixels = buffers["pixels"]
-        uniform = _uniform(labels, pixels)
+        uniform = None if continuous_lod else _uniform(labels, pixels)
         if base["contaminated_pixels"]:
             uniform = None
         rows = []
-        for level in levels:
+        if continuous_lod:
+            from ._atlas_lod import intervals
+            tagged = [(tag, *p) for tag, p in zip(tags, probes, strict=True)]
+            rows.extend(intervals(labels, buffers["members"], w, h, mapping, surfaces, pixels, levels, tagged,
+                                  3 if local_depth is None else local_depth, tolerance, limit, normal))
+        for level in () if continuous_lod else levels:
             for mode in modes:
                 row = _peak(labels, buffers["members"], w, h, mapping, level, mode, True, surfaces,
                             pixels=pixels, uniform=uniform, probes=probes,
@@ -316,6 +324,7 @@ def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes,
                             normal_y=normal[3], receiver_y=normal[4], convention_mismatch=normal[3] != normal[4])
                        if normal else dict(tolerance=tolerance, color_space="RAW")),
                     sample_domain="CONTINUOUS", domain=_domain(True, surfaces),
+                    **(dict(continuous_lod=True, breakpoints=levels) if continuous_lod else {}),
                     ownership="ISLAND" if mapping else "OBJECT", core_pixels=len(labels)-labels.count(0),
                     file_changed=profile["png_sha256"] != base["png_sha256"], core_changed=changed,
                     edge_errors=base["contaminated_pixels"], png_sha256=base["png_sha256"], results=rows)

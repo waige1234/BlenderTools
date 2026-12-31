@@ -5,7 +5,7 @@ from functools import lru_cache
 from itertools import combinations_with_replacement
 from math import atan2, degrees, lcm, sqrt
 
-from ._atlas_local import _coords, _pieces, _quadrants
+from ._atlas_local import _children, _coords, _extent, _lift, _pieces, _vertices
 from ._core import QueryError, check_time
 
 
@@ -90,35 +90,35 @@ def _pairs(u, v, mismatch):
 
 
 def analyze(row, labels, w, h, surfaces, xs, ys, nearest, color, sample, denom, mapping,
-            depth, tolerance, limit, normal_y, receiver_y, initial):
+            depth, tolerance, limit, normal_y, receiver_y, initial, span=()):
     mismatch = normal_y != receiver_y
     kinds = ("angle", "convention", "received") if mismatch else ("angle",)
     states = {}
     boxes = splits = 0
 
     @lru_cache(maxsize=4096)
-    def point(tag, x, y):
-        return _vectors(color(tag, x, y), denom)
+    def point(tag, *pos):
+        return _vectors(color(tag, *pos), denom)
 
-    def observe(tag, x, y, data=None):
+    def observe(tag, pos, data=None):
         state = states[tag]
-        u, v, d, weight = point(tag, x, y)
+        u, v, d, weight = point(tag, *pos)
         bad = not weight or _dot(u, u) <= 3*d*d or _dot(v, v) <= 3*weight*weight
         if bad and state["invalid"] is None:
-            state["invalid"] = (x, y)
+            state["invalid"] = pos
         for name, (a, b) in zip(kinds, _pairs(u, v, mismatch)):
             if not bad:
                 cross = _cross(a, b)
                 square, dot = _dot(cross, cross), _dot(a, b)
                 lower = _angle(square, dot, -1)
                 if lower > state[name]["lower"]:
-                    state[name].update(lower=lower, point=(x, y))
+                    state[name].update(lower=lower, point=pos)
             if data is not None:
                 data[name+"_degrees"] = None if bad else _angle(square, dot)
         if data is not None and normal_y and not mismatch:
             data.update(convention_degrees=None if bad else 0., received_degrees=data["angle_degrees"])
 
-    def visit(tag, box, poly, remaining):
+    def visit(tag, box, poly, remaining, levels):
         nonlocal boxes, splits
         boxes += 1
         if not boxes % 128:
@@ -130,14 +130,13 @@ def analyze(row, labels, w, h, surfaces, xs, ys, nearest, color, sample, denom, 
                                **{k: dict(lower=-1, upper=-1) for k in kinds})
         state = states[tag]
         state["count"] += 1
-        a, b, c, d = box
-        locations = ((a+1, c+1),) if nearest else ((a, c), (a, d), (b, c), (b, d))
-        corners = [point(tag, x, y) for x, y in locations]
+        locations = _vertices(box, nearest, levels)
+        corners = [point(tag, *pos) for pos in locations]
         valid = _lengths(corners)
         if valid and not mismatch and all(r[3] == r[2] for r in corners) and state["angle"]["upper"] >= 0:
             return
-        for x, y in poly or locations:
-            observe(tag, x, y)
+        for pos in _lift(poly, levels) if poly else locations:
+            observe(tag, pos)
         if valid:
             groups = zip(*(_pairs(u, v, mismatch) for u, v, _, _ in corners))
             caps = [_cap(group) for group in groups]
@@ -148,25 +147,25 @@ def analyze(row, labels, w, h, surfaces, xs, ys, nearest, color, sample, denom, 
             for k, high in zip(kinds, caps))
         if remaining and not nearest and refine and state["invalid"] is None:
             splits += 1
-            for child, part in _quadrants(box, poly):
-                visit(tag, child, part, remaining-1)
+            for child, part, interval in _children(box, poly, levels, corners):
+                visit(tag, child, part, remaining-1, interval)
             return
         state["unresolved"] |= not valid
         for k, high in zip(kinds, caps):
             if high > state[k]["upper"]:
-                state[k].update(upper=high, box=box)
+                state[k].update(upper=high, box=box, interval=levels)
 
     for tag, box, poly in _pieces(labels, w, h, surfaces, xs, ys, nearest):
-        visit(tag, box, poly, depth)
-    for (tag, x, y), data in zip(initial, (row["weight_worst"], *row["samples"])):
-        observe(tag, x, y, data)
+        visit(tag, box, poly, depth, span)
+    for (tag, *pos), data in zip(initial, (row["weight_worst"], *row["samples"])):
+        observe(tag, pos, data)
 
     def detail(tag, pos):
         if pos is None:
             return None
-        x, y = pos
-        result = sample(tag, Fraction(x, 2), Fraction(y, 2), mapping)
-        observe(tag, x, y, result)
+        x, y, *lod = pos
+        result = sample(tag, Fraction(x, 2), Fraction(y, 2), mapping, *lod)
+        observe(tag, pos, result)
         return result
 
     def describe(name, tags):
@@ -179,7 +178,7 @@ def analyze(row, labels, w, h, surfaces, xs, ys, nearest, color, sample, denom, 
         status = "FAIL" if bad or low > tolerance else "RISK" if uncertain or high > tolerance else "PASS"
         return dict(lower_degrees=None if low < 0 else low, upper_degrees=high,
                     worst=detail(leading, state.get("point")), invalid=bad, length_certified=not uncertain,
-                    upper_box=_coords(cap["box"]), status=status)
+                    upper_box=_coords(cap["box"]), status=status, **_extent(cap))
 
     for name in kinds:
         order = sorted(states, key=lambda t: (-states[t][name]["upper"], t))

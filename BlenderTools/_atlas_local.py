@@ -91,6 +91,50 @@ def _quadrants(box, poly):
                     yield _bounds(part), part
 
 
+def _vertices(box, nearest, levels):
+    a, b, c, d = box
+    if nearest:
+        return ((a+1, c+1),)
+    xy = ((a, c), (a, d), (b, c), (b, d))
+    return _lift(xy, levels)
+
+
+def _lift(points, levels):
+    if not levels:
+        return points
+    return tuple((x, y, level) for level in levels for x, y in points)
+
+
+def _children(box, poly, levels, corners):
+    if not levels:
+        for child, part in _quadrants(box, poly):
+            yield child, part, ()
+        return
+    # 三线性场的每个分量对每根轴都是仿射的。两端所有系数相等时可跳过该轴。
+    lo, hi = levels
+    mid = (lo+hi)/2
+    intervals = (levels,) if corners[:4] == corners[4:] else ((lo, mid), (mid, hi))
+    if not poly:
+        a, b, c, d = box
+        def split(left, right, step):
+            if left == right or all(corners[i] == corners[i+step] for i in range(8) if not i & step):
+                return ((left, right),)
+            center = Fraction(left+right, 2)
+            return (left, center), (center, right)
+        for x in split(a, b, 2):
+            for y in split(c, d, 1):
+                for interval in intervals:
+                    yield (*x, *y), None, interval
+    else:
+        for child, part in _quadrants(box, poly):
+            for interval in intervals:
+                yield child, part, interval
+
+
+def _extent(state):
+    return dict(upper_level_range=list(map(float, state["interval"]))) if state["interval"] else {}
+
+
 def _delta(values, denom):
     own, actual, kept = values
     return max(Fraction(abs(v*own-k*denom), denom*own) for v, k in zip(actual, kept))
@@ -121,13 +165,13 @@ def _coords(box):
 
 
 def analyze(labels, w, h, surfaces, xs, ys, nearest, color, sample, denom, mapping,
-            depth, tolerance, limit, weight_peak, initial):
+            depth, tolerance, limit, weight_peak, initial, span=()):
     """对每个归属给出实际点和全域上界，细分仅用于仍可能改变结论或峰值的区域。"""
     points = lru_cache(maxsize=4096)(color)
     rows = {}
     boxes = splits = 0
 
-    def visit(tag, box, poly, remaining):
+    def visit(tag, box, poly, remaining, levels):
         nonlocal boxes, splits
         boxes += 1
         if not boxes % 128:
@@ -138,42 +182,38 @@ def analyze(labels, w, h, surfaces, xs, ys, nearest, color, sample, denom, mappi
             raise QueryError("ATLAS_LOCAL_LIMIT", "局部细分超过 200000 格，请降低深度或缩小检查范围")
         state = rows.setdefault(tag, dict(lower=-1, upper=-1, count=0))
         state["count"] += 1
-        a, b, c, d = box
-        if nearest:
-            locations = ((a+1, c+1),)
-        else:
-            locations = ((a, c), (a, d), (b, c), (b, d))
-        corners = [points(tag, x, y) for x, y in locations]
+        locations = _vertices(box, nearest, levels)
+        corners = [points(tag, *pos) for pos in locations]
         if all(v[0] == denom for v in corners) and state["upper"] >= 0:
             return
-        for x, y in poly or locations:
-            error = _delta(points(tag, x, y), denom)
+        for pos in _lift(poly, levels) if poly else locations:
+            error = _delta(points(tag, *pos), denom)
             if error > state["lower"]:
-                state.update(lower=error, point=(x, y))
+                state.update(lower=error, point=pos)
         upper = min(weight_peak, _bound(corners, denom, state["lower"]))
         if (not nearest and remaining and upper > state["lower"]
                 and (state["lower"] <= tolerance < upper or upper-state["lower"] > Fraction(1, 128))):
             splits += 1
-            for child, part in _quadrants(box, poly):
-                visit(tag, child, part, remaining-1)
+            for child, part, interval in _children(box, poly, levels, corners):
+                visit(tag, child, part, remaining-1, interval)
         elif upper > state["upper"]:
-            state.update(upper=upper, box=box)
+            state.update(upper=upper, box=box, interval=levels)
 
     for tag, box, poly in _pieces(labels, w, h, surfaces, xs, ys, nearest):
-        visit(tag, box, poly, depth)
-    for tag, x, y in initial:
+        visit(tag, box, poly, depth, span)
+    for tag, *pos in initial:
         state = rows[tag]
-        error = _delta(points(tag, x, y), denom)
+        error = _delta(points(tag, *pos), denom)
         if error > state["lower"]:
-            state.update(lower=error, point=(x, y))
+            state.update(lower=error, point=pos)
 
     def describe(tag):
         state = rows[tag]
-        x, y = state["point"]
-        worst = sample(tag, Fraction(x, 2), Fraction(y, 2), mapping)
+        x, y, *lod = state["point"]
+        worst = sample(tag, Fraction(x, 2), Fraction(y, 2), mapping, *lod)
         lo, hi = state["lower"], state["upper"]
         return dict(lower=_outward(lo, False), upper=_outward(hi, True), error_ceiling=ceil(hi),
-                    worst=worst, upper_box=_coords(state["box"]), boxes=state["count"],
+                    worst=worst, upper_box=_coords(state["box"]), boxes=state["count"], **_extent(state),
                     status="FAIL" if lo > tolerance else "PASS" if hi <= tolerance else "RISK")
 
     order = sorted(rows, key=lambda t: (-rows[t]["upper"], t))

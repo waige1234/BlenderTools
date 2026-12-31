@@ -131,16 +131,23 @@ def _pick(root, rows, plans, before, snapshot, budgets):
         candidates[-1]["maps"][row["kind"]] = dict(
             path=str(root/row["source"]), profile=json.loads((root/row["profile"]).read_bytes()))
     results = []
-    for tolerance, angle in budgets:
-        options = {}
+    for tolerance, angle, *span in budgets:
+        options = dict(continuous_lod=True) if span else {}
+        levels = span[0] if span else [2.5]
         if angle is not None:
             options["normal_maps"] = {"NORMAL": dict(tolerance_degrees=angle, normal_y="POS_Y", receiver_y="POS_Y")}
         start, cpu = perf_counter(), process_time()
-        advice = success(bt.atlas_spacing(image_size=[SIZE, SIZE], levels=[2.5], max_error=tolerance,
+        advice = success(bt.atlas_spacing(image_size=[SIZE, SIZE], levels=levels, max_error=tolerance,
                          sample_domain="CONTINUOUS", candidates=candidates, timeout=600, **options))
         elapsed, used = perf_counter()-start, process_time()-cpu
         choice = advice["selection"]
-        check(choice["status"] == "SELECTED" and snapshot() == before, "unchanged source")
+        check(snapshot() == before, "unchanged source")
+        if span and choice["status"] == "NO_MATCH":
+            check(choice["index"] is None and not choice["bake_args"], "unexpected execution")
+            results.append(dict(max_error=tolerance, angle=angle, levels=levels, selection=choice,
+                                applied=None, unchanged=True, elapsed_s=elapsed, cpu_s=used))
+            continue
+        check(choice["status"] == "SELECTED", "selection failed")
         i = choice["index"]
         check(choice["bake_args"]["margin_px"] == plans[i]["margin_px"], "candidate order")
         applied = success(bt.model(plan=plans[i], keep=True, timeout=180))
@@ -160,6 +167,8 @@ def _pick(root, rows, plans, before, snapshot, budgets):
                             elapsed_s=elapsed, cpu_s=used))
         if angle is not None:
             results[-1]["angle"] = angle
+        if span:
+            results[-1]["levels"] = levels
     return results
 
 
@@ -184,6 +193,8 @@ def exercise(root, scene, budgets):
         args = dict(object_uids=ids, layer="Atlas", image_size=[SIZE, SIZE], timeout=180)
         baseline = success(bt.plan_uv_pack(**args, margin_px=margin))
         options = dict(levels=[2.5], max_error=8) if margin == 9 else dict(margin_px=margin)
+        if margin == 9 and len(budgets[0]) == 3:
+            options.update(levels=[1.75, 2.5], continuous_lod=True)
         start, cpu = perf_counter(), process_time()
         plan = success(bt.plan_uv_pack(**args, optimize=True, **options))
         check(plan["ready"] and baseline["ready"] and before == snapshot() and plan["changed_objects"] == 2

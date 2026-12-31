@@ -105,7 +105,7 @@ def _fixed(profile, size, coarsest, blend, radius):
 
 def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, max_error=None,
                   sample_domain="CENTER", triangles=None, candidates=None, local_depth=3, min_coverage=0.,
-                  normal_maps=None):
+                  normal_maps=None, continuous_lod=False):
     """无需宿主或贴图，按目标层级反推单块图集的保守像素间距。
 
     image_size=[宽, 高]。levels 为非负层级，小数层级用 TRILINEAR，默认零串色按较粗一级规划。
@@ -127,6 +127,8 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
     {"NORMAL": {"tolerance_degrees": 5, "normal_y": "POS_Y", "receiver_y": "POS_Y"}}。
     未指定的图按 RAW max_error 检查。顶层间距估计仍仅按 RAW；法线角度需要看 selection。
     同面积优先最大容限占用比例更低的候选。未通过或未能证明达标的图都阻止入选。
+    continuous_lod=True 需要 CONTINUOUS 和 TRILINEAR，按 levels 范围覆盖所有中间层级。
+    最坏相位与固定覆盖的权重按分段端点求界。成图选择在全部连续区间检查颜色和法线。
     像素归属无法代替 UV 轮廓核验或 PNG 复读。大图请增加 timeout。
     """
     if (type(image_size) not in (list, tuple) or len(image_size) != 2
@@ -156,7 +158,10 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
         _invalid("candidates", "仅候选复核接受面积门槛与细分设置")
     adaptive = continuous or max_error is not None
     budget = max_error or 0
-    size, selected, modes = list(image_size), sorted(levels), tuple(filters)
+    from ._atlas_lod import boundaries
+    requested = sorted(levels)
+    selected = boundaries(requested, filters, sample_domain, continuous_lod)
+    size, modes = list(image_size), tuple(filters)
 
     def read():
         rows = [_bound(size, level, mode) for level in selected for mode in modes]
@@ -182,10 +187,12 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
                     bake_args=None if blockers else dict(margin_px=p))
         if adaptive:
             data.update(max_error=budget, sample_domain=sample_domain, color_space="RAW")
+            if continuous_lod:
+                data.update(continuous_lod=True, breakpoints=selected)
             if candidates is not None:
                 from ._atlas_selection import select
-                data["selection"] = select(candidates, size, selected, modes, local_depth, budget, min_coverage,
-                                           normal_maps)
+                data["selection"] = select(candidates, size, requested, modes, local_depth, budget, min_coverage,
+                                           normal_maps, continuous_lod)
             if profile is not None:
                 from ._atlas_continuous import fixed
                 data["fixed"] = fixed(_coverage(profile), size, rows, continuous, budget, triangles)

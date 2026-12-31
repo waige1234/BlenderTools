@@ -114,7 +114,7 @@ def _regions(raw, boxes, kind):
     return rows
 
 
-def _optimization(row, p):
+def _optimization(row, p, continuous_lod=False):
     # 仅本例为两矩形等高、并排放置。扣除两个外边距和中央间隔即为可用宽度。
     limit = 1-4*p/_SIZE
     expected = 1-2*p/_SIZE
@@ -123,13 +123,15 @@ def _optimization(row, p):
     base, scale = row["baseline_scale"], row["scale"]
     info = row["optimization"]
     args = dict(levels=[2.5], max_error=8) if p == 9 else dict(margin_px=p)
+    if p == 9 and continuous_lod:
+        args.update(levels=[1.75, 2.5], continuous_lod=True)
     require(row["pack_args"] == dict(args, optimize=True) and isclose(base, expected, abs_tol=2e-6)
             and base == info["baseline_scale"] < scale <= limit and limit-scale < .0001
             and 0 < info["steps"] <= 12 and isclose(info["movable_area_ratio"], (scale/base)**2),
             "排布输入、基线、搜索步数或面积比不符")
 
 
-def review(folder, receipt):
+def review(folder, receipt, *, continuous_lod=False):
     _tools()
     from BlenderTools._atlas_edges import _unpack
 
@@ -153,7 +155,7 @@ def review(folder, receipt):
         require(all(c["cage_extrusion"] == .5 and c["max_ray_distance"] == 1 for c in row["calls"]),
                 "投射距离不符")
         base, scale = row["baseline_scale"], row["scale"]
-        _optimization(row, p)
+        _optimization(row, p, continuous_lod)
         require(2*p <= row["gap_px"] < 2*p+.001, "间距不符")
         boxes = _bounds(row["triangles"], p, scale)
         profile = json.loads(record.read_bytes())

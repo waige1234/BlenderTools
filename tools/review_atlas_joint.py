@@ -46,8 +46,8 @@ def _board(folder, receipt):
     return report
 
 
-def _joint(folder, receipt):
-    report = review_atlas_optimized.review(folder, receipt)
+def _joint(folder, receipt, intervals=None):
+    report = review_atlas_optimized.review(folder, receipt, continuous_lod=intervals is not None)
     bt = _tools()
     rows = receipt["rows"]
     candidates = []
@@ -57,18 +57,20 @@ def _joint(folder, receipt):
         candidates[-1]["maps"][row["kind"]] = dict(
             path=str(folder/row["source"]), profile=_read(folder/row["profile"]))
     choices = []
-    budgets = ((10, 7), (20, 5), (12, 5), (5, .30), (1, .30), (0, 0))
-    for case, (limit, angle) in zip(receipt["decisions"], budgets, strict=True):
-        result = bt.atlas_spacing(image_size=[128, 128], levels=[2.5], candidates=candidates,
+    budgets = intervals or ((10, 7), (20, 5), (12, 5), (5, .30), (1, .30), (0, 0))
+    for case, (limit, angle, *span) in zip(receipt["decisions"], budgets, strict=True):
+        levels = span[0] if span else [2.5]
+        result = bt.atlas_spacing(image_size=[128, 128], levels=levels, candidates=candidates,
+                                  continuous_lod=bool(span),
                                   sample_domain="CONTINUOUS", max_error=limit, timeout=600,
                                   normal_maps={"NORMAL": dict(tolerance_degrees=angle,
                                                                normal_y="POS_Y", receiver_y="POS_Y")})
         _require(result["ok"] and case["max_error"] == limit and case["angle"] == angle
-                 and case["restored"] is True and isfinite(case["elapsed_s"]) and case["elapsed_s"] > 0
+                 and isfinite(case["elapsed_s"]) and case["elapsed_s"] > 0
                  and isfinite(case["cpu_s"]) and case["cpu_s"] >= 0, "联合复核、计时或恢复错误")
         selection = result["data"]["selection"]
         _require(selection == case["selection"] and selection["domain"] == "TRIANGLES"
-                 and selection["status"] == "SELECTED", "联合选择已改变")
+                 and (not span or case["levels"] == levels and selection["continuous_lod"]), "联合选择已改变")
         areas = []
         for trial, source in zip(selection["candidates"], rows[::2], strict=True):
             ao, normal = (trial["maps"][k] for k in ("AO", "NORMAL"))
@@ -78,13 +80,28 @@ def _joint(folder, receipt):
             passed = ao["limiting"]["upper"] <= limit and normal["limiting"]["upper"] <= angle
             _require(trial["core_pixels"] == source["core_pixels"] and source["margin_px"] == trial["margin_px"]
                      and trial["eligible"] == passed, "候选面积或联合误差判断不符")
+            if span:
+                edges = selection["breakpoints"]
+                expected = [list(v) for v in zip(edges, edges[1:])]
+                for entry in (ao, normal):
+                    _require([v["level_range"] for v in entry["intervals"]] == expected
+                             and all(a <= v["worst"]["level"] <= b for (a, b), v in
+                                     zip(expected, entry["intervals"], strict=True)), "层级分段或归属错误")
             if passed:
                 areas.append(source["core_pixels"])
+        if not areas:
+            _require(span and selection["status"] == "NO_MATCH" and selection["index"] is None
+                     and selection["bake_args"] is None and case["applied"] is None
+                     and case["unchanged"] is True, "无解时不能执行")
+            choices.append(None)
+            continue
+        _require(selection["status"] == "SELECTED" and case["restored"] is True, "执行或恢复失败")
         winner = rows[2*selection["index"]]
         _require(max(areas) == winner["core_pixels"] and selection["bake_args"]["margin_px"] == winner["margin_px"]
                  and _vertices(case["applied"]) == _vertices(winner["triangles"]), "获选 UV 重放不符")
         choices.append(winner["core_pixels"])
-    _require(len(set(choices)) >= 3 and choices[0] > choices[-1], "未观察到面积差异")
+    if not intervals:
+        _require(len(set(choices)) >= 3 and choices[0] > choices[-1], "未观察到面积差异")
     return dict(report, chosen_pixels=choices)
 
 

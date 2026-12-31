@@ -39,21 +39,29 @@ def contours(triangles, labels, w, h):
     return result
 
 
-def validate_probes(probes, surfaces, labels, width):
+def validate_probes(probes, surfaces, labels, width, *, resolve=False):
     if surfaces is None:
-        return
+        return [labels[int(y)*width+int(x)] for x, y in probes]
+    found = []
     for x, y in probes:
         owner = labels[int(y)*width+int(x)]
+        actual = None
         u, v = 2*Fraction(x), 2*Fraction(y)
         for tag, tri in checked(surfaces):
-            if tag != owner:
+            if not resolve and tag != owner:
                 continue
             sides = [(b-a)*(v-c)-(d-c)*(u-a)
                      for (a, c), (b, d) in zip(tri, tri[1:]+tri[:1])]
             if min(sides) >= 0 or max(sides) <= 0:
-                break
-        else:
+                if actual is not None and actual != tag:
+                    _invalid("probes", "探针命中多个不同归属的三角形")
+                actual = tag
+                if not resolve:
+                    break
+        if actual is None:
             _invalid("probes", "探针必须在对应归属的三角形内或边上")
+        found.append(actual)
+    return found
 
 
 def _runs(labels, w, h):

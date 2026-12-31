@@ -26,16 +26,22 @@ def _rules(named):
     return rules
 
 
+def _level(r):
+    if "level_range" in r:
+        return dict(level_range=r["level_range"])
+    return dict(level=r["level"])
+
+
 def _angles(r):
     for kind in ("angle", "convention", "received"):
         if kind in r:
             peak = r[kind]
-            yield dict(level=r["level"], filter=r["filter"], kind=kind, lower=peak["lower_degrees"],
+            yield dict(**_level(r), filter=r["filter"], kind=kind, lower=peak["lower_degrees"],
                        upper=peak["upper_degrees"], worst=peak["worst"], invalid=peak["invalid"],
                        status=peak["status"], length_certified=peak["length_certified"])
 
 
-def _choice(item, size, levels, modes, depth, tolerance, index, minimum, rules):
+def _choice(item, size, levels, modes, depth, tolerance, index, minimum, rules, continuous_lod):
     if (type(item) is not dict or set(item)-{"maps", "triangles"} or
             type(item.get("maps")) is not dict or not 1 <= len(item["maps"]) <= 8):
         _invalid("candidates", "每个候选需要 maps，按名称提供 1 至 8 张同布局的成图")
@@ -62,7 +68,7 @@ def _choice(item, size, levels, modes, depth, tolerance, index, minimum, rules):
             _invalid("candidates", "同一方案中贴图的核心归属、岛映射或扩边不同")
         options = rules.get(name, dict(tolerance=tolerance))
         report = atlas_mipmaps(**source, levels=levels, filters=modes, sample_domain="CONTINUOUS",
-                               triangles=triangles, local_depth=depth, limit=1, **options)()
+                               triangles=triangles, local_depth=depth, limit=1, continuous_lod=continuous_lod, **options)()
         # 必须证明接收的文件就是该次方案产物，即使重编码只更改元数据也不能沿用旧回执。
         if report["file_changed"]:
             blockers.append(dict(map=name, reason="FILE_CHANGED"))
@@ -75,16 +81,18 @@ def _choice(item, size, levels, modes, depth, tolerance, index, minimum, rules):
                 continue
             if r["missing_reference"]:
                 low, high, point = None, None, r["weight_worst"]
-            elif r["exact_color_peak"]:
+            elif r.get("exact_color_peak"):
                 low = high = r["max_error"]
                 point = r["worst"]
             else:
                 local = r["local"]
                 low, high, point = local["lower"], local["upper"], local["worst"]
-            rows.append(dict(level=r["level"], filter=r["filter"], lower=low, upper=high, worst=point))
+            rows.append(dict(**_level(r), filter=r["filter"], lower=low, upper=high, worst=point))
         peak = max(rows, key=lambda x: 256 if x["upper"] is None else x["upper"])
         evidence[name] = dict(status=report["status"], png_sha256=report["png_sha256"],
                               file_changed=report["file_changed"], limiting=peak)
+        if continuous_lod:
+            evidence[name]["intervals"] = rows
         if rules:
             evidence[name].update(unit="DEGREES" if name in rules else "RGB8",
                                   tolerance=options.get("normal_tolerance_degrees", tolerance))
@@ -99,12 +107,15 @@ def _choice(item, size, levels, modes, depth, tolerance, index, minimum, rules):
                           margin_px=margin_px, eligible=not blockers, blockers=blockers, maps=evidence)
 
 
-def select(candidates, size, levels, modes, depth, tolerance, minimum, normal_maps=None):
+def select(candidates, size, levels, modes, depth, tolerance, minimum, normal_maps=None, continuous_lod=False):
+    from ._atlas_lod import boundaries
+    points = boundaries(levels, modes, "CONTINUOUS", continuous_lod)
     rules = _rules(normal_maps)
     rows = []
     baseline = None
     for index, item in enumerate(checked(candidates)):
-        identity, row = _choice(item, size, levels, modes, depth, tolerance, index, minimum, rules)
+        identity, row = _choice(item, size, levels, modes, depth, tolerance, index, minimum, rules,
+                                continuous_lod)
         if baseline is not None and identity != baseline:
             _invalid("candidates", "候选之间的贴图名称、成员数量、岛映射或采样域不一致")
         baseline = identity
@@ -120,6 +131,7 @@ def select(candidates, size, levels, modes, depth, tolerance, minimum, normal_ma
 
     best = min((r for r in rows if r["eligible"]), key=score, default=None)
     return dict(status="SELECTED" if best else "NO_MATCH",
+                **(dict(continuous_lod=True, breakpoints=points) if continuous_lod else {}),
                 domain="TRIANGLES" if baseline[3] else "CORE_CELLS",
                 min_coverage=minimum, local_depth=depth, candidates=rows,
                 eligible_count=sum(r["eligible"] for r in rows),

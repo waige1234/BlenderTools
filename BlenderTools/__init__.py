@@ -505,7 +505,7 @@ def help(tool):
         **({"margin_px": [0, 64], "max_atlas_pixels": MAX_PIXELS}
            if tool in ("plan_uv_pack", "plan_bake_execution") else {}),
         **({"sample_domains": ["CENTER", "CONTINUOUS"], "continuous_color_spaces": ["RAW", "NORMAL"],
-            "max_triangles": 100000, "local_depth": [0, 6]}
+            "max_triangles": 100000, "local_depth": [0, 6], "continuous_lod": "TRILINEAR"}
            if tool in ("atlas_mipmaps", "atlas_spacing") else {}),
         **({"max_probes": 64, "max_expanded_probes": 256, "continuous_statuses": ["PASS", "RISK", "FAIL"]}
            if tool == "atlas_mipmaps" else {}),
