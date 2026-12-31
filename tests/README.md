@@ -892,6 +892,24 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十七轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --coverage --blender blender.exe ./coverage-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./coverage-evidence
+```
+
+[裁切边缘样例](../docs/MAINTENANCE_17.md)在独立工厂后台渲染 12 张 Cycles BOX 图。比较中心、4 × 4、8 × 8 规则子采样的覆盖率与灰度误差。每次采集使用新目录，复核只读已有回执和 PNG。
+
+可选 D3D11 硬件和 WARP 对照使用第十六轮相同的依赖及第十二轮双图集。采集与离线复核均需加 `--coverage`。
+
+```sh
+python -B -X utf8 tools/probe_atlas_devices.py ./lod-evidence/atlas_lod/result ./coverage-device --coverage
+python -B -X utf8 tools/probe_atlas_devices.py ./lod-evidence/atlas_lod/result ./coverage-device --coverage --review
+```
+
+在 180 组读数中分别查看 `screen` 的全部核心位置和 `held_out` 在剔除 16 个校准位置后的结果。`nominal` 为原始估算，`fixed` 包含正负 0.125 层，`calibrated` 单看校准层，`adaptive` 合并原始与校准的预警。对 `grid4` 样例，`edge` 中的误差是遮罩覆盖比例，范围为 0 至 1。
+
 ## 第十六轮维护
 
 ```sh

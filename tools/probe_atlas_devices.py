@@ -73,25 +73,42 @@ def _capture(np, pixels, tags, masks):
     return arrays, devices
 
 
-def _nominal(np, source, core, side, masks, devices):
+def _predict_atlas(np, source, core, side, lod_planes, *, include_nominal=True):
     # 按相同像素中心复用工具库三线性估算。显卡对照的隔离参考来自同设备的预乘纹理。
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
         from BlenderTools._atlas_address import ScreenCheck, prepare_maps
-        from BlenderTools._atlas_cutouts import _sample
     finally:
         sys.path.pop(0)
     maps = {name: dict(path=str(source/(name+"_4.png")),
                        profile=json.loads((source/(name+"_4.profile.json")).read_bytes()))
             for name in ("ao", "normal")}
-    levels = [m[..., 3].ravel().tolist() for m in masks]
     size = (128, 128)
     check = ScreenCheck(prepare_maps(maps, size, 1, 8, 5.), size, "REPEAT", 8, 5.)
-    mask_lod = log2(160/side)
     atlas_lod = log2(592/side)
-    mask_values = np.zeros((side, side, 3+len(devices)))
     labels = np.zeros((side, side), np.uint8)
-    predictions = np.zeros((side, side, 3+len(devices), 2))
+    fixed = (atlas_lod, atlas_lod-.125, atlas_lod+.125) if include_nominal else ()
+    predictions = np.zeros((side, side, len(fixed)+len(lod_planes), 2))
+    for y in range(side):
+        for x in range(side):
+            uv = _coords(_ATLAS, side, x, y)
+            label = core[floor(uv[1]*128) % 128, floor(uv[0]*128) % 128]
+            labels[y, x] = label
+            if label:
+                lods = (*fixed, *(float(g[y, x]) for g in lod_planes))
+                for i, level in enumerate(lods):
+                    row = check.measure(x, y, uv, level)
+                    atlas._check(row["label"] == label, "屏幕纹素归属不一致")
+                    predictions[y, x, i] = row["ao"]["error"], row["normal"]["error"]
+    return labels, predictions
+
+
+def _nominal(np, source, core, side, masks, devices):
+    labels, predictions = _predict_atlas(np, source, core, side, [g for g, _ in devices])
+    from BlenderTools._atlas_cutouts import _sample
+    levels = [m[..., 3].ravel().tolist() for m in masks]
+    mask_lod = log2(160/side)
+    mask_values = np.zeros((side, side, 3+len(devices)))
     for y in range(side):
         for x in range(side):
             u, v = _coords(_MASK, side, x, y)
@@ -109,15 +126,6 @@ def _nominal(np, source, core, side, masks, devices):
 
             mask_values[y, x] = (sample(0), sample(floor(mask_lod+.5)), trilinear(mask_lod),
                                  *(trilinear(float(m[y, x])) for _, m in devices))
-            uv = _coords(_ATLAS, side, x, y)
-            label = core[floor(uv[1]*128) % 128, floor(uv[0]*128) % 128]
-            labels[y, x] = label
-            if label:
-                lods = (atlas_lod, atlas_lod-.125, atlas_lod+.125, *(float(g[y, x]) for g, _ in devices))
-                for i, level in enumerate(lods):
-                    row = check.measure(x, y, uv, level)
-                    atlas._check(row["label"] == label, "屏幕纹素归属不一致")
-                    predictions[y, x, i] = row["ao"]["error"], row["normal"]["error"]
     return labels, mask_values, predictions
 
 
@@ -257,9 +265,18 @@ def _digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def probe(source, output, review=False):
+def probe(source, output, review=False, *, coverage=False):
     """只在采集时创建全新目录。复查时重算全部统计，不初始化图形设备。"""
     import numpy as np
+    if coverage:
+        if __package__:
+            from ._coverage_capture import _capture as capture, _MASK as matrix
+            from ._coverage_analysis import evaluate
+        else:
+            from _coverage_capture import _capture as capture, _MASK as matrix
+            from _coverage_analysis import evaluate
+    else:
+        capture, matrix, evaluate = _capture, _MASK, _evaluate
     start = perf_counter()
     source, output = Path(source).resolve(strict=True), Path(output).resolve()
     if not review and output.exists():
@@ -272,9 +289,13 @@ def probe(source, output, review=False):
         info = json.loads(result.read_bytes())
         atlas._check(info["restored"] is True and info["source"] == hashes and info["sha256"] == _digest(raw),
                      "源文件或读回记录变化")
+        atlas._check(info["mask_matrix"] == [list(row) for row in matrix]
+                     and info["atlas_matrix"] == [list(row) for row in _ATLAS]
+                     and info["tolerance"] == dict(ao=8, degrees=5) and info["offsets"] == [-.125, .125],
+                     "验证组、坐标或容限不一致")
         devices = info["devices"]
     else:
-        arrays, devices = _capture(np, pixels, tags, masks)
+        arrays, devices = capture(np, pixels, tags, masks)
         output.mkdir()
         with raw.open("xb") as f:
             np.savez_compressed(f, **arrays)
@@ -283,16 +304,16 @@ def probe(source, output, review=False):
                  and all(devices[k]["released"] is True and devices[k]["driver"] == k for k in _DEVICES),
                  "适配器类型、着色器或释放证据不匹配")
     with np.load(raw, allow_pickle=False) as data:
-        atlas._check(len(data.files) == 126, "采样数量错误")
+        atlas._check(len(data.files) == (222 if coverage else 126), "采样数量错误")
         if not review:
             atlas._check(all(np.array_equal(data[k], a) for k, a in arrays.items()), "保存的浮点采样不一致")
-        analysis = _evaluate(np, source, data, core, masks)
+        analysis = evaluate(np, source, data, core, masks)
     atlas._check(hashes == atlas._hashes(source), "源图发生变化")
     if review:
         atlas._check(all(info[k] == v for k, v in analysis.items()), "逐点复查结果与记录不一致")
         return info
     info = dict(analysis, devices=devices, source=hashes, restored=True, sha256=_digest(raw),
-                atlas_matrix=_ATLAS, mask_matrix=_MASK, tolerance=dict(ao=8, degrees=5),
+                atlas_matrix=_ATLAS, mask_matrix=matrix, tolerance=dict(ao=8, degrees=5),
                 offsets=[-.125, .125], seconds=perf_counter()-start)
     with result.open("x", encoding="utf8") as f:
         json.dump(info, f, allow_nan=False, ensure_ascii=False, indent=2)
@@ -304,6 +325,7 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--review", action="store_true")
+    parser.add_argument("--coverage", action="store_true", help="斜向遮罩、子像素裁切和自适应层级")
     args = parser.parse_args()
-    result = probe(args.source, args.output, args.review)
+    result = probe(args.source, args.output, args.review, coverage=args.coverage)
     print([d["name"] for d in result["devices"].values()], len(result["rows"]), args.output/"report.json")

@@ -1,7 +1,8 @@
 """显式硬裁切或 Alpha 混合。按遮罩自己的导数采样，不改材质。"""
 
 from array import array
-from math import floor, isfinite
+from fractions import Fraction
+from math import atan2, ceil, cos, floor, fsum, isfinite, sin
 from typing import NamedTuple
 
 from ._atlas_address import _index
@@ -19,6 +20,9 @@ class _Rule(NamedTuple):
     layer: str | None
     filtering: str
     bias: float
+    anisotropy: int
+    grid: int
+    width: float
     spec: object
 
 
@@ -29,7 +33,7 @@ def validate_cutouts(rows):
     for row in rows:
         if (type(row) is not dict or not {"uid", "slot"} <= row.keys()
                 or row.keys()-{"uid", "slot", "opacity", "threshold", "layer", "node", "path", "dynamic",
-                              "mode", "filter", "lod_bias"}):
+                              "mode", "filter", "lod_bias", "anisotropy", "coverage_grid", "coverage_width"}):
             _invalid("cutouts", "需要源对象 uid、slot 及裁切参数")
         uid, slot = row["uid"], row["slot"]
         _validate_uid("cutouts.uid", uid)
@@ -45,8 +49,21 @@ def validate_cutouts(rows):
             if "threshold" in row:
                 _invalid("cutouts.threshold", "BLEND 不接受裁切阈值")
             threshold = None
-        if type(filtering) is not str or filtering not in ("BASE", "NEAREST_MIP", "TRILINEAR"):
-            _invalid("cutouts.filter", "仅支持 BASE、NEAREST_MIP 或 TRILINEAR")
+        if type(filtering) is not str or filtering not in ("BASE", "NEAREST_MIP", "TRILINEAR", "ANISOTROPIC"):
+            _invalid("cutouts.filter", "仅支持 BASE、NEAREST_MIP、TRILINEAR 或 ANISOTROPIC")
+        limit = row.get("anisotropy", 4 if filtering == "ANISOTROPIC" else 1)
+        if filtering == "ANISOTROPIC":
+            if type(limit) is not int or limit not in (2, 4, 8, 16):
+                _invalid("cutouts.anisotropy", "遮罩各向异性倍率应为 2、4、8 或 16")
+        elif "anisotropy" in row:
+            _invalid("cutouts.anisotropy", "仅 ANISOTROPIC 接受倍率")
+        grid, width = row.get("coverage_grid", 1), row.get("coverage_width", 1.)
+        if mode != "CLIP" and row.keys() & {"coverage_grid", "coverage_width"}:
+            _invalid("cutouts", "仅 CLIP 接受裁切覆盖采样")
+        if type(grid) is not int or grid not in (1, 2, 4, 8):
+            _invalid("cutouts.coverage_grid", "裁切覆盖格数应为 1、2、4 或 8")
+        if type(width) not in (float, int) or not 0 < width <= 1 or (grid == 1 and width != 1):
+            _invalid("cutouts.coverage_width", "覆盖采样宽度须在 (0, 1] 内，单点时只能为 1")
         if type(bias) not in (int, float) or not -2 <= bias <= 2 or (bias and filtering == "BASE"):
             _invalid("cutouts.lod_bias", "需要 -2 至 2 的数值，基础层不能使用非零偏移")
         layer = row.get("layer")
@@ -56,7 +73,7 @@ def validate_cutouts(rows):
             spec = validate_texture({k: row[k] for k in ("slot", "node", "path", "dynamic") if k in row})
         elif "opacity" not in row or row.keys() & {"layer", "path", "dynamic"} or filtering != "BASE":
             _invalid("cutouts", "常量遮罩需要 opacity，贴图及缩小过滤需要 node 和 layer")
-        rules.setdefault(uid, {})[slot] = _Rule(opacity, threshold, layer, filtering, bias, spec)
+        rules.setdefault(uid, {})[slot] = _Rule(opacity, threshold, layer, filtering, bias, limit, grid, width, spec)
     return rules
 
 
@@ -118,26 +135,63 @@ def _reduce(alpha, w, h):
     return out
 
 
-def _mask_lod(planes, q, u, v, w, h, bias):
-    """在寻址前对独立的透视校正 UV 求导，按纹素空间长轴选层。"""
-    _, gx, gy = planes
-    dx = float((gx[9]-gx[3]*u)/q), float((gx[10]-gx[3]*v)/q)
-    dy = float((gy[9]-gy[3]*u)/q), float((gy[10]-gy[3]*v)/q)
+_CENTER = ((0., 0.),)
+
+
+def _aniso_kernel(dx, dy, image_size, anisotropy=4, lod_bias=0.):
+    """独立遮罩的导数单位为 UV / 像素。返回层级和沿主轴等距分布的 UV 偏移。"""
     if not all(map(isfinite, (*dx, *dy))):
         raise QueryError("INVALID_RESULT", "遮罩导数无效")
-    major = _axes(dx, dy, (w, h))[0]
-    if not isfinite(major):
+    major, minor, diff, cross = _axes(dx, dy, image_size)
+    if not (isfinite(major) and isfinite(minor)):
         raise QueryError("INVALID_RESULT", "遮罩足迹无效")
-    # 在上下限钳制前加偏移，避免放大时凭空抬高层级。
-    return _lod(major*2**bias, max(w, h).bit_length()-1)
+    width = max(minor, major/anisotropy)
+    lod = _lod(width*2**lod_bias, max(image_size).bit_length()-1)
+    # 偏移只影响层级。放大时不为小于一个纹素的宽度额外布点。
+    count = min(anisotropy, max(1, ceil(major/max(1., width)-1e-7)))
+    if count == 1:
+        return lod, _CENTER
+    if cross:
+        angle = atan2(cross, diff)/2
+        x, y = cos(angle), sin(angle)
+    else:
+        x, y = (1., 0.) if diff >= 0 else (0., 1.)
+    du, dv = x*major/image_size[0], y*major/image_size[1]
+    offsets = tuple((s*du, s*dv) for i in range(count) for s in [((2*i+1)-count)/(2*count)])
+    return lod, offsets
+
+
+def _aniso_sample(levels, image_size, u, v, extension, kernel):
+    """每个抽头独立寻址和三线性过滤。levels 为逐层行优先的一维 Alpha 数组。"""
+    lod, taps = kernel
+    level = floor(lod)
+    w, h = max(1, image_size[0] >> level), max(1, image_size[1] >> level)
+
+    def read(s, t):
+        alpha = _sample(levels[level], w, h, s, t, extension, True)
+        if level != lod:
+            high = _sample(levels[level+1], max(1, w//2), max(1, h//2), s, t, extension, True)
+            alpha += (high-alpha)*(lod-level)
+        if not 0 <= alpha <= 1:
+            raise QueryError("INVALID_RESULT", "遮罩 Alpha 超出 0 至 1")
+        return alpha
+
+    if taps is _CENTER:
+        return read(u, v)
+    return fsum(read(u+du, v+dv) for du, dv in taps)/len(taps)
 
 
 class Cutout:
     def __init__(self, uid, owner, slot, rule, cache):
         if len(rule) == 4:
-            rule = _Rule(*rule[:3], "BASE", 0., rule[-1])
-        self.opacity, self.threshold, self.layer, self.filter, self.bias, spec = rule
+            rule = (*rule[:3], "BASE", 0., rule[-1])
+        if len(rule) == 6:
+            rule = _Rule(*rule[:-1], 1, 1, 1., rule[-1])
+        (self.opacity, self.threshold, self.layer, self.filter, self.bias,
+         self.anisotropy, grid, width, spec) = rule
         self.blend = self.threshold is None
+        self.requires_layers = self.blend or grid > 1
+        self.offsets = tuple(width*((i+.5)/grid-.5) for i in range(grid)) if grid > 1 else ()
         self._last_planes = None
         if slot >= len(owner.material_slots):
             raise QueryError("NOT_FOUND", "裁切材质槽不存在", uid=uid, slot=slot)
@@ -154,56 +208,77 @@ class Cutout:
         self.record = dict(uid=uid, slot=slot, opacity=self.opacity, threshold=self.threshold,
                            mode="BLEND" if self.blend else "CLIP", filter=self.filter, lod_bias=self.bias,
                            texture=self.trace, tested_fragments=0, discarded_fragments=0,
-                           lod_range=None, partial_fragments=0, coverage_sum=0.)
+                           lod_range=None, partial_fragments=0, coverage_sum=0.,
+                           anisotropy=self.anisotropy, taps_range=None, tap_count=0,
+                           coverage_grid=grid, coverage_width=width, center_disagreements=0, center_coverage_sum=0.)
 
-    def _level(self, level, u, v):
-        while len(self.chain) <= level:
+    def _kernel(self, planes, q, u, v):
+        if self._last_planes is planes:
+            return self._last_kernel
+        _, gx, gy = planes
+        dx = float((gx[9]-gx[3]*u)/q), float((gx[10]-gx[3]*v)/q)
+        dy = float((gy[9]-gy[3]*u)/q), float((gy[10]-gy[3]*v)/q)
+        lod, taps = _aniso_kernel(dx, dy, (self.w, self.h), self.anisotropy, self.bias)
+        if self.filter == "NEAREST_MIP":
+            lod = float(floor(lod+.5))
+        while len(self.chain) <= ceil(lod):
             last = len(self.chain)-1
             self.chain.append(_reduce(self.chain[-1], max(1, self.w >> last), max(1, self.h >> last)))
-        return _sample(self.chain[level], max(1, self.w >> level), max(1, self.h >> level),
-                       u, v, self.mode, True)
+        if gx[3] == gy[3] == 0:
+            self._last_planes, self._last_kernel = planes, (lod, taps)
+        return lod, taps
 
-    def _filtered(self, planes, q, u, v):
+    def _alpha(self, planes, s, t):
+        # 最后两列是独立遮罩的 UV / W。每个位置都先除以自己的倒数深度。
+        a, gx, gy = planes
+        q = a[3]+s*gx[3]+t*gy[3]
+        if q <= 0:
+            raise QueryError("INVALID_RESULT", "遮罩采样位置的倒数深度无效")
+        u = (a[9]+s*gx[9]+t*gy[9])/q
+        v = (a[10]+s*gx[10]+t*gy[10])/q
         if self.filter == "BASE":
-            return 0., _sample(self.alpha, self.w, self.h, float(u), float(v), self.mode, self.linear)
-        if self._last_planes is planes:
-            lod = self._last_lod
-        else:
-            lod = _mask_lod(planes, q, u, v, self.w, self.h, self.bias)
-            if self.filter == "NEAREST_MIP":
-                lod = float(floor(lod+.5))
-            if planes[1][3] == planes[2][3] == 0:
-                self._last_planes, self._last_lod = planes, lod
-        u, v = float(u), float(v)
-        level = floor(lod)
-        alpha = self._level(level, u, v)
-        if level != lod:
-            alpha += (self._level(level+1, u, v)-alpha)*(lod-level)
-        return lod, alpha
-
-    def sample(self, planes, x, y):
-        """返回深度测试前片元覆盖。CLIP 为 0/1，BLEND 为连续不透明度。"""
-        alpha = 1.
-        if self.trace:
-            # 最后两列是独立掩码的 UV / W，与目标图集坐标分开做透视校正。
-            a, gx, gy = planes
-            s, t = x-a[0], y-a[1]
-            q = a[3]+s*gx[3]+t*gy[3]
-            if q <= 0:
-                raise ArithmeticError("裁切深度无效")
-            u = (a[9]+s*gx[9]+t*gy[9])/q
-            v = (a[10]+s*gx[10]+t*gy[10])/q
-            lod, alpha = self._filtered(planes, q, u, v)
+            lod, taps = 0., _CENTER
+            alpha = _sample(self.alpha, self.w, self.h, float(u), float(v), self.mode, self.linear)
             if not 0 <= alpha <= 1:
                 raise QueryError("INVALID_RESULT", "裁切 Alpha 超出 0 至 1")
-            limits = self.record["lod_range"]
+        else:
+            lod, taps = self._kernel(planes, q, u, v)
+            alpha = _aniso_sample(self.chain, (self.w, self.h), float(u), float(v), self.mode, (lod, taps))
+        count = len(taps)
+        self.record["tap_count"] += count
+        for field, value in (("lod_range", lod), ("taps_range", count)):
+            limits = self.record[field]
             if limits is None:
-                self.record["lod_range"] = [lod, lod]
-            else:
-                limits[0], limits[1] = min(limits[0], lod), max(limits[1], lod)
-        coverage = alpha*self.opacity
+                self.record[field] = [value, value]
+            elif value < limits[0]:
+                limits[0] = value
+            elif value > limits[1]:
+                limits[1] = value
+        return alpha*self.opacity
+
+    def sample(self, planes, x, y):
+        """CLIP 子采样逐点判阈值后求平均。只检查遮罩，沿用像素中心的几何归属。"""
+        center = self.opacity
+        if self.trace:
+            s, t = x-planes[0][0], y-planes[0][1]
+            if self.anisotropy > 1 or self.offsets:
+                check_time()
+            center = self._alpha(planes, s, t)
         if not self.blend:
-            coverage = float(coverage > self.threshold)
+            center = float(center > self.threshold)
+        coverage = center
+        if self.trace and self.offsets:
+            offsets = self.offsets
+            if isinstance(s, Fraction):
+                offsets = tuple(map(Fraction, offsets))
+            hits = 0
+            for dy in offsets:
+                check_time()
+                for dx in offsets:
+                    hits += self._alpha(planes, s+dx, t+dy) > self.threshold
+            coverage = hits/len(offsets)**2
+        self.record["center_coverage_sum"] += center
+        self.record["center_disagreements"] += coverage != center
         self.record["tested_fragments"] += 1
         self.record["discarded_fragments"] += coverage == 0.
         self.record["partial_fragments"] += 0. < coverage < 1.

@@ -16,7 +16,7 @@ _P, _U, _F = ct.c_void_p, ct.c_uint32, ct.c_float
 _HR, _N = ct.c_int32, ct.c_size_t
 # D3D11_FILTER，最大各向异性，最大层级。BASE 限制到第 0 层。
 _FILTERS = {"BASE": (0x15, 1, 0), "NEAREST_MIP": (0x14, 1, 15),
-            "TRILINEAR": (0x15, 1, 15), "AF4": (0x55, 4, 15)}
+            "TRILINEAR": (0x15, 1, 15), **{f"AF{n}": (0x55, n, 15) for n in (2, 4, 8, 16)}}
 _SHADER = b"""
 cbuffer Params : register(b0) {
     float4 row0, row1, row2, row3;
@@ -40,8 +40,21 @@ float4 ps(Vertex v) : SV_TARGET {
     float4 value = atlas.Sample(atlasState, uv);
     if (overlay.w < 0) return value;
     float2 maskUV = float2(dot(p, row2.xyz), dot(p, row3.xyz));
-    float alpha = saturate(maskTex.Sample(maskState, maskUV).a * overlay.w);
-    if (clipRule.x >= 0) alpha = alpha > clipRule.x ? 1 : 0;
+    float alpha;
+    if (clipRule.z == 4) {
+        float2 dx = ddx(maskUV), dy = ddy(maskUV);
+        alpha = 0;
+        [unroll] for (int j = 0; j < 4; ++j) {
+            [unroll] for (int i = 0; i < 4; ++i) {
+                float2 p = maskUV + ((i - 1.5) * dx + (j - 1.5) * dy) * 0.25;
+                float a = maskTex.SampleGrad(maskState, p, dx, dy).a;
+                alpha += a * overlay.w > clipRule.x ? 0.0625 : 0;
+            }
+        }
+    } else {
+        alpha = saturate(maskTex.Sample(maskState, maskUV).a * overlay.w);
+        if (clipRule.x >= 0) alpha = alpha > clipRule.x ? 1 : 0;
+    }
     if (clipRule.y > 0) {
         float3 n = value.gba * 2 - 1;
         float3 normal = n * rsqrt(max(dot(n, n), 1e-20));
@@ -230,10 +243,12 @@ class Sampler:
         return self._draw(levels, size, matrix, mode, None)
 
     def blend(self, levels, size, matrix, mask_levels, mask_matrix, opacity,
-              mode="TRILINEAR", mask_mode="TRILINEAR", color=(0., 0., 0.), threshold=None, shade=False):
+              mode="TRILINEAR", mask_mode="TRILINEAR", color=(0., 0., 0.), threshold=None, shade=False,
+              coverage_grid=1):
         """返回叠加后的 RGB 和遮挡系数 A。给出 threshold 时按严格大于规则硬裁切。
 
         shade=True 时输入 R 为 AO，GBA 为编码法线，先计算 AO、明暗和法线编码 X，再混合。
+        coverage_grid=4 时保持图集中心采样，固定中心导数，对遮罩的 16 个子像素分别裁切后取平均。
         """
         if mask_levels is None or len(color) != 3 or not 0 <= opacity <= 1 or any(not 0 <= c <= 1 for c in color):
             raise ValueError("需要遮罩图、透明度及 RGB 颜色")
@@ -241,11 +256,13 @@ class Sampler:
             raise ValueError("阈值范围为 0 至 1")
         if type(shade) is not bool:
             raise ValueError("shade 必须为布尔值")
+        if type(coverage_grid) is not int or coverage_grid not in (1, 4) or (coverage_grid == 4 and threshold is None):
+            raise ValueError("coverage_grid 仅支持 1 或硬裁切下的 4")
         return self._draw(levels, size, matrix, mode, mask_levels, mask_matrix, mask_mode,
-                          (*color, opacity), -1 if threshold is None else threshold, shade)
+                          (*color, opacity), -1 if threshold is None else threshold, shade, coverage_grid)
 
     def _draw(self, levels, size, matrix, mode, masks, mask_matrix=None,
-              mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False):
+              mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1):
         self._check_thread()
         if self.closed:
             raise RuntimeError("需要使用 with Sampler(...) 打开设备")
@@ -255,7 +272,7 @@ class Sampler:
         atlas = _layers(np, levels)
         mask = _layers(np, masks) if masks is not None else atlas
         params = (_F*24)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
-                         *overlay, cutoff, float(shade), 0., 0.)
+                         *overlay, cutoff, float(shade), float(coverage_grid), 0.)
         with ExitStack() as stack:
             def view(chain):
                 h, w = chain[0].shape[:2]

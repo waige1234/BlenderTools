@@ -4,6 +4,7 @@ from array import array
 from fractions import Fraction
 from math import ceil, hypot, isfinite
 
+from ._atlas_calibration import AdaptiveReview, select_device
 from ._atlas_address import OffsetReview, address, prepare_maps, ScreenCheck
 from ._atlas_blend import Composite, Layers
 from ._atlas_cutouts import bind_cutouts, validate_cutouts
@@ -76,10 +77,27 @@ def _pixels(triangles, size, blockers=(), layers=None):
 
 
 def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), uids=(),
-             extension="EXTEND", checker=None, instances=(), blend=False, weights=False):
+             extension="EXTEND", checker=None, instances=(), blend=False, weights=False, calibration=None):
     layers = Layers(size[0]*size[1]) if blend else None
     lookup, owners, visits = _pixels(triangles, size, blockers, layers)
     composite = Composite(checker) if checker is not None else None
+    adaptive = None
+    if calibration:
+        def probe_lod(pixel):
+            x, y = pixel
+            k = y*size[0]+x
+            index = owners[k]
+            if index < 0:
+                return None
+            if layers is not None:
+                visible = layers.resolve(k)[0]
+                if not visible:
+                    return None
+                index = visible[0][0]
+            pos = interpolate(lookup[index], x+.5, y+.5)
+            return footprint(pos["dx"], pos["dy"], image_size, anisotropy)["lod"]
+
+        adaptive = AdaptiveReview(composite.base, calibration, probe_lod)
     partial = multiple = 0
     effective = unobstructed = 0.
     all_low = all_high = None
@@ -158,6 +176,8 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
                 for _, alpha, coords, level in extra:
                     readings.append((alpha, composite.other.measure(x, y, coords, level)))
                 reading["composite"] = composite.review(x, y, readings, extra)
+                if adaptive:
+                    adaptive.review(x, y, reading["composite"], readings, pos["uv"], lod, extra)
             if not record:
                 continue
             row = dict(pixel=[x, y], hit=True, triangle=index, weight=weight, **pos,
@@ -179,6 +199,8 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
     bleed = checker.result() if checker is not None else None
     if bleed is not None:
         bleed["composite"] = composite.summary()
+        if adaptive:
+            bleed["composite"]["adaptive_review"] = adaptive.summary()
     bounds = [lo["lod"], hi["lod"]] if count else None
     if multiple:
         bounds = [min(bounds[0], all_low), max(bounds[1], all_high)]
@@ -266,7 +288,8 @@ def _pair(key, pair, minimum):
 
 def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, probes=(), lod_padding=0.,
                      occluder_uids=(), texture=None, extension=None, maps=None, tolerance=0,
-                     normal_tolerance_degrees=1., instancer_uids=(), cutouts=(), bleed_offsets=(), device_samples=()):
+                     normal_tolerance_degrees=1., instancer_uids=(), cutouts=(), bleed_offsets=(), device_samples=(),
+                     adaptive_lod=None):
     """按相机距离、屏幕覆盖与 UV 导数估算纹理 LOD，检查多对象遮挡、材质坐标与可见图集串色。
 
     默认取场景相机。左下角像素为 [0,0]。distance 为眼空间直线距离，depth 为轴向深度。
@@ -277,7 +300,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     它们的网格实例。按最近深度分摊 occluded_pixels，实例另列源 uid 和 persistent_id。
     默认不透明。cutouts 按源对象 uid 与 slot 声明 opacity、threshold 和可选的 node、layer，
     mode 默认 CLIP，保留 Alpha × opacity > threshold。BLEND 按深度累计目标贡献 weight。
-    filter 可选 BASE、NEAREST_MIP、TRILINEAR，使用独立遮罩导数。lod_bias 在 [-2,2]。
+    filter 可选 BASE、NEAREST_MIP、TRILINEAR 或 ANISOTROPIC，lod_bias 在 [-2,2]。
+    ANISOTROPIC 按遮罩导数长轴取样，规则内 anisotropy 可选 2、4、8、16，默认 4。
+    CLIP 的 coverage_grid 可选 1、2、4、8。大于 1 时在 coverage_width 宽的像素区域内
+    对遮罩分别裁切再平均。各层覆盖率独立合成，几何、深度和目标纹理仍取像素中心。
     visibility 给出有效像素和多层范围。bleed.composite 对 AO 按贡献合成、法线逐层取峰值。
     texture 或裁切节点显式给 dynamic=True
     读取当前帧的求值 Mapping，不切帧。
@@ -289,6 +315,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     bleed.status 仍按原层级判定，offset_review 单列各档及新增超限像素。
     device_samples 最多 8 组，每组给 name 和 samples。读数按 pixel 匹配 probes，提供图集
     lod 和目标 weight。使用 maps 时可附 failed 与合成判定对照。设备读数由调用方提供。
+    adaptive_lod 可选一个设备名，按共同可见探针的图集层级偏差局部校准。
+    至少 3 个有效探针，覆盖不足单列。bleed.composite.adaptive_review 保留原判定与复核并集。
     """
     _validate_uid("uid", uid)
     _text("layer", layer)
@@ -324,6 +352,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     offsets = tuple(bleed_offsets)
     sources = prepare_maps(maps, image_size, anisotropy, tolerance, normal_tolerance_degrees)
     devices = validate_devices(device_samples, probes, image_size, sources)
+    calibration = select_device(adaptive_lod, devices, sources)
 
     def read():
         bpy, scene, current = _host()
@@ -385,7 +414,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
                                  anisotropy, probes, blockers=blockers, uids=uids,
                                  extension=mode, checker=checker, instances=[i for _, _, i in instances],
                                  weights=bool(cuts or devices),
-                                 blend=any(c.blend for slots in cuts.values() for c in slots.values()))
+                                 calibration=calibration,
+                                 blend=any(c.requires_layers for slots in cuts.values() for c in slots.values()))
             except ArithmeticError as exc:
                 raise QueryError("INVALID_RESULT", "无法稳定计算投影") from exc
             finally:

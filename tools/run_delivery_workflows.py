@@ -1,4 +1,4 @@
-"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，--atlas、--margins、--sampling、--quality、--budget、--adaptive、--optimize、--joint、--lod、--projection、--visibility、--cutouts、--blend 分别运行第四至十六轮。"""
+"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，--atlas、--margins、--sampling、--quality、--budget、--adaptive、--optimize、--joint、--lod、--projection、--visibility、--cutouts、--blend、--coverage 分别运行第四至十七轮。"""
 
 import argparse
 from hashlib import sha256
@@ -33,6 +33,7 @@ _SAMPLING = ("uv_sloped", "atlas_filter", "atlas_large")
 _VISIBILITY = ("atlas_visibility",)
 _CUTOUTS = ("atlas_cutouts",)
 _BLEND = ("atlas_blend",)
+_COVERAGE = ("atlas_coverage",)
 
 
 _PROJECTION = ("atlas_camera",)
@@ -261,6 +262,12 @@ def _check(folder, case):
     if (host["code"] != 0 or receipt["pid"] != host["pid"] or not receipt["build"]
             or receipt["restored"] is not True):
         raise RuntimeError(f"{case} 进程、版本或恢复回执不一致")
+    if case in _COVERAGE:
+        if __package__:
+            from . import review_atlas_coverage
+        else:
+            import review_atlas_coverage
+        review_atlas_coverage.review(result, receipt)
     if case in _BLEND:
         if __package__:
             from . import review_atlas_blend
@@ -363,7 +370,7 @@ def review(output):
     """复查已有摘要和回执。只接受启动器生成的完整清单。"""
     root = Path(output).resolve(strict=True)
     recorded = json.loads((root/"summary.json").read_text(encoding="utf8"))
-    groups = (_CASES, _CASES+_EXTENDED, _ATLAS, _MARGINS, _SAMPLING, _QUALITY, _BUDGET, _ADAPTIVE, _OPTIMIZE, _JOINT, _LOD, _PROJECTION, _VISIBILITY, _CUTOUTS, _BLEND)
+    groups = (_CASES, _CASES+_EXTENDED, _ATLAS, _MARGINS, _SAMPLING, _QUALITY, _BUDGET, _ADAPTIVE, _OPTIMIZE, _JOINT, _LOD, _PROJECTION, _VISIBILITY, _CUTOUTS, _BLEND, _COVERAGE)
     if not isinstance(recorded, dict) or set(recorded) not in [set(group) for group in groups]:
         raise RuntimeError("流程列表不完整")
     actual = {case: _check(root/case, case) for case in recorded}
@@ -373,8 +380,8 @@ def review(output):
 
 
 def run(blender, output, *, extended=False, atlas=False, margins=False, sampling=False, quality=False, budget=False,
-        adaptive=False, optimize=False, joint=False, lod=False, projection=False, visibility=False, cutouts=False, blend=False):
-    if sum((extended, atlas, margins, sampling, quality, budget, adaptive, optimize, joint, lod, projection, visibility, cutouts, blend)) > 1:
+        adaptive=False, optimize=False, joint=False, lod=False, projection=False, visibility=False, cutouts=False, blend=False, coverage=False):
+    if sum((extended, atlas, margins, sampling, quality, budget, adaptive, optimize, joint, lod, projection, visibility, cutouts, blend, coverage)) > 1:
         raise ValueError("每次只运行一组")
     exe = Path(blender).resolve(strict=True)
     root = Path(output).resolve()
@@ -406,6 +413,8 @@ def run(blender, output, *, extended=False, atlas=False, margins=False, sampling
         cases = _CUTOUTS
     if blend:
         cases = _BLEND
+    if coverage:
+        cases = _COVERAGE
     for case in cases:
         folder = _launch(exe, root/case, f"blender_{case}.py")
         summary[case] = _check(folder, case)
@@ -423,6 +432,7 @@ if __name__ == "__main__":
     mode.add_argument("--blender", help="可信 Blender 可执行文件")
     mode.add_argument("--review", action="store_true", help="只读复核现有目录和贴图，无需 Blender")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--coverage", action="store_true", help="第十七轮透明裁切边缘覆盖率")
     group.add_argument("--blend", action="store_true", help="第十六轮透明混合、裁切和遮罩缩小过滤")
     group.add_argument("--cutouts", action="store_true", help="第十五轮裁切、实例遮挡与动画坐标")
     group.add_argument("--visibility", action="store_true", help="第十四轮多对象遮挡、材质变换和纹理寻址")
@@ -440,10 +450,10 @@ if __name__ == "__main__":
     parser.add_argument("output", help="新建的私有目录路径或现有复测目录")
     args = parser.parse_args()
     if args.review and (args.extended or args.atlas or args.margins or args.sampling or args.quality or args.budget
-                        or args.adaptive or args.optimize or args.joint or args.lod or args.projection or args.visibility or args.cutouts or args.blend):
+                        or args.adaptive or args.optimize or args.joint or args.lod or args.projection or args.visibility or args.cutouts or args.blend or args.coverage):
         parser.error("复核时按现有摘要确认范围，省略样例组选项")
     print(json.dumps(review(args.output) if args.review else run(
         args.blender, args.output, extended=args.extended, atlas=args.atlas, margins=args.margins,
         sampling=args.sampling, quality=args.quality, budget=args.budget, adaptive=args.adaptive,
         optimize=args.optimize, joint=args.joint, lod=args.lod, projection=args.projection, visibility=args.visibility,
-        cutouts=args.cutouts, blend=args.blend)))
+        cutouts=args.cutouts, blend=args.blend, coverage=args.coverage)))
