@@ -892,6 +892,15 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --optimize --blender blender.exe ./optimize-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./optimize-evidence
+```
+
+[第十轮样例](../docs/MAINTENANCE_10.md)在尚不存在的私有输出目录中启动两组独立工厂后台。第一组比较构造的渐变和棋盘图，在 Cycles 节点中计算完整颜色和隔离参考。第二组对实际双低模投射五档间距的 AO 与法线，分别按三种容限复读各候选，重放获选的原预检计划并恢复。复核命令无需启动 Blender，重新读取 PNG、覆盖回执、真实三角形和采样板并核对选择、原件恢复和退出证据。
+
 ## 第九轮维护
 
 ```sh

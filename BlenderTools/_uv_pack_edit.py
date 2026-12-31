@@ -77,6 +77,9 @@ def assess(spec):
                 object_uids=ids, objects=rows, layer=spec["layer"], source="ORIGINAL",
                 margin=None if "image_size" in spec else spec["margin"],
                 frame=scene.frame_current, subframe=scene.frame_subframe, evaluated_before=evaluated, **info)
+    if "levels" in spec:
+        # 重放时仍由层级和误差计算边距，避免把派生参数当作第二份用户输入。
+        plan["args"] = {k: v for k, v in spec.items() if k != "margin_px"}
     return plan, record, data, updates
 
 

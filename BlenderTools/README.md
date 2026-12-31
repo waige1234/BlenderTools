@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+[非恒色局部复核与排布选优](../docs/MAINTENANCE_10.md)使用 `atlas_mipmaps(sample_domain="CONTINUOUS", local_depth=3, ...)`，报告实际点、上界及归属。`plan_uv_pack(optimize=True, ...)` 在像素模式细搜可用缩放。对每个候选重新烘焙并恢复，收集实际成图和覆盖回执给 `atlas_spacing(..., candidates=...)`，按 `selection.index` 重放同一批中的完整计划。只选所有图均达标且面积足够的候选。
+
 [允许有限串色](../docs/MAINTENANCE_09.md)时给 `atlas_spacing` 传 `sample_domain="CONTINUOUS", max_error=8`，按 RAW RGB8 每通道最多偏差 8 规划。排布前用 `pack_args`，已有固定覆盖时另查 `fixed.minimum_margin_px`。复烤后用同域的 `atlas_mipmaps` 加 `tolerance=8` 复核。可传按归属分组的像素空间三角形，检查斜边内部极值。非恒色归属的 `RISK` 表示证据不足。
 
 [按目标层级反推间距](../docs/MAINTENANCE_08.md)可先在普通 Python 调用 `bt.atlas_spacing(image_size=[512, 512], levels=[2.5])`。确认 `data.feasible` 后，把 `pack_args`、`bake_args` 分别展开给排布和投射预检。传入已有图集回执可另看 `fixed`。AO 投射用 `ao_samples` 显式指定 1 至 4096 次采样，法线投射用 `normal_y="POS_Y"` 或 `"NEG_Y"`。在 `atlas_mipmaps` 的 NORMAL 模式同时指定 `normal_y` 和 `receiver_y` 可单独检查绿通道约定。

@@ -90,8 +90,7 @@ def _kernel(tags, w, h, level, mode, pixels, mapping, uniform):
                                     rgb[k] += q*v[k+1]
         return denom-own, (same, foreign, blank), rgb
 
-    def sample(tag, x, y, mapping):
-        x2, y2 = 2*Fraction(x), 2*Fraction(y)
+    def color(tag, x2, y2, detail=False):
         actual, kept = [0]*3, [0]*3
         own = same = blank = foreign = 0
         for sx, sy, mult, tile in layers:
@@ -111,6 +110,12 @@ def _kernel(tags, w, h, level, mode, pixels, mapping, uniform):
                             actual[k] += q*v[k+1]
                             if tag == label:
                                 kept[k] += q*v[k+1]
+        if detail:
+            return own, actual, kept, same, blank, foreign
+        return own, actual, kept
+
+    def sample(tag, x, y, mapping):
+        own, actual, kept, same, blank, foreign = color(tag, 2*Fraction(x), 2*Fraction(y), True)
         delta = max(abs(Fraction(a, denom)-Fraction(b, own)) for a, b in zip(actual, kept)) if own else None
         rgb = [float(v/denom) for v in actual]
         ref = [float(v/own) for v in kept] if own else None
@@ -120,7 +125,7 @@ def _kernel(tags, w, h, level, mode, pixels, mapping, uniform):
                     same_object_weight=float(same/denom))
 
     xs, ys = (tuple(dict.fromkeys(row[j] for row in layers)) for j in (0, 1))
-    return value, sample, denom, xs, ys
+    return value, sample, denom, xs, ys, color
 
 
 def _uniform(labels, pixels):
@@ -136,8 +141,8 @@ def _uniform(labels, pixels):
 
 
 def _peak(labels, tags, w, h, mapping, level, mode, continuous, surfaces,
-          *, pixels=None, uniform=None, probes=()):
-    value, sample, denom, xs, ys = _kernel(tags, w, h, level, mode, pixels, mapping, uniform)
+          *, pixels=None, uniform=None, probes=(), local=None):
+    value, sample, denom, xs, ys, color = _kernel(tags, w, h, level, mode, pixels, mapping, uniform)
     peaks = [0, 0, 0]
     highest = largest = -1
     point = worst = None
@@ -182,6 +187,11 @@ def _peak(labels, tags, w, h, mapping, level, mode, continuous, surfaces,
             v, i, j = worst
             out.update(max_error=float(Fraction(largest, denom)), error_ceiling=ceil(Fraction(largest, denom)),
                        worst=sample(v, Fraction(i, 2), Fraction(j, 2), mapping))
+        elif local is not None and not out["missing_reference"]:
+            from ._atlas_local import analyze
+            initial = [point, *((labels[int(y)*w+int(x)], 2*Fraction(x), 2*Fraction(y)) for x, y in probes)]
+            out["local"] = analyze(labels, w, h, surfaces, xs, ys, mode == "NEAREST", color,
+                                   sample, denom, mapping, *local, 255*loss, initial)
     return out
 
 
@@ -254,7 +264,8 @@ def fixed(coverage, size, rows, continuous, budget, triangles):
     return out
 
 
-def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes, probes, triangles, tolerance):
+def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes, probes, triangles, tolerance,
+            local_depth, limit):
     if (type(probes) not in (list, tuple) or len(probes) > 64 or len(probes)*len(levels)*len(modes) > 256
             or any(type(p) not in (list, tuple) or len(p) != 2 or
                    any(type(v) not in (int, float) or not 0 <= v < n for v, n in zip(p, (w, h))) or
@@ -276,13 +287,17 @@ def prepare(path, owners, w, h, margin, labels, mapping, profile, levels, modes,
         for level in levels:
             for mode in modes:
                 row = _peak(labels, buffers["members"], w, h, mapping, level, mode, True, surfaces,
-                            pixels=pixels, uniform=uniform, probes=probes)
+                            pixels=pixels, uniform=uniform, probes=probes,
+                            local=None if local_depth is None else (local_depth, tolerance, limit))
                 # 不同色的同一岛内，归一化后的参考是有理函数，不能用离散样本宣称全域达标。
                 observed = [row["weight_worst"], *row["samples"]]
                 failed = (row["missing_reference"] or
                           row["exact_color_peak"] and row["error_ceiling"] > tolerance or
                           any(v["error"] is None or v["error_ceiling"] > tolerance for v in observed))
                 verified = row["exact_color_peak"] or row["error_bound"] <= tolerance
+                if "local" in row:
+                    failed |= row["local"]["status"] == "FAIL"
+                    verified |= row["local"]["status"] == "PASS"
                 row.update(status="FAIL" if failed else "PASS" if verified else "RISK")
                 rows.append(row)
         failed = changed or base["status"] == "FAIL" or any(r["status"] == "FAIL" for r in rows)

@@ -104,7 +104,7 @@ def _fixed(profile, size, coarsest, blend, radius):
 
 
 def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, max_error=None,
-                  sample_domain="CENTER", triangles=None):
+                  sample_domain="CENTER", triangles=None, candidates=None, local_depth=3, min_coverage=0.):
     """无需宿主或贴图，按目标层级反推单块图集的保守像素间距。
 
     image_size=[宽, 高]。levels 为非负层级，小数层级用 TRILINEAR，默认零串色按较粗一级规划。
@@ -118,6 +118,10 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
     两种模式均按所有目标层级中最严格的间距规划，超出 64 时不提供执行参数。
     传入 profile 可在固定布局上另求下限。CONTINUOUS 可补充 triangles（按归属分组的三角形，
     左下原点像素坐标），只用于固定布局复核。此时只用双线性或三线性。跨块与非 RAW 另查。
+    可选 candidates 传 1 至 16 个实际复烤候选，每项含 maps 和可选 triangles。maps 为贴图名到
+    {path, profile} 的字典，按同一来源、成员、顺序和约定制作。仅 CONTINUOUS 并指定 max_error。
+    此模式只读所列 PNG。local_depth 控制非恒色细分。selection 仅从所有图都通过且核心占比
+    不低于 min_coverage 的候选中选面积最大项，按从 0 开始的 index 取用原计划。无解返回 NO_MATCH。
     像素归属无法代替 UV 轮廓核验或 PNG 复读。大图请增加 timeout。
     """
     if (type(image_size) not in (list, tuple) or len(image_size) != 2
@@ -133,6 +137,16 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
     continuous = sample_domain == "CONTINUOUS"
     if triangles is not None and (profile is None or not continuous or "NEAREST" in filters):
         _invalid("triangles", "需要固定覆盖回执与连续双线性或三线性检查")
+    if type(local_depth) is not int or not 0 <= local_depth <= 6:
+        _invalid("local_depth", "候选复核的局部深度应为 0 至 6")
+    if type(min_coverage) not in (int, float) or not 0 <= min_coverage <= 1:
+        _invalid("min_coverage", "最小核心占比应在 0 至 1 之间")
+    if candidates is not None:
+        if (not continuous or max_error is None or profile is not None or triangles is not None
+                or type(candidates) not in (list, tuple) or not 1 <= len(candidates) <= 16):
+            _invalid("candidates", "请用 CONTINUOUS 和 max_error，按候选分别传入贴图和三角形")
+    elif min_coverage or local_depth != 3:
+        _invalid("candidates", "仅候选复核接受面积门槛与细分设置")
     adaptive = continuous or max_error is not None
     budget = max_error or 0
     size, selected, modes = list(image_size), sorted(levels), tuple(filters)
@@ -161,6 +175,9 @@ def atlas_spacing(*, image_size, levels, filters=("TRILINEAR",), profile=None, m
                     bake_args=None if blockers else dict(margin_px=p))
         if adaptive:
             data.update(max_error=budget, sample_domain=sample_domain, color_space="RAW")
+            if candidates is not None:
+                from ._atlas_selection import select
+                data["selection"] = select(candidates, size, selected, modes, local_depth, budget, min_coverage)
             if profile is not None:
                 from ._atlas_continuous import fixed
                 data["fixed"] = fixed(_coverage(profile), size, rows, continuous, budget, triangles)

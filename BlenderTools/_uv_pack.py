@@ -18,7 +18,7 @@ class UVPackPlan:
 
 
 def plan_uv_pack(*, object_uids, layer, margin=0.01, allow_pairs=(), epsilon=1e-6, limit=10,
-                 image_size=None, margin_px=None):
+                 image_size=None, margin_px=None, optimize=False, levels=None, max_error=None):
     """预检 2 至 100 个网格对象同名原始层的整岛排布，目标为 [0, 1] 单块。
 
     含固定面角的整岛、allow_pairs 如 [[[uid_a, 0], [uid_b, 2]]] 指定的两端均留在原位。
@@ -26,6 +26,9 @@ def plan_uv_pack(*, object_uids, layer, margin=0.01, allow_pairs=(), epsilon=1e-
     可先用离线 atlas_spacing 按目标 MipMap 层级计算 pack_args。
     同时传 image_size=[宽, 高] 和 margin_px=0 至 64 时改按像素计算，块边至少 p，
     非许可岛间至少 2p，包含固定岛。像素模式对疑似相交的边距复核八邻域轮廓距离。
+    像素模式可选 optimize=True，在原可行缩放与上一档之间细搜，尝试保留更多面积。
+    此时可用 levels 和 max_error 代替 margin_px，按 RAW RGB8 连续核心格与三线性
+    最坏相位确定间距。须用实际成图复查，按多档成图选优可用 atlas_spacing 的 candidates。
     所有模式阻止岛内自重叠和无法核实的排布。
     同时检查对象内与对象间的岛对。仅 ready=True 的完整 data 可交给 model。
     默认预览全部副本后恢复。keep=True 时用同一个 recovery 交给 restore_model。
@@ -39,6 +42,20 @@ def plan_uv_pack(*, object_uids, layer, margin=0.01, allow_pairs=(), epsilon=1e-
     if type(margin) not in (int, float) or not 0 <= margin < 0.5:
         _invalid("margin", "需要 [0, 0.5) 范围内的有限 UV 间距")
     options = {}
+    if type(optimize) is not bool or optimize and image_size is None:
+        _invalid("optimize", "优化仅限像素模式，请传布尔值及 image_size")
+    if levels is not None or max_error is not None:
+        if not optimize or levels is None or max_error is None or margin_px is not None:
+            _invalid("levels", "优化时同时指定 levels 和 max_error，省略 margin_px")
+        from ._atlas_spacing import atlas_spacing
+        advice = atlas_spacing(image_size=image_size, levels=levels, sample_domain="CONTINUOUS",
+                               max_error=max_error)()
+        if not advice["feasible"]:
+            _invalid("max_error", "当前层级与预算无可用全相位间距，请检查 atlas_spacing")
+        margin_px = advice["margin_px"]
+        options.update(levels=sorted(levels), max_error=max_error)
+    if optimize:
+        options.update(optimize=True)
     if image_size is not None or margin_px is not None:
         if (type(image_size) not in (tuple, list) or len(image_size) != 2
                 or any(type(i) is not int or not 1 <= i <= MAX_PIXELS for i in image_size)

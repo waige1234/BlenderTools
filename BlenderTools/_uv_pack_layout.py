@@ -144,23 +144,42 @@ def _slot(rectangles, w, h, edge, gap, budget):
         return x, y, x+w, y+h
 
 
-def _place(boxes, fixed, edge, gap, budget):
+def _place(boxes, fixed, edge, gap, budget, refinement=None):
     sizes = {key: (c-a, d-b) for key, (a, b, c, d) in boxes.items() if key not in fixed}
     order = sorted(sizes, key=lambda k: (-max(sizes[k]), -min(sizes[k]), k))
     scale = min(1., *((1-2*edge[i])/max(size[i] for size in sizes.values()) for i in range(2)))
     if scale <= 0:
         return None, None
-    for _ in range(20):
+    def attempt(scale):
         layout = {key: boxes[key] for key in sorted(fixed)}
         for key in checked(order):
             w, h = sizes[key]
             rect = _slot(layout.values(), w*scale, h*scale, edge, gap, budget)
             if rect is None:
-                break
+                return None
             layout[key] = rect
-        else:
-            return layout, scale
-        scale *= .85
+        return layout
+
+    upper = scale
+    for _ in range(20):
+        goal = attempt(scale)
+        if goal is not None:
+            if refinement is not None:
+                # 只保留排布成功的候选。启发式装箱非全局单调，不宣称找到了全局最优。
+                initial = scale
+                steps = 0
+                while steps < 12 and upper-scale > _PAD:
+                    steps += 1
+                    mid = (scale+upper)/2
+                    trial = attempt(mid)
+                    if trial is None:
+                        upper = mid
+                    else:
+                        goal, scale = trial, mid
+                refinement.update(baseline_scale=initial, steps=steps,
+                                  movable_area_ratio=(scale/initial)**2)
+            return goal, scale
+        upper, scale = scale, scale*.85
     return None, None
 
 
@@ -283,7 +302,8 @@ def layout(geos, spec):
                 out["pixel_after"] = current
             out.update(scale=1., overlap_after=initial, self_after=initial_self)
             return out, {}
-        goal, scale = _place(boxes, fixed, edge, gap, budget)
+        refinement = out.setdefault("optimization", {}) if spec.get("optimize") else None
+        goal, scale = _place(boxes, fixed, edge, gap, budget, refinement)
         if goal is None:
             return blocked("NO_SPACE")
         proposed, updates = _moved(geos, goal, fixed, boxes, corners, scale)

@@ -197,7 +197,7 @@ def _options(levels, filters, color_space, compare_color_spaces, normal_referenc
 def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, tolerance=0, limit=10,
                   color_space="RAW", compare_color_spaces=False, normal_reference="ISOLATED",
                   normal_tolerance_degrees=1.0, points=(), normal_y=None, receiver_y=None,
-                  sample_domain="CENTER", triangles=None, probes=()):
+                  sample_domain="CENTER", triangles=None, probes=(), local_depth=None):
     """离线复读 RGB8 图集，检查跨岛、跨对象和空白贡献。只读取指定 PNG。
 
     逐岛检查使用同一次烘焙的 data.atlas.island_profile。旧 edge_check.profile 或零边距
@@ -210,6 +210,8 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
     CONTINUOUS 模式只支持 RAW。按完整核心像素格检查连续位置，可另传按归属分组的像素空间
     triangles 检查实际三角形（仅双线性或三线性）。probes 是左下角起算的位置，像素中心为
     (i+0.5,j+0.5)。每个归属颜色恒定时给出连续最大误差，否则报告保守上界与点位实测。
+    非恒色连续检查可传 local_depth=0 至 6，按归属给出局部实测下界、可靠上界与最坏点。
+    上界未达标且未观测到超限返回 RISK。limit 限制显示的归属数，不改变检查范围。
     CENTER 模式的 points 为左下原点的核心整数坐标列表。limit 限制风险样本和各级岛对。大图请增加 timeout。
     """
     if type(path) is not str or not path or "\x00" in path or not Path(path).is_absolute():
@@ -226,6 +228,9 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
     _validate_size(width, height, levels)
     if type(sample_domain) is not str or sample_domain not in ("CENTER", "CONTINUOUS"):
         _invalid("sample_domain", "需要 CENTER 或 CONTINUOUS")
+    if local_depth is not None and (type(local_depth) is not int or not 0 <= local_depth <= 6
+                                    or sample_domain != "CONTINUOUS"):
+        _invalid("local_depth", "仅限连续模式的 0 至 6 级细分")
     if sample_domain == "CONTINUOUS":
         if color_space != "RAW" or compare_color_spaces or type(points) not in (list, tuple) or points:
             _invalid("sample_domain", "连续复核仅接受 RAW 与 probes")
@@ -233,7 +238,7 @@ def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, toleranc
             _invalid("triangles", "三角形复核仅支持双线性和三线性")
         from ._atlas_continuous import prepare
         return prepare(path, owners, width, height, margin, labels, mapping, profile,
-                       sorted(levels), tuple(filters), probes, triangles, tolerance)
+                       sorted(levels), tuple(filters), probes, triangles, tolerance, local_depth, limit)
     if triangles is not None or type(probes) not in (list, tuple) or probes:
         _invalid("probes", "请先指定 CONTINUOUS")
     if (type(points) not in (list, tuple) or len(points) > 64 or len(points)*len(levels)*len(filters) > 256

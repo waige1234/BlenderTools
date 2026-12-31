@@ -505,15 +505,17 @@ def help(tool):
         **({"margin_px": [0, 64], "max_atlas_pixels": MAX_PIXELS}
            if tool in ("plan_uv_pack", "plan_bake_execution") else {}),
         **({"sample_domains": ["CENTER", "CONTINUOUS"], "continuous_color_spaces": ["RAW"],
-            "max_triangles": 100000}
+            "max_triangles": 100000, "local_depth": [0, 6]}
            if tool in ("atlas_mipmaps", "atlas_spacing") else {}),
         **({"max_probes": 64, "max_expanded_probes": 256, "continuous_statuses": ["PASS", "RISK", "FAIL"]}
            if tool == "atlas_mipmaps" else {}),
         **({"offline": True, "writes_files": False, "max_atlas_pixels": MAX_PIXELS,
+            "max_candidates": 16, "max_maps_per_candidate": 8, "min_coverage": [0, 1],
+            "selection_statuses": ["SELECTED", "NO_MATCH"],
             "max_margin_px": 64, "max_error": [0, 255], "filters": ["NEAREST", "BILINEAR", "TRILINEAR"],
             "fixed_statuses": ["COVERED", "EXPAND", "REDUCE", "REPACK"], "reduction": "BOX", "boundary": "CLAMP"}
            if tool == "atlas_spacing" else {}),
-        "requires": ("普通 Python，明确图像尺寸与目标层级，可选可信覆盖回执" if tool == "atlas_spacing"
+        "requires": ("普通 Python，明确图像尺寸与目标层级，可选可信覆盖回执或候选 PNG 绝对路径与回执" if tool == "atlas_spacing"
                      else "普通 Python，可信覆盖回执及 RGB8 PNG 的绝对路径" if tool in ("atlas_edges", "atlas_mipmaps")
                      else "当前 Blender 上下文，仅检查 RNA、注册及 poll" if tool == "compatibility"
                      else "当前场景，只读重跑质量检查，不创建或重开样例" if tool == "quality_regression"
@@ -582,7 +584,8 @@ def help(tool):
             "stack_index_range": "0..len(modifiers)，插入前须能验证原边权重传递"}
            if tool == "plan_bevel" else {}),
         **({"object_uid_count": [2, 100], "max_allow_pairs": 100, "sources": ["ORIGINAL"],
-            "protect": ["PINNED_ISLANDS", "ALLOWED_PAIRS"], "writes_files": False}
+            "protect": ["PINNED_ISLANDS", "ALLOWED_PAIRS"], "writes_files": False,
+            "optimization_steps": 12, "max_error": [0, 255]}
            if tool == "plan_uv_pack" else {}),
         **({"cross_object_sources": ["ORIGINAL", "EVALUATED"], "object_uid_count": [2, 100],
             "cross_object_scope": "CROSS_OBJECTS", "cross_object_default_fields": list(OVERLAP_FIELDS),
