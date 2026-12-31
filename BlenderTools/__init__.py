@@ -44,6 +44,7 @@ from ._atlas_edges import atlas_edges
 from ._atlas_limits import MAX_PIXELS
 from ._atlas_mipmaps import atlas_mipmaps
 from ._atlas_spacing import atlas_spacing
+from ._atlas_camera import atlas_projection
 from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
 from ._curve_edit import plan_curve_edit
 from ._sculpt import SCULPT_FIELDS, sculpt
@@ -189,6 +190,7 @@ QUERIES.update(delivery_check=delivery_check, uv_overlaps=uv_overlaps)
 QUERIES["atlas_edges"] = atlas_edges
 QUERIES["atlas_mipmaps"] = atlas_mipmaps
 QUERIES["atlas_spacing"] = atlas_spacing
+QUERIES["atlas_projection"] = atlas_projection
 QUERIES["uv_self_overlaps"] = uv_self_overlaps
 FIELDS["uv_self_overlaps"] = SELF_OVERLAP_FIELDS
 DEFAULT_FIELDS["uv_self_overlaps"] = SELF_OVERLAP_DEFAULT_FIELDS
@@ -209,6 +211,7 @@ _EXAMPLES = {
     **{k: {"run_id": "audit_1"} for k in _TASK_TOOLS},
     "compatibility": {},
     "delivery_check": {"limit": 5, "max_triangles": 5000},
+    "atlas_projection": {"uid": 1, "layer": "UVMap", "image_size": [128, 128], "probes": [[0, 0]]},
     "atlas_spacing": {"image_size": [512, 512], "levels": [2, 2.5]},
     "atlas_mipmaps": {"path": "/path/atlas.png", "profile": "<同一次烘焙的图集覆盖回执>", "levels": [1, 2]},
     "atlas_edges": {"path": "/path/atlas.png", "profile": "<bake 回执中的 data.atlas.edge_check.profile>"},
@@ -516,7 +519,13 @@ def help(tool):
             "max_margin_px": 64, "max_error": [0, 255], "filters": ["NEAREST", "BILINEAR", "TRILINEAR"],
             "fixed_statuses": ["COVERED", "EXPAND", "REDUCE", "REPACK"], "reduction": "BOX", "boundary": "CLAMP"}
            if tool == "atlas_spacing" else {}),
-        "requires": ("普通 Python，明确图像尺寸与目标层级，可选可信覆盖回执或候选 PNG 绝对路径与回执" if tool == "atlas_spacing"
+        **({"anisotropy": [1, 2, 4, 8, 16], "probes": "左下起整数像素，最多 32 个",
+            "image_size": "纹理宽高各 1 至 65536", "max_pixels": 8388608, "max_triangles": 100000,
+            "renders": False, "writes_files": False,
+            "scope": "当前帧视口求值，单网格双面自遮挡。LOD 为足迹估算，不含材质映射和其他对象。"}
+           if tool == "atlas_projection" else {}),
+        "requires": ("Blender 主线程，对象模式，当前视图层网格及 UV 层，透视或正交相机" if tool == "atlas_projection"
+                     else "普通 Python，明确图像尺寸与目标层级，可选可信覆盖回执或候选 PNG 绝对路径与回执" if tool == "atlas_spacing"
                      else "普通 Python，可信覆盖回执及 RGB8 PNG 的绝对路径" if tool in ("atlas_edges", "atlas_mipmaps")
                      else "当前 Blender 上下文，仅检查 RNA、注册及 poll" if tool == "compatibility"
                      else "当前场景，只读重跑质量检查，不创建或重开样例" if tool == "quality_regression"

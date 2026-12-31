@@ -22,6 +22,7 @@ from tools.run_material_test import _background, read, require
 
 
 REVIEWS = {
+    "atlas_camera": lambda path: run_delivery_workflows._check(path, "atlas_camera"),
     "atlas_filter": lambda path: run_delivery_workflows._check(path, "atlas_filter"),
     "atlas_edge_check": lambda path: run_delivery_workflows._check(path, "atlas_edge_check"),
     "uv_pack": lambda path: run_delivery_workflows._check(path, "uv_pack"),
@@ -93,6 +94,7 @@ def _observations(path, name, host):
 
 # 同一次正常调用必须提供整组依赖，不能从多次不完整的调用拼出。
 INPUTS = {
+    "atlas_projection": {"uid", "layer", "image_size", "probes"},
     "atlas_edges": {"path", "profile"},
     "atlas_mipmaps": {"path", "profile"},
     "plan_uv_pack": {"object_uids", "layer"},

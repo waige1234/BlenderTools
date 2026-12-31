@@ -21,11 +21,19 @@ class CoverageTests(unittest.TestCase):
     def test_scope(self):
         tools = suite.requirements(self.entries)
         self.assertEqual([sum(v["kind"] == k for v in tools.values())
-                          for k in ("query", "template", "write")], [29, 11, 22])
+                          for k in ("query", "template", "write")], [30, 11, 22])
         self.assertEqual({k for k, v in tools.items() if "protection" in v}, set(suite.audit.bt.WRITES))
         self.assertEqual(tools["plan_uv_pack"], dict(kind="query", case="uv_pack"))
-        self.assertEqual(set(suite.INPUTS) - {"plan_uv_pack"} | {"cache_package", "plan_cache_repair", "plan_cache_playback",
+        self.assertEqual(set(suite.INPUTS) - {"plan_uv_pack", "atlas_projection"} | {"cache_package", "plan_cache_repair", "plan_cache_playback",
                                             "plan_clip_conform"}, set(suite.DEPENDENCIES))
+
+    def test_camera_requires_one_complete_call(self):
+        keys = ["uid", "layer", "image_size", "probes"]
+        self.assertEqual(suite.check_calls("atlas_camera", [row("atlas_projection", args=keys)])
+                         ["atlas_projection"]["positive"], 1)
+        with self.assertRaises(RuntimeError):
+            suite.check_calls("atlas_camera", [row("atlas_projection", args=keys[:2]),
+                                                row("atlas_projection", args=keys[2:])])
 
     def test_atlas_positive_requires_checked_clean_pixels(self):
         data = row("atlas_edges", status="PASS", complete=True, checked_pixels=14,

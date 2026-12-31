@@ -133,7 +133,7 @@ EXPECTED = {
     "TRACK_NOT_FOUND": "nla_time",
     "UNKNOWN_TASK": "task_status task_result",
     "NOT_FOUND": (
-        "geometry_nodes geometry_inputs geometry_attributes geometry_instances geometry_result "
+        "atlas_projection geometry_nodes geometry_inputs geometry_attributes geometry_instances geometry_result "
         "compositor_sockets simulation_result plan_bake material_dependencies plan_animation_export "
         "material_slots material_users texture_dependencies udim_tiles shader_instances shader_nodes "
         "shader_sockets pose_dependencies constraint_dependencies plan_move plan_boolean plan_bevel "

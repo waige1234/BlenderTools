@@ -892,6 +892,24 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十三轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --projection --blender blender.exe ./camera-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./camera-evidence
+```
+
+[相机投影样例](../docs/MAINTENANCE_13.md)在工厂后台生成七组独立成图。复核检查输出摘要、每个像素的覆盖与 UV、探针导数、层级及前后状态。使用新目录，保留原始证据。
+
+可选显卡复测先生成下节的 `./lod-evidence`。另用独立的 Windows Python 进程，需 ModernGL、NumPy、支持 S3TC、16 倍各向异性及至少八个颜色附件的 OpenGL 4.5 驱动。本次使用 ModernGL 5.12.0 与 NumPy 2.2.2。不要在现有图形上下文中调用。
+
+```sh
+python -B -X utf8 tools/probe_atlas_gpu.py ./lod-evidence/atlas_lod/result ./local-gpu
+python -B -X utf8 tools/probe_camera_gpu.py ./lod-evidence/atlas_lod/result ./camera-evidence/atlas_camera/result ./screen-gpu
+```
+
+输出目录必须尚不存在。分别读 `report.json` 中 30 组局部导数和 21 组画面采样的 `rows`，对照 `board.png` 同序各行。每行从左到右为隔离参照、未压缩浮点、8 位、BC，每组依次为 AO、法线、明暗。计时区分绘制、含回读及整个进程内的处理。每次核对源摘要、压缩块及上下文释放。只将脚本纳入发布。
+
 ## 第十二轮维护
 
 ```sh

@@ -6,6 +6,7 @@ CASES = {
     "uv": "plan_uv_transform",
     "uv_pack": "plan_uv_pack",
     "atlas_edge_check": "atlas_edges",
+    "atlas_camera": "atlas_projection",
     "atlas_filter": "atlas_mipmaps",
     "shape": "plan_shape_edit",
     "constraint_edit": "plan_constraint_edit",
