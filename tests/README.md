@@ -892,6 +892,24 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十六轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --blend --blender blender.exe ./blend-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./blend-evidence
+```
+
+[遮罩与混合样例](../docs/MAINTENANCE_16.md)在独立工厂后台用 Cycles CPU 检查 14 张图。显式混合预过滤遮罩层，对照三种距离、三种过滤、硬裁切、前后层和恢复。第二条命令离线复核回执和图像。每次新运行使用不存在的输出目录。
+
+可选设备对照使用第十二轮同一对烘焙图集和 NumPy。采集需要 Windows、D3D11 功能级别 11.0、硬件驱动、WARP 和系统 d3dcompiler_47。
+
+```sh
+python -B -X utf8 tools/probe_atlas_devices.py ./lod-evidence/atlas_lod/result ./device-evidence
+python -B -X utf8 tools/probe_atlas_devices.py ./lod-evidence/atlas_lod/result ./device-evidence --review
+```
+
+逐设备、距离、遮罩过滤和透明度记录 96 组。查看 `report.json` 的 `screen`、`offset_screen`、`atlas_replay` 和 `joint_replay`，分别对应自动估算、选层偏移并集和两种实测层级复算。复核使用原始烘焙图、`samples.npz` 和报告，无需重新访问显卡。
+
 ## 第十五轮维护
 
 ```sh

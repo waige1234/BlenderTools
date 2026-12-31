@@ -124,6 +124,33 @@ class ScreenMaps(unittest.TestCase):
         for row in review.result()["offset_review"]["samples"]:
             self.assertEqual((row["status"], row["non_core_pixels"]), ("NO_SAMPLES", 1))
 
+    def test_composite_offsets_preserve_model_and_no_reference(self):
+        from BlenderTools._atlas_blend import Composite
+
+        offsets = OffsetReview(self.checker("REPEAT"), [-.25, .25])
+        combined = Composite(offsets)
+        first = offsets.measure(0, 0, [.125, .5], 0.)
+        row = combined.review(0, 0, [(.5, first)], [])
+        self.assertEqual(row["status"], "PASS")
+        self.assertEqual(row["failed_offsets"], [.25])
+        summary = combined.summary()
+        self.assertEqual(summary["offset_review"]["extra_failed_pixels"], 1)
+        self.assertEqual(summary["offset_review"]["any_failed_pixels"], 1)
+        self.assertEqual(summary["offset_review"]["samples"][0]["failed_pixels"], 0)
+
+    def test_front_and_composite_exposure_differ(self):
+        from BlenderTools._atlas_blend import Composite
+
+        offsets = OffsetReview(self.checker("REPEAT", 100, 90), [-.5, .5])
+        combined = Composite(offsets)
+        first = offsets.measure(0, 0, [0., .5], 0.)
+        row = combined.review(0, 0, [(.25, first)], [])
+        self.assertEqual(first["status"], "FAIL")
+        self.assertEqual(row["status"], "PASS")
+        self.assertEqual(row["ao"], 127.5*.25)
+        self.assertEqual(row["failed_offsets"], [])
+        self.assertEqual(combined.summary()["offset_review"]["any_failed_pixels"], 0)
+
     def test_repeat_across_edge(self):
         c = self.checker("REPEAT")
         self.assertEqual(c.result()["status"], "NO_SAMPLES")

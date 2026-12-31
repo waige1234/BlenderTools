@@ -5,7 +5,9 @@ from fractions import Fraction
 from math import ceil, hypot, isfinite
 
 from ._atlas_address import OffsetReview, address, prepare_maps, ScreenCheck
+from ._atlas_blend import Composite, Layers
 from ._atlas_cutouts import bind_cutouts, validate_cutouts
+from ._atlas_device_readings import compare_devices, validate_devices
 from ._atlas_instances import collect_instances, validate_instancers
 from ._atlas_mapping import trace_texture, validate_texture
 from ._atlas_projection import _axes, _lod, footprint, interpolate, project, spans
@@ -20,20 +22,21 @@ _MAX_PIXELS = 8_388_608
 _MAX_TRIANGLES = 100_000
 
 
-def _pixels(triangles, size, blockers=()):
+def _pixels(triangles, size, blockers=(), layers=None):
     w, h = size
     owners = array("i", [-1])*(w*h)
-    depths = array("d", [float("inf")])*(w*h)
+    depths = array("d", [float("inf")])*(w*h) if layers is None else None
     lookup = {}
     visits = 0
-    def layers():
+
+    def surfaces():
         for item in triangles:
             yield False, item
         # 先完成目标所有材质槽的自遮挡，再扫描外部几何。
         for item in blockers:
             yield True, item
 
-    for other, triangle in checked(layers()):
+    for other, triangle in checked(surfaces()):
         index, clip, uv, positions = triangle[:4]
         cut = triangle[4] if len(triangle) > 4 else None
         if not all(isfinite(x) for rows in (clip, uv, positions) for row in rows for x in row):
@@ -53,11 +56,19 @@ def _pixels(triangles, size, blockers=()):
             for x in range(start, end):
                 k = y*w+x
                 z = float(base+((Fraction(2*x+1, 2) if exact else x+.5)-a[0])*gx[2])
+                alpha = 1.
                 if cut:
                     cx, cy = (Fraction(2*x+1, 2), Fraction(2*y+1, 2)) if exact else (x+.5, y+.5)
-                    if not cut.keep(planes, cx, cy):
+                    alpha = cut.sample(planes, cx, cy)
+                    if not alpha:
                         continue
-                if z < depths[k] and (not other or owners[k] != -1):
+                if layers is not None:
+                    if not other or owners[k] >= 0:
+                        layers.add(k, z, index, alpha)
+                        if index >= 0:
+                            owners[k] = index
+                            lookup[index] = surface
+                elif z < depths[k] and (not other or owners[k] != -1):
                     depths[k], owners[k] = z, index
                     if index >= 0:
                         lookup[index] = surface
@@ -65,11 +76,18 @@ def _pixels(triangles, size, blockers=()):
 
 
 def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), uids=(),
-             extension="EXTEND", checker=None, instances=()):
-    lookup, owners, visits = _pixels(triangles, size, blockers)
+             extension="EXTEND", checker=None, instances=(), blend=False, weights=False):
+    layers = Layers(size[0]*size[1]) if blend else None
+    lookup, owners, visits = _pixels(triangles, size, blockers, layers)
+    composite = Composite(checker) if checker is not None else None
+    partial = multiple = 0
+    effective = unobstructed = 0.
+    all_low = all_high = None
     rows = [dict(uid=key) for key in uids] + [dict(uid=i["parent_uid"], **i) for i in instances]
     hidden = [0]*len(rows)
-    samples = {p: dict(pixel=list(p), hit=False) for p in probes}
+    # 无遮罩或设备参数的旧调用继续返回最小未命中记录。
+    missing = {"weight": 0.} if blend or weights else {}
+    samples = {p: dict(pixel=list(p), hit=False, **missing) for p in probes}
     last = max(image_size).bit_length()-1
     bins = [0]*(last+1)
     lo = hi = near = far = None
@@ -78,6 +96,16 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
     for k, index in enumerate(owners):
         if k % 1024 == 0:
             check_time()
+        visible = None
+        weight = 1.
+        if index >= 0 and layers is not None:
+            visible, hidden_by, original = layers.resolve(k)
+            unobstructed += original
+            if visible:
+                index = visible[0][0]
+                weight = min(1., sum(t[1] for t in visible))
+            else:
+                index = hidden_by
         if index < 0:
             if index < -1:
                 number = -index-2
@@ -89,6 +117,8 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
                         samples[x, y]["instance"] = instances[number-len(uids)]
             continue
         y, x = divmod(k, size[0])
+        effective += weight
+        partial += weight < 1.-1e-12
         planes = lookup[index]
         if index in constant:
             # 只有倒数深度在整个面上恒定时，才可复用导数和层级。
@@ -109,15 +139,33 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
         near = dist if near is None else min(near, dist)
         far = dist if far is None else max(far, dist)
         record = (x, y) in samples or lo is None or lod < lo["lod"] or lod > hi["lod"]
+        extra = []
+        if visible and len(visible) > 1:
+            multiple += 1
+            for other, alpha in visible[1:]:
+                more = interpolate(lookup[other], x+.5, y+.5)
+                major2, minor2, _, _ = _axes(more["dx"], more["dy"], image_size)
+                level = _lod(max(minor2, major2/anisotropy), last)
+                all_low = level if all_low is None else min(level, all_low)
+                all_high = level if all_high is None else max(level, all_high)
+                extra.append((other, alpha, more["uv"], level))
         if record or checker is not None:
             if pos is None:
                 pos = interpolate(planes, x+.5, y+.5)
             if checker is not None:
                 reading = checker.measure(x, y, pos["uv"], lod)
+                readings = [(visible[0][1] if visible else 1., reading)]
+                for _, alpha, coords, level in extra:
+                    readings.append((alpha, composite.other.measure(x, y, coords, level)))
+                reading["composite"] = composite.review(x, y, readings, extra)
             if not record:
                 continue
-            row = dict(pixel=[x, y], hit=True, triangle=index, **pos,
+            row = dict(pixel=[x, y], hit=True, triangle=index, weight=weight, **pos,
                        **footprint(pos["dx"], pos["dy"], image_size, anisotropy))
+            if extra:
+                row["layers"] = [dict(triangle=index, weight=visible[0][1], uv=pos["uv"], lod=lod)]
+                row["layers"].extend(dict(triangle=j, weight=f, uv=coords, lod=level)
+                                     for j, f, coords, level in extra)
             row["addressed_uv"] = address(pos["uv"], extension)
             if checker is not None:
                 row["bleed"] = reading
@@ -128,9 +176,18 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
             if hi is None or lod > hi["lod"]:
                 hi = row
     count = sum(bins)
-    return dict(target_pixels=count+sum(hidden), occluded_pixels=sum(hidden),
+    bleed = checker.result() if checker is not None else None
+    if bleed is not None:
+        bleed["composite"] = composite.summary()
+    bounds = [lo["lod"], hi["lod"]] if count else None
+    if multiple:
+        bounds = [min(bounds[0], all_low), max(bounds[1], all_high)]
+    visibility = dict(effective_pixels=effective, partial_pixels=partial, multilayer_pixels=multiple,
+                      unoccluded_effective_pixels=unobstructed if blend else count+sum(hidden),
+                      all_layers_lod_range=bounds)
+    return dict(target_pixels=count+sum(hidden), occluded_pixels=sum(hidden), visibility=visibility,
                 occluders=[dict(info, pixels=n) for info, n in zip(rows, hidden)],
-                bleed=checker.result() if checker is not None else None,
+                bleed=bleed,
                 covered_pixels=count, coverage=count/len(owners), raster_visits=visits,
                 lod_range=[lo["lod"], hi["lod"]] if count else None, lod_floor_pixels=bins,
                 distance_range=[near, far] if count else None, degenerate_pixels=degenerate,
@@ -209,7 +266,7 @@ def _pair(key, pair, minimum):
 
 def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, probes=(), lod_padding=0.,
                      occluder_uids=(), texture=None, extension=None, maps=None, tolerance=0,
-                     normal_tolerance_degrees=1., instancer_uids=(), cutouts=(), bleed_offsets=()):
+                     normal_tolerance_degrees=1., instancer_uids=(), cutouts=(), bleed_offsets=(), device_samples=()):
     """按相机距离、屏幕覆盖与 UV 导数估算纹理 LOD，检查多对象遮挡、材质坐标与可见图集串色。
 
     默认取场景相机。左下角像素为 [0,0]。distance 为眼空间直线距离，depth 为轴向深度。
@@ -219,7 +276,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     occluder_uids 指定最多 32 个遮挡网格。instancer_uids 指定最多 32 个实例化器，只取
     它们的网格实例。按最近深度分摊 occluded_pixels，实例另列源 uid 和 persistent_id。
     默认不透明。cutouts 按源对象 uid 与 slot 声明 opacity、threshold 和可选的 node、layer，
-    在深度测试前保留 Alpha × opacity > threshold。texture 或裁切节点显式给 dynamic=True
+    mode 默认 CLIP，保留 Alpha × opacity > threshold。BLEND 按深度累计目标贡献 weight。
+    filter 可选 BASE、NEAREST_MIP、TRILINEAR，使用独立遮罩导数。lod_bias 在 [-2,2]。
+    visibility 给出有效像素和多层范围。bleed.composite 对 AO 按贡献合成、法线逐层取峰值。
+    texture 或裁切节点显式给 dynamic=True
     读取当前帧的求值 Mapping，不切帧。
     texture={slot, node, path} 指定材质槽、图像节点及可选组路径。仅统计此槽在自遮挡后
     的像素。UV 和导数经过材质变换，addressed_uv 为寻址结果。extension 默认跟随节点，
@@ -227,6 +287,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     做线性 BOX 和三线性串色检查，仅支持 anisotropy=1。tolerance 为 AO 码值容限。
     传 maps 时可选 bleed_offsets，额外复核最多 4 个非零 LOD 偏移，限 [-1,1]。
     bleed.status 仍按原层级判定，offset_review 单列各档及新增超限像素。
+    device_samples 最多 8 组，每组给 name 和 samples。读数按 pixel 匹配 probes，提供图集
+    lod 和目标 weight。使用 maps 时可附 failed 与合成判定对照。设备读数由调用方提供。
     """
     _validate_uid("uid", uid)
     _text("layer", layer)
@@ -261,6 +323,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
         _invalid("bleed_offsets", "须提供 maps，偏移必须互异、非零、在 [-1,1] 内且最多 4 个")
     offsets = tuple(bleed_offsets)
     sources = prepare_maps(maps, image_size, anisotropy, tolerance, normal_tolerance_degrees)
+    devices = validate_devices(device_samples, probes, image_size, sources)
 
     def read():
         bpy, scene, current = _host()
@@ -320,7 +383,9 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
                 stats = _summary(_triangles(data, uv, view, projection, trace, cuts=cuts.get(uid)),
                                  size, image_size,
                                  anisotropy, probes, blockers=blockers, uids=uids,
-                                 extension=mode, checker=checker, instances=[i for _, _, i in instances])
+                                 extension=mode, checker=checker, instances=[i for _, _, i in instances],
+                                 weights=bool(cuts or devices),
+                                 blend=any(c.blend for slots in cuts.values() for c in slots.values()))
             except ArithmeticError as exc:
                 raise QueryError("INVALID_RESULT", "无法稳定计算投影") from exc
             finally:
@@ -329,6 +394,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
                         subframe=scene.frame_subframe, camera=_ref(camera), camera_type=cam.data.type,
                         object=_ref(obj), source="EVALUATED", texture=trace, extension=mode,
                         scope="VIEWPORT_OCCLUDERS" if uids or parents else "VIEWPORT_SINGLE_MESH",
+                        devices=compare_devices(devices, stats["samples"]),
                         cutouts=[c.record for slots in cuts.values() for c in slots.values()],
                         layer=layer, triangles=count, size=size, image_size=list(image_size),
                         anisotropy=anisotropy, model="SVD_LIMITED", lod_padding=lod_padding,

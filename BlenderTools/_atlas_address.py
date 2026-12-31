@@ -211,9 +211,11 @@ class OffsetReview:
     def measure(self, x, y, uv, lod):
         primary = self.base.measure(x, y, uv, lod)
         failed = []
+        self.latest = {}
         for bias, check in self.variants.items():
             shifted = min(self.last, max(0., lod+bias))
-            if check.measure(x, y, uv, shifted)["status"] == "FAIL":
+            self.latest[bias] = check.measure(x, y, uv, shifted)
+            if self.latest[bias]["status"] == "FAIL":
                 failed.append(bias)
         if primary["status"] not in ("PASS", "FAIL"):
             return primary

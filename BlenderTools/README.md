@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+[遮罩选层、透明混合与设备对照](../docs/MAINTENANCE_16.md)在 `bt.atlas_projection` 的 `cutouts` 规则里指定 `filter="TRILINEAR"` 与 `mode="BLEND"`。查看 `visibility.effective_pixels` 和 `bleed.composite`，区分透光量、AO 串色和法线角度。传入与 `probes` 逐点对应的 `device_samples` 可核对实测层级和漏检。默认仍按基础层硬裁切。
+
 [实例、透明裁切与动态选层](../docs/MAINTENANCE_15.md)可向 `bt.atlas_projection` 传入 `instancer_uids` 选择实例宿主。先读回 `occluders` 中的 `source_uid`，再用 `cutouts` 按源对象和材质槽声明硬裁切。给图像选择器加 `dynamic=True` 读取当前时刻的动画 Mapping。可用 `bleed_offsets=[-0.125,0.125]` 复核选层偏差，`bleed.offset_review` 单列新增风险和去重后的总数。
 
 [遮挡、材质坐标和串色](../docs/MAINTENANCE_14.md)可用 `bt.atlas_projection(uid=uid, layer="Atlas", image_size=[128,128], occluder_uids=[other_uid], texture={"slot":0, "node":"Atlas"}, timeout=60)`。看 `target_pixels`、`covered_pixels`、`occluders` 和 `texture.steps`。另传 `maps` 用 AO、法线的 RGB8 PNG 和同次烘焙回执，按可见核心像素复核 REPEAT、MIRROR、EXTEND 或 CLIP。先按连续 UV 计算 LOD，再对各层抽头寻址。检查 `bleed.status`，`NO_SAMPLES` 表示没有可用核心点。
