@@ -1,15 +1,19 @@
 """从实际交付像素和烘焙归属测量 MipMap 串色。纯 Python，不触发宿主求值。"""
 
 from functools import lru_cache
+from math import ceil, floor
 from pathlib import Path
+
+from ._atlas_measure import Measure, _LINEAR
 
 from ._atlas_edges import _scan, _unpack
 from ._core import check_time
 from ._queries import _invalid
 
 
-_MIXED = 255  # 0 为空白，1 至 16 为烘焙成员
-_FILTERS = ("NEAREST", "BILINEAR")
+_MIXED = 255  # 0 为空白，1 至 254 为烘焙成员或岛
+_DEFAULT = ("NEAREST", "BILINEAR")
+_FILTERS = (*_DEFAULT, "TRILINEAR")
 
 
 def _reduce(tags, width, height):
@@ -28,8 +32,8 @@ def _reduce(tags, width, height):
     return next_tags, w, h
 
 
-def _tile_reader(pixels, members, width, sx, sy):
-    """仅对可能跨归属的邻域求 RGB 和，缓存大小不随图集面积增长。"""
+def _tile_reader(pixels, members, width, sx, sy, linear):
+    """按需计算每块的 RGB 和及线性空间和，限制缓存块数。"""
     @lru_cache(maxsize=1024)
     def tile(tx, ty):
         colors = {}
@@ -41,13 +45,17 @@ def _tile_reader(pixels, members, width, sx, sy):
                     check_time()
                 member = members[pos]
                 if member not in colors:
-                    colors[member] = [0, 0, 0, 0]
+                    colors[member] = [0]*(7 if linear else 4)
                 values = colors[member]
                 j = pos*3
                 values[0] += 1
                 values[1] += pixels[j]
                 values[2] += pixels[j+1]
                 values[3] += pixels[j+2]
+                if linear:
+                    values[4] += _LINEAR[pixels[j]]
+                    values[5] += _LINEAR[pixels[j+1]]
+                    values[6] += _LINEAR[pixels[j+2]]
         return colors
     return tile
 
@@ -62,78 +70,58 @@ def _axis(coord, scale, count):
     return ((center, 2*scale-abs(offset)), (other, abs(offset)))
 
 
-def _probe(row, taps, owner, x, y, tolerance, items, limit):
-    """将实际采样与剔除其他归属后重新归一化的同一采样比较，保留自身纹理变化。"""
-    counts = own = blank = 0
-    rgb, own_rgb = [0, 0, 0], [0, 0, 0]
-    foreign = set()
-    for colors, weight in taps:
-        for member, values in colors.items():
-            size = weight*values[0]
-            counts += size
-            if member == owner:
-                own += size
-            elif not member:
-                blank += size
-            else:
-                foreign.add(member-1)
-            for j in range(3):
-                v = weight*values[j+1]
-                rgb[j] += v
-                if member == owner:
-                    own_rgb[j] += v
-    if counts == own:
-        return
+def _stencil(level, mode, width, height, buffers, linear):
+    """各层的轴权重和为 4*sx*sy，每个 BOX 又含 sx*sy 个纹素，混合前统一分母。"""
+    blend = level-floor(level)
+    layers = []
+    for lod in sorted({floor(level), ceil(level)}):
+        sx, sy = min(2**lod, width), min(2**lod, height)
+        tile = _tile_reader(buffers["pixels"], buffers["members"], width, sx, sy, linear)
+        layers.append((tile, sx, sy))
+    area = layers[-1][1]*layers[-1][2]
 
-    # 最近块始终包含当前基础像素，own 严格为正。只在最终取值时四舍五入。
-    actual = [(v+counts//2)//counts for v in rgb]
-    expected = [(v+own//2)//own for v in own_rgb]
-    error = max(abs(a-b) for a, b in zip(actual, expected))
-    cross = counts-own-blank
-    row["risk_pixels"] += 1
-    row["foreign_pixels"] += int(cross > 0)
-    row["background_pixels"] += int(blank > 0)
-    row["contaminated_pixels"] += int(error > tolerance)
-    row["max_foreign_weight"] = max(row["max_foreign_weight"], cross/counts)
-    row["max_background_weight"] = max(row["max_background_weight"], blank/counts)
-    worst = row["worst"] is None or error > row["max_error"]
-    if worst or len(items) < limit:
-        sample = dict(level=row["level"], filter=row["filter"], pixel=[x, y], member=owner-1,
-                      foreign_members=sorted(foreign), foreign_weight=cross/counts,
-                      background_weight=blank/counts, actual=actual, owner_only=expected, max_error=error)
-        if worst:
-            row.update(worst=sample, max_error=error)
-        if len(items) < limit:
-            items.append(sample)
+    def taps(x, y):
+        for index, (tile, sx, sy) in enumerate(layers):
+            if mode == "NEAREST":
+                yield tile(x//sx, y//sy), 1
+                return
+            weight = (blend if index else 1-blend)*(area//(sx*sy))**2
+            xs = _axis(x, sx, width//sx)
+            for j, b in _axis(y, sy, height//sy):
+                for i, a in xs:
+                    yield tile(i, j), a*b*weight
+    return taps
 
 
-def _measure(tags, w, h, level, sx, sy, owners, buffers, core, filters, tolerance, items, limit):
-    rows = {mode: dict(level=level, filter=mode, size=[w, h], checked_pixels=core,
-                       risk_pixels=0, foreign_pixels=0, background_pixels=0,
-                       contaminated_pixels=0, max_foreign_weight=0.0, max_background_weight=0.0,
-                       max_error=0, worst=None) for mode in filters}
-    if level:
-        width = w*sx
-        tile = _tile_reader(buffers["pixels"], buffers["members"], width, sx, sy)
-        linear, nearest = rows.get("BILINEAR"), rows.get("NEAREST")
+def _measure(tags, w, h, level, width, height, owners, buffers, core, filters, check):
+    sx, sy = width//w, height//h
+    rows, samplers = {}, {}
+    for mode in filters:
+        size = [max(1, n >> floor(level)) for n in (width, height)]
+        row = rows[mode] = check.row(level, mode, *size, core)
+        if mode == "TRILINEAR":
+            row.update(upper_size=[w, h], blend=level-floor(level))
+        taps = samplers[mode] = _stencil(level, mode, width, height, buffers, check.linear)
+        for x, y in check.options["points"]:
+            row["samples"].append(check.probe(row, taps(x, y), owners[y*width+x], x, y, sample_only=True))
+
+    if level or check.interior:
         for ty in range(h):
             for tx in range(w):
                 if not tx % 1024:
                     check_time()
-                k = ty*w+tx
-                tag = tags[k]
+                tag = tags[ty*w+tx]
                 if not tag:
                     continue
-                # 纯归属块的最近采样必然安全，双线性还需要检查周围八块。
-                if tag != _MIXED:
-                    if linear is None:
+                # 双线性与三线性的覆盖都在较粗层本块及周围八块内。
+                if not check.interior and tag != _MIXED:
+                    if filters == ("NEAREST",):
                         continue
                     lo, hi = max(0, tx-1), min(w, tx+2)
                     if all(tags.count(tag, j*w+lo, j*w+hi) == hi-lo
                            for j in range(max(0, ty-1), min(h, ty+2))):
                         continue
                 for y in range(ty*sy, (ty+1)*sy):
-                    ys = _axis(y, sy, h)
                     check_time()
                     for x in range(tx*sx, (tx+1)*sx):
                         if not x % 2048:
@@ -141,68 +129,115 @@ def _measure(tags, w, h, level, sx, sy, owners, buffers, core, filters, toleranc
                         owner = owners[y*width+x]
                         if not owner:
                             continue
-                        if nearest and tag == _MIXED:
-                            _probe(nearest, ((tile(tx, ty), 1),), owner, x, y, tolerance, items, limit)
-                        if linear:
-                            xs = _axis(x, sx, w)
-                            if tag == _MIXED or any(tags[j*w+i] != owner for j, _ in ys for i, _ in xs):
-                                taps = ((tile(i, j), a*b) for j, b in ys for i, a in xs)
-                                _probe(linear, taps, owner, x, y, tolerance, items, limit)
+                        for mode, taps in samplers.items():
+                            if mode == "NEAREST" and tag != _MIXED and not check.interior:
+                                continue
+                            check.probe(rows[mode], taps(x, y), owner, x, y)
     for row in rows.values():
-        row["status"] = "FAIL" if row["contaminated_pixels"] else "RISK" if row["risk_pixels"] else "PASS"
+        check.finish(row)
     return list(rows.values())
 
 
-def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_FILTERS, tolerance=0, limit=10):
-    """离线测量已烘焙 RGB8 图集缩小时的跨对象串色与空白渗入。仅读取指定 PNG。
-
-    profile 取自同次 bake 的 data.atlas.edge_check.profile，零边距用 data.atlas.profile。
-    levels 从 0 开始，每级沿宽高分别减半，降至 1 后保持。中途遇到大于 1 的奇数轴则拒绝再减半。
-    按原始核心像素中心核对 BOX 缩小后钳制边界的 NEAREST 或 BILINEAR 采样，使用 RGB8 码值。
-    超过逐通道整数 tolerance 或原图检查失败为 FAIL，仅有跨归属权重为 RISK。limit 限制风险样本，
-    各级另列最差样本。大图请显式增加 timeout。不能代替引擎的颜色管理、压缩或连续 UV 过滤验证。
-    """
-    if type(path) is not str or not path or "\x00" in path or not Path(path).is_absolute():
-        _invalid("path", "请指定 RGB8 PNG 的绝对路径")
+def _options(levels, filters, color_space, compare_color_spaces, normal_reference,
+             normal_tolerance_degrees, tolerance, limit):
     if type(tolerance) is not int or not 0 <= tolerance <= 255:
         _invalid("tolerance", "需要 0 至 255 的整数")
     if type(limit) is not int or not 1 <= limit <= 100:
         _invalid("limit", "需要 1 至 100 的整数")
-    if (type(filters) not in (list, tuple) or not 1 <= len(filters) <= 2
+    if (type(filters) not in (list, tuple) or not 1 <= len(filters) <= len(_FILTERS)
             or any(type(k) is not str or k not in _FILTERS for k in filters) or len(set(filters)) != len(filters)):
-        _invalid("filters", "传入不重复的 NEAREST、BILINEAR 名称列表")
+        _invalid("filters", "传入不重复的 NEAREST、BILINEAR、TRILINEAR 名称列表")
     if (type(levels) not in (list, tuple) or not 1 <= len(levels) <= 23
-            or any(type(k) is not int or not 0 <= k <= 22 for k in levels) or len(set(levels)) != len(levels)):
-        _invalid("levels", "需要从 0 起的不重复整数层级列表")
-    owners, width, height, margin = _unpack(profile, allow_zero=True)
+            or any(type(k) not in (int, float) or not 0 <= k <= 22 for k in levels)
+            or len(set(levels)) != len(levels)):
+        _invalid("levels", "需要从 0 起的不重复层级列表，最多 23 项")
+    if any(k != int(k) for k in levels) and tuple(filters) != ("TRILINEAR",):
+        _invalid("levels", "小数层级需单独选择 TRILINEAR")
+    if type(color_space) is not str or color_space not in ("RAW", "SRGB", "NORMAL"):
+        _invalid("color_space", "需要 RAW、SRGB 或 NORMAL")
+    if type(compare_color_spaces) is not bool or (compare_color_spaces and color_space == "NORMAL"):
+        _invalid("compare_color_spaces", "仅 RAW 和 SRGB 支持比较两种过滤空间")
+    if (type(normal_tolerance_degrees) not in (int, float) or not 0 <= normal_tolerance_degrees <= 180
+            or color_space != "NORMAL" and normal_tolerance_degrees != 1.0):
+        _invalid("normal_tolerance_degrees", "限 NORMAL，角度为 0 至 180 度")
+    if (type(normal_reference) is not str or normal_reference not in ("ISOLATED", "SOURCE")
+            or normal_reference == "SOURCE" and color_space != "NORMAL"):
+        _invalid("normal_reference", "NORMAL 支持 ISOLATED 同归属过滤参考或 SOURCE 原始方向")
+    return dict(color_space=color_space, compare_color_spaces=compare_color_spaces,
+                normal_reference=normal_reference, normal_tolerance_degrees=normal_tolerance_degrees,
+                tolerance=tolerance, limit=limit)
+
+
+def atlas_mipmaps(*, path, profile, levels=(1, 2, 3), filters=_DEFAULT, tolerance=0, limit=10,
+                  color_space="RAW", compare_color_spaces=False, normal_reference="ISOLATED",
+                  normal_tolerance_degrees=1.0, points=()):
+    """离线复读 RGB8 图集，检查跨岛、跨对象和空白贡献。只读取指定 PNG。
+
+    逐岛检查使用同一次烘焙的 data.atlas.island_profile。旧 edge_check.profile 或零边距
+    atlas.profile 只区分对象。层级从 0 逐级减半，非单像素轴必须整除。小数层级如 2.5 只用
+    filters=["TRILINEAR"]。按原始核心像素中心采样，边界钳制，BOX 平均后双线性并按小数混合。
+    RAW 直接按码值过滤，SRGB 解码到线性空间过滤，compare_color_spaces=True 时比较两者。
+    NORMAL 按 RGB 解包 XYZ，用度数判断方向。ISOLATED 检查串色，SOURCE 对照原始中心方向。
+    points 为左下原点的核心整数坐标列表。limit 限制风险样本和各级岛对。大图请增加 timeout。
+    """
+    if type(path) is not str or not path or "\x00" in path or not Path(path).is_absolute():
+        _invalid("path", "请指定 RGB8 PNG 的绝对路径")
+    options = _options(levels, filters, color_space, compare_color_spaces, normal_reference,
+                       normal_tolerance_degrees, tolerance, limit)
+    profile = dict(profile) if type(profile) is dict else profile
+    islands = type(profile) is dict and "islands" in profile
+    base_profile = {k: v for k, v in profile.items() if k != "islands"} if islands else profile
+    owners, width, height, margin = _unpack(base_profile, allow_zero=True)
+    mapping = None
+    if islands:
+        from ._atlas_islands import decode_islands
+        labels, mapping = decode_islands(profile, owners)
+    else:
+        labels = owners
     w, h = width, height
-    for _ in range(max(levels)):
+    for _ in range(ceil(max(levels))):
         if w == h == 1 or (w > 1 and w % 2) or (h > 1 and h % 2):
             _invalid("levels", "层级超出图像可精确减半范围")
         w, h = max(1, w//2), max(1, h//2)
+    if (type(points) not in (list, tuple) or len(points) > 64 or len(points)*len(levels)*len(filters) > 256
+            or any(type(p) not in (tuple, list) or len(p) != 2 or not all(type(v) is int for v in p)
+                   or not (0 <= p[0] < width and 0 <= p[1] < height) or not owners[p[1]*width+p[0]]
+                   for p in points)):
+        _invalid("points", "最多 64 个核心像素坐标 [x,y]，按层级和过滤方式展开后不超过 256 项")
+    options["points"] = tuple(map(tuple, points))
     selected, modes = sorted(levels), tuple(filters)
     file_id, core_id = profile["png_sha256"], profile["core_sha256"]
 
     def read():
-        buffers = {}
+        buffers = dict(labels=labels)
         base = _scan(Path(path), owners, width, height, margin, 0, 1, buffers=buffers)
         changed = core_id != base["core_sha256"]
         failed = changed or base["status"] == "FAIL"
         tags, w, h = buffers["members"], width, height
         core = len(owners)-owners.count(0)
         rows, items = [], []
-        for level in range(selected[-1]+1):
-            if level:
+        check = Measure(options, items, mapping, buffers["pixels"], width)
+        reduced = 0
+        for level in selected:
+            while reduced < ceil(level):
                 tags, w, h = _reduce(tags, w, h)
-            if level in selected:
-                rows.extend(_measure(tags, w, h, level, width//w, height//h, owners, buffers,
-                                     core, modes, tolerance, items, limit))
+                reduced += 1
+            rows.extend(_measure(tags, w, h, level, width, height, labels, buffers, core, modes, check))
         risks = sum(row["risk_pixels"] for row in rows)
         bad = sum(row["contaminated_pixels"] for row in rows)
-        return dict(status="FAIL" if failed or bad else "RISK" if risks else "PASS", complete=True,
-                    size=[width, height], margin_px=margin, tolerance=tolerance, core_pixels=core,
-                    checked_pixels=core*len(rows), risk_pixels=risks, contaminated_pixels=bad,
-                    file_changed=file_id != base["png_sha256"], core_changed=changed,
-                    edge_errors=base["contaminated_pixels"], png_sha256=base["png_sha256"],
-                    results=rows, items=items, truncated=risks > len(items))
+        warning = risks or any(r["status"] == "RISK" for r in rows)
+        report = dict(status="FAIL" if failed or bad else "RISK" if warning else "PASS", complete=True,
+                      size=[width, height], margin_px=margin, tolerance=tolerance, core_pixels=core,
+                      checked_pixels=core*len(rows), risk_pixels=risks, contaminated_pixels=bad,
+                      file_changed=file_id != base["png_sha256"], core_changed=changed,
+                      edge_errors=base["contaminated_pixels"], png_sha256=base["png_sha256"],
+                      results=rows, items=items, truncated=check.num_items > len(items))
+        if islands or color_space != "RAW" or compare_color_spaces or "TRILINEAR" in modes or options["points"]:
+            report.update(color_space=color_space, ownership="ISLAND" if islands else "OBJECT")
+        if color_space == "NORMAL":
+            report.update(normal_reference=normal_reference, normal_tolerance_degrees=normal_tolerance_degrees)
+        if compare_color_spaces:
+            report["compare_color_spaces"] = True
+        return report
+
     return read

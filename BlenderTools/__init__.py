@@ -494,7 +494,9 @@ def help(tool):
             "pixel_origin": "BOTTOM_LEFT", "max_atlas_pixels": MAX_PIXELS,
             "statuses": ["PASS", "RISK", "FAIL"] if tool == "atlas_mipmaps" else ["PASS", "FAIL"]}
            if tool in ("atlas_edges", "atlas_mipmaps") else {}),
-        **({"filters": ["NEAREST", "BILINEAR"], "reduction": "BOX", "boundary": "CLAMP"}
+        **({"filters": ["NEAREST", "BILINEAR", "TRILINEAR"], "reduction": "BOX", "boundary": "CLAMP",
+            "color_spaces": ["RAW", "SRGB", "NORMAL"], "normal_references": ["ISOLATED", "SOURCE"],
+            "ownership": ["OBJECT", "ISLAND"], "max_points": 64, "max_samples": 256}
            if tool == "atlas_mipmaps" else {}),
         **({"margin_px": [0, 64], "max_atlas_pixels": MAX_PIXELS}
            if tool in ("plan_uv_pack", "plan_bake_execution") else {}),

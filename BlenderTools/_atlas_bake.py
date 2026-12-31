@@ -17,6 +17,9 @@ def recheck(record):
 def create(record, plan):
     report = plan["report"]
     members = record["members"] = []
+    record["island_counts"] = [(row.get("self_overlap") or {}).get("island_count")
+                               for row in report["atlas"]["members"]]
+    record["atlas_layer"] = report["atlas"].get("uv_layer")
     for row in checked(report["atlas"]["members"]):
         child = dict(uid=row["uid"], source=row["guard"], atlas_member=True, sources=record["sources"] or [],
                      selection=record["selection"], projection_uv=record["projection_uv"],
@@ -123,6 +126,12 @@ def inspect_stage(record):
         record["atlas_result"]["edge_check"] = report
     else:
         record["atlas_result"]["profile"] = report["profile"]
+    counts = record.get("island_counts", ())
+    if counts and (not record.get("atlas_layer") or any(type(n) is not int or n <= 0 for n in counts)):
+        record["atlas_result"]["island_check"] = dict(status="INCOMPLETE", complete=False, reason="NO_MANIFEST")
+    elif any(n > 1 for n in counts):
+        from ._atlas_islands import attach
+        attach(record, report["profile"], owners)
 
 
 def verify(record):

@@ -124,6 +124,7 @@ def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames
     执行时用实际像素归属填充，复读图像后才交付。零边距返回 atlas.profile，
     正边距返回 atlas.edge_check.profile，均可供 atlas_mipmaps 复核。
     多对象图集每件依赖的图像合计最多 4,194,304 像素。大图请增加 timeout。
+    逐岛归属在实际烘焙后尝试核对，只有成功生成的 atlas.island_profile 可以区分同对象不同岛。
     """
     if type(margin_px) is not int or not 0 <= margin_px <= 64 or (margin_px and object_uids is None):
         _invalid("margin_px", "需要 0 至 64 的整数，正边距仅适用于多对象图集")

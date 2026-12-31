@@ -61,7 +61,7 @@ def _scan(path, owners, width, height, margin_px, tolerance, limit, *, buffers=N
     sources = donors(owners, width, height, margin_px)
     if buffers is not None:
         buffers["pixels"] = pixels
-        buffers["members"] = bytearray(owners)
+        buffers["members"] = bytearray(buffers.get("labels", owners))
     core = bytearray()
     evidence = []
     count = failures = maximum = 0
@@ -75,7 +75,7 @@ def _scan(path, owners, width, height, margin_px, tolerance, limit, *, buffers=N
             core.extend(pixels[3*i:3*i+3])
             continue
         if buffers is not None:
-            buffers["members"][i] = owners[origin]
+            buffers["members"][i] = buffers["members"][origin]
         count += 1
         observed = pixels[3*i:3*i+3]
         expected = pixels[3*origin:3*origin+3]

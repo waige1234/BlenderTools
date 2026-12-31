@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+[逐岛、三线性和方向误差](../docs/MAINTENANCE_07.md)使用同一 `atlas_mipmaps` 入口。多岛图集优先保留 `data.atlas.island_profile`。使用 `levels=[2.5], filters=["TRILINEAR"]` 对照小数层级。颜色图按文件编码选择 `color_space="SRGB"` 或 `"RAW"`。法线图用 `"NORMAL"`，方向误差按度统计。传入 `points=[[x,y]]` 可以同时读出左下原点的核心像素样本。
+
 [缩小过滤与 MipMap 串色](../docs/MAINTENANCE_06.md)可在普通 Python 中用 `atlas_mipmaps(path=绝对路径, profile=覆盖回执, levels=[1, 2, 3], timeout=120)` 复读 RGB8。正边距用 `data.atlas.edge_check.profile`，零边距用 `data.atlas.profile`。按 `results` 中的层级与过滤方式检查跨对象和背景贡献，区分可见差异、潜在风险与读取错误。像素排布和共用图集预算为 4,194,304 像素。
 
 多个对象要共用一张图时，先用 [`plan_uv_pack`](../docs/UV_PACK.md) 规划同名 UV 层，`model(keep=True, plan=...)` 在独立副本排布。对当前结果重新做 [`plan_bake_execution`](../docs/ATLAS_BAKE.md) 预检，传 `object_uids`。烘焙要求分区互斥。恢复时先完成烘焙收尾，再用同一个 `restore_model` 凭据撤回整组排布。见[第四轮实测](../docs/MAINTENANCE_04.md)。

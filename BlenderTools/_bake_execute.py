@@ -166,6 +166,7 @@ def bake(*, plan):
     多对象图集逐件烘焙，检查实际像素归属后合并，返回 atlas.members 各件覆盖像素及 uncovered。
     正边距图集另返回 atlas.padding 填充统计和 atlas.edge_check 暂存 PNG 边缘复核。
     零边距图集返回 atlas.profile 用于复查原始覆盖区，不生成边距或边缘检查结果。
+    共用图集内有多岛对象时另查 atlas.island_check，完整时用 atlas.island_profile 定位岛间串色。
     工厂窗口返回 RUNNING 时保留 job，等待主循环后用 finish_bake 读取并收尾。
     错误详情的 recovery 用于 restore_bake，resume 仅供 resume_bake 继续交付。超时不能抢占同步操作符。
     """
