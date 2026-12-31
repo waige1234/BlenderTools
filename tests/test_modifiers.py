@@ -127,7 +127,7 @@ class ModifierTests(unittest.TestCase):
                      end_cap=None, offset_u=0.0, offset_v=0.0),
             modifier("BEVEL", 2, affect="EDGES", offset_type="OFFSET", width=0.2, width_pct=1.0,
                      segments=4, profile_type="SUPERELLIPSE", profile=0.5, limit_method="ANGLE",
-                     angle_limit=0.5, vertex_group="", invert_vertex_group=False,
+                     angle_limit=0.5, edge_weight="bevel_weight_edge", vertex_group="", invert_vertex_group=False,
                      use_clamp_overlap=True, harden_normals=False, material=-1, mark_seam=True,
                      mark_sharp=False),
             modifier("SOLIDIFY", 3, solidify_mode="EXTRUDE", thickness=0.1, offset=-1.0,
@@ -148,6 +148,7 @@ class ModifierTests(unittest.TestCase):
         self.assertEqual((array["count"], array["relative_offset_displace"]), (3, [1.0, 0.0, 0.0]))
         self.assertEqual(array["start_cap"]["uid"], 3)
         self.assertEqual((bevel["width"], bevel["segments"], solidify["thickness"]), (0.2, 4, 0.1))
+        self.assertEqual(bevel["edge_weight"], "bevel_weight_edge")
         self.assertEqual(mirror["use_axis"], [True, False, False])
         self.assertEqual(mirror["mirror_object"], array["start_cap"])
         self.assertEqual((subsurf["levels"], subsurf["render_levels"]), (1, 2))

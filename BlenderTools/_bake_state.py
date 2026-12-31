@@ -102,11 +102,14 @@ def selection():
     return [_uid(layer.objects.active), sorted(_uid(x) for x in checked(bpy.context.selected_objects))]
 
 
-def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None, interactive=False):
+def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None, interactive=False,
+                        bake_type="EMIT", source_uids=None, cage_extrusion=0., max_ray_distance=0.):
     """先做 plan_bake，再核对源图缓冲、磁盘或打包内容、材质树、UV、几何与设备。只读，不预留输出。
 
     默认独立未保存后台。interactive=True 仅用于独立工厂窗口的原生异步任务，须调用 finish_bake。
-    仅支持静态本地网格、根层材质树、CPU Cycles 自身 EMIT、RGB8 PNG。按首次出现顺序一图一文件。
+    静态本地网格、根层目标材质树、CPU Cycles、RGB8 PNG。默认自身 EMIT。后台可用 NORMAL
+    切线法线或 AO 几何投射。仅选活动低模，另给 1 至 32 个高模 source_uids。笼外扩及射线距离
+    为非负 BU，max_ray_distance=0 不限距离。高模仅取几何。命中和遮蔽质量须另核对。
     """
     _text("output_dir", output_dir)
     if type(interactive) is not bool:
@@ -116,10 +119,16 @@ def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None
     args = dict(object_uid=object_uid, output_dir=output_dir, uv_layer=uv_layer,
                 filenames=list(filenames) if filenames is not None else None, interactive=interactive)
 
+    from . import _projection
+    projection = _projection.request(object_uid, bake_type, source_uids, cage_extrusion, max_ray_distance)
+    args.update(projection)
+
     def read():
         info = inspect()
         bpy, scene, _ = _host()
         blockers = set(info["blockers"])
+        if projection:
+            _projection.describe(info, args, blockers)
         if bpy.data.filepath or bpy.app.background == interactive:
             blockers.add("ISOLATED_SESSION_REQUIRED")
         flags = sys.argv[:sys.argv.index("--")] if "--" in sys.argv else sys.argv
@@ -137,10 +146,12 @@ def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None
         guard = None
         if not blockers:
             try:
-                guard = source(object_uid)
+                guard = _projection.signature(object_uid, args.get("source_uids"))
             except QueryError as error:
                 if error.code == "TIMEOUT":
                     raise
                 blockers.add(error.code)
+        if projection:
+            info.update(ready=not blockers, blockers=sorted(blockers))
         return dict(args=args, ready=not blockers, blockers=sorted(blockers), guard=guard, report=info)
     return read

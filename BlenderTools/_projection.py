@@ -1,0 +1,222 @@
+"""只在独立后台临时场景中，对指定静态网格做几何投射。"""
+
+from array import array
+from hashlib import sha256
+from math import isfinite
+
+from . import _bake_copy as copies, _bake_state as state
+from ._core import QueryError, checked
+from ._materials import resolve
+from ._plans import _validate_uid, digest
+from ._queries import _host, _invalid, _ref, _uid
+
+
+def request(uid, kind, sources, extrusion, distance):
+    if kind not in ("EMIT", "NORMAL", "AO"):
+        _invalid("bake_type", "支持 EMIT、NORMAL 或 AO")
+    for key, value in (("cage_extrusion", extrusion), ("max_ray_distance", distance)):
+        if type(value) not in (float, int) or not 0 <= value <= 1e6 or not isfinite(value):
+            _invalid(key, "需要 [0, 1000000] 范围内的 BU 值")
+    if kind == "EMIT":
+        if sources is not None or extrusion or distance:
+            _invalid("source_uids", "自身 EMIT 不接受投射参数")
+        return {}
+    if type(sources) not in (tuple, list) or not 1 <= len(sources) <= 32:
+        _invalid("source_uids", "投射需要 1 至 32 个高模 UID")
+    for source in sources:
+        _validate_uid("source_uids", source)
+    if uid in sources or len(set(sources)) != len(sources):
+        _invalid("source_uids", "高模之间及与低模不能重复")
+    return dict(bake_type=kind, source_uids=sorted(sources),
+                cage_extrusion=float(extrusion), max_ray_distance=float(distance))
+
+
+def describe(info, args, blockers):
+    bpy, scene, _ = _host()
+    if info["context"]["target"] == "IMAGE_TEXTURES" and info["context"]["save_mode"] == "INTERNAL":
+        # 原现场的 selected_to_active 只影响自身 EMIT。投射在新场景显式覆盖此选项。
+        blockers.discard("UNSUPPORTED_SETTINGS")
+    if args["interactive"] or not bpy.app.background:
+        blockers.add("BACKGROUND_PROJECTION_REQUIRED")
+    sources = []
+    for uid in checked(args["source_uids"]):
+        try:
+            obj = resolve(scene.objects, uid, "OBJECT")
+        except QueryError as exc:
+            if exc.code != "NOT_FOUND":
+                raise
+            blockers.add("SOURCE_NOT_FOUND")
+            continue
+        if obj.type != "MESH":
+            blockers.add("SOURCE_NOT_MESH")
+            continue
+        sources.append(dict(_ref(obj), data_uid=_uid(obj.data), faces=len(obj.data.polygons)))
+    kind = args["bake_type"]
+    options = info["bake_options"]
+    options.update(type=kind, use_selected_to_active=True, use_cage=False,
+                   cage_extrusion=args["cage_extrusion"], max_ray_distance=args["max_ray_distance"])
+    if kind == "NORMAL":
+        options.update(normal_space="TANGENT", normal_r="POS_X", normal_g="POS_Y", normal_b="POS_Z")
+    info.update(bake_type=kind, projection=dict(
+        sources=sources, geometry_only=True, isolated_scene=True, color_space="Non-Color",
+        ray_hits_verified=False, samples=getattr(getattr(scene, "cycles", None), "samples", None)))
+
+
+def _normals(mesh):
+    values = array("f", [0.0]) * (len(mesh.corner_normals) * 3)
+    if values:
+        mesh.corner_normals.foreach_get("vector", values)
+    return sha256(values).hexdigest()
+
+
+def _static(obj):
+    state._require(obj.type == "MESH" and obj.data.polygons and not obj.modifiers and not obj.parent
+                   and not obj.constraints and not obj.animation_data and not obj.data.animation_data
+                   and not obj.data.shape_keys and not obj.data.is_editmode and obj.instance_type == "NONE"
+                   and not obj.rigid_body and not obj.rigid_body_constraint
+                   and obj.matrix_world.to_3x3().determinant() > 0, "STATIC_PROJECTION_REQUIRED")
+    state.materials.local(obj)
+    state.materials.local(obj.data)
+    # 通道已修改但依赖图尚未刷新时，不使用滞后的世界矩阵投射。
+    world, basis = obj.matrix_world, obj.matrix_basis
+    state._require(all(abs(a-b) <= 1e-6 * max(1., abs(a), abs(b))
+                       for u, v in zip(world, basis) for a, b in zip(u, v)),
+                   "PROJECTION_TRANSFORM_PENDING")
+    return state._object(obj), [list(v) for v in basis], _normals(obj.data)
+
+
+def signature(uid, sources):
+    target = state.source(uid)
+    if not sources:
+        return target
+    _, scene, _ = _host()
+    geometry = [_static(resolve(scene.objects, i, "OBJECT")) for i in checked([uid, *sources])]
+    return digest((target, geometry))
+
+
+def scene_for(record, bpy):
+    scene, = copies._blocks(record, bpy, "scenes")
+    return scene
+
+
+def _guard(record):
+    bpy, _, _ = _host()
+    scene = scene_for(record, bpy)
+    layer = scene.view_layers[0]
+    objects = copies._blocks(record, bpy, "objects")
+    meshes = copies._blocks(record, bpy, "meshes")
+    images = copies.targets(record, bpy)
+    mats = copies._blocks(record, bpy, "materials")
+    state._require(len(scene.objects) == len(objects) == len(meshes)
+                   and not scene.collection.children and len(scene.view_layers) == 1
+                   and layer.objects.active == objects[0] and all(
+                       scene.collection.objects.get(obj.name) == obj and obj.data == mesh
+                       and obj.users == 1 and mesh.users == 1 and obj.select_get(view_layer=layer)
+                       for obj, mesh in zip(objects, meshes)), "CHANGE_MISMATCH")
+    fmt = scene.render.image_settings
+    return digest((signature(record["uid"], record["sources"]), state.selection(),
+                   fmt.file_format, fmt.color_mode, fmt.color_depth, scene.cycles.use_denoising,
+                   scene.view_settings.exposure, scene.view_settings.gamma,
+                   scene.name, scene.users, scene.render.engine, scene.cycles.samples, scene.cycles.device,
+                   scene.view_settings.view_transform, scene.render.dither_intensity,
+                   [_static(o) for o in objects], [state._material(m) for m in mats],
+                   [(im.name, im.users, im.filepath, im.colorspace_settings.name,
+                     im.source, list(im.size)) for im in images]))
+
+
+def create(record, plan):
+    bpy, original, _ = _host()
+    record["owned"]["scenes"] = []
+    scene = copies._own(record, "scenes", bpy.data.scenes.new("BT_Projection"))
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.use_denoising = False
+    scene.cycles.samples = original.cycles.samples
+    scene.view_settings.view_transform = "Raw"
+    scene.render.dither_intensity = 0
+    fmt = scene.render.image_settings
+    fmt.file_format, fmt.color_mode, fmt.color_depth = "PNG", "RGB", "8"
+    images = {}
+    for row in checked(plan["report"]["images"]):
+        image = copies._own(record, "images", bpy.data.images.new("BT_Data", *row["size"], alpha=False))
+        image.colorspace_settings.name = "Non-Color"
+        images[row["uid"]] = image
+
+    objects = []
+    for uid in checked([record["uid"], *record["sources"]]):
+        obj = resolve(original.objects, uid, "OBJECT")
+        mesh = copies._own(record, "meshes", obj.data.copy())
+        if uid == record["uid"]:
+            for slot in checked(plan["report"]["slots"]["items"]):
+                mat = copies._own(record, "materials", bpy.data.materials.new("BT_Projection"))
+                tree = mat.node_tree
+                node = tree.nodes.new("ShaderNodeTexImage")
+                node.image = images[slot["image_uid"]]
+                tree.nodes.active = node
+                mesh.materials[slot["index"]] = mat
+        else:
+            mesh.materials.clear()
+        temp = copies._own(record, "objects", bpy.data.objects.new("BT_Projection", mesh))
+        scene.collection.objects.link(temp)
+        temp.matrix_world = obj.matrix_world
+        objects.append(temp)
+    layer = scene.view_layers[0]
+    layer.update()
+    for obj in objects:
+        obj.select_set(True, view_layer=layer)
+    layer.objects.active = objects[0]
+    layer.update()
+    record["expected"] = _guard(record)
+    state._require(state.selection() == record["selection"]
+                   and signature(record["uid"], record["sources"]) == record["source"], "SOURCE_CHANGED")
+    return _uid(objects[0])
+
+
+def verify(record):
+    state._require(record["expected"] == _guard(record), "CHANGE_MISMATCH")
+
+
+def restore(record):
+    bpy, _, _ = _host()
+    try:
+        state._require(not bpy.app.is_job_running("OBJECT_BAKE") and not bpy.app.is_job_running("RENDER"))
+        if "expected" in record:
+            verify(record)
+        scenes = copies._blocks(record, bpy, "scenes")
+        objects = copies._blocks(record, bpy, "objects")
+        meshes = copies._blocks(record, bpy, "meshes")
+        mats = copies._blocks(record, bpy, "materials")
+        images = copies.targets(record, bpy)
+    except (Exception, KeyboardInterrupt) as exc:
+        raise QueryError("RESTORE_CONFLICT", "投射来源或临时现场改变，保留副本待核对",
+                         restored=False, recovery_started=False) from exc
+    try:
+        for scene in scenes:
+            for obj in objects:
+                if scene.collection.objects.get(obj.name) == obj:
+                    scene.collection.objects.unlink(obj)
+            bpy.data.scenes.remove(scene)
+        for collection, blocks in ((bpy.data.objects, objects), (bpy.data.meshes, meshes),
+                                   (bpy.data.materials, mats), (bpy.data.images, images)):
+            for block in blocks:
+                state._require(block.users == 0)
+                collection.remove(block, do_unlink=False)
+        state._require(state.selection() == record["selection"]
+                       and signature(record["uid"], record["sources"]) == record["source"])
+    except (Exception, KeyboardInterrupt) as exc:
+        raise QueryError("RESTORE_FAILED", "已开始清场，无法确认投射恢复状态",
+                         restored=False, recovery_started=True) from exc
+
+
+def invoke(record, bpy, options, operator):
+    scene = scene_for(record, bpy)
+    layer = scene.view_layers[0]
+    selected = copies._blocks(record, bpy, "objects")
+    active = selected[0]
+    with bpy.context.temp_override(scene=scene, view_layer=layer, active_object=active, object=active,
+                                   selected_objects=selected, selected_editable_objects=selected):
+        state._require(bpy.context.scene == scene and bpy.context.active_object == active
+                       and list(bpy.context.selected_objects) == selected
+                       and bpy.ops.object.bake.poll() and not bpy.app.is_job_running("OBJECT_BAKE"),
+                       "BAKE_CONTEXT")
+        return operator(bpy, options, False)

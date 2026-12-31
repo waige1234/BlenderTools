@@ -10,6 +10,7 @@ from ._mesh_data import snapshot
 from ._plans import _validate_uid, digest, measure, resolve
 from ._queries import _epsilon, _invalid
 from ._uv_edit import parameters, transform
+from ._uv_overlap import _allow_pairs
 from ._weld import analyze
 
 
@@ -128,16 +129,25 @@ def plan_weld(*, uid, epsilon=1e-6, limit=10):
 
 
 def plan_uv_transform(*, uid, layer, islands, translate=(0, 0), scale=(1, 1), rotation=0,
-                      pivot=(0, 0), epsilon=1e-6, limit=10):
+                      pivot=(0, 0), epsilon=1e-6, limit=10, check_overlaps=False, allow_pairs=()):
     """只读预检指定原始层的整岛变换。islands 用同层、同 epsilon 的 uv_islands 返回的 id。
 
     围绕 pivot 先按 U/V 正缩放，再逆时针旋转 rotation 度，最后平移 translate。
     面角移动以单精度结果为准。固定点移动、断边变化、退化、选中多面共边或选中面
-    块覆盖不明会阻止整批。不检测岛间重叠。
+    块覆盖不明会阻止整批。默认不检测岛间重叠。check_overlaps=True 时，整层检查不完整
+    或变换后仍有未列入 allow_pairs 的正面积岛间覆盖也会阻止。允许列表最多 100 对。
     仅 ready=True 可传完整 data 给 model，写入独立副本。limit 只限制证据。
     """
     _validate_uid("uid", uid)
     args = parameters(layer, islands, translate, scale, rotation, pivot, epsilon, limit)
+    if type(check_overlaps) is not bool:
+        _invalid("check_overlaps", "需要布尔值")
+    if type(allow_pairs) not in (list, tuple) or len(allow_pairs) > 100:
+        _invalid("allow_pairs", "变换预检最多允许 100 对")
+    if check_overlaps:
+        args.update(check_overlaps=True, allow_pairs=[list(pair) for pair in sorted(_allow_pairs(allow_pairs))])
+    elif allow_pairs:
+        _invalid("allow_pairs", "有允许列表时须启用 check_overlaps")
     return MeshPlan(dict(action="UV_TRANSFORM", uid=uid, **args))
 
 

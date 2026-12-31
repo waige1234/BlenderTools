@@ -4,6 +4,7 @@ from copy import deepcopy
 from secrets import token_hex
 
 from . import _bake_copy as copies, _bake_delivery as delivery, _bake_state as state, _still_files as files
+from . import _projection
 from ._changes import _exclusive
 from ._core import QueryError, check_time, recovery_scope
 from ._plans import digest
@@ -44,10 +45,15 @@ def _details(record):
                 **delivery.progress(record))
 
 
+def _backend(record):
+    return _projection if record.get("sources") else copies
+
+
 def _publish(record, token=None):
     record["phase"] = "DELIVER"
     try:
-        if state.source(record["uid"]) != record["source"] or state.selection() != record["selection"]:
+        guard = _projection.signature(record["uid"], record.get("sources"))
+        if guard != record["source"] or state.selection() != record["selection"]:
             raise QueryError("SOURCE_CHANGED", "交付前现场改变")
         result = delivery.deliver(record)
     except (Exception, KeyboardInterrupt) as error:
@@ -67,8 +73,10 @@ def _finish(record, error=None):
         if error is None:
             check_time()
             record["phase"] = "SAVE"
-            copies.verify(record)
+            _backend(record).verify(record)
             bpy, scene, _ = _host()
+            if record.get("sources"):
+                scene = _projection.scene_for(record, bpy)
             delivery.stage(record, scene, copies.targets(record, bpy))
             check_time()
     except (Exception, KeyboardInterrupt) as exc:
@@ -76,7 +84,7 @@ def _finish(record, error=None):
     finally:
         with recovery_scope():
             try:
-                copies.restore(record)
+                _backend(record).restore(record)
             except QueryError as failure:
                 if failure.code == "RESTORE_CONFLICT":
                     key = token_hex(16)
@@ -101,19 +109,22 @@ def _launch(plan):
     bpy, _, _ = _host()
     args = plan["args"]
     record = dict(uid=args["object_uid"], source=plan["guard"], selection=state.selection(),
+                  sources=args.get("source_uids"),
                   phase="COPY", started=False, events=[], handlers={},
                   owned={kind: [] for kind in ("objects", "meshes", "materials", "images")})
     check_time()
     record.update(delivery.reserve(plan))
     error = None
     try:
-        record["copy"] = copies.create(record, plan)
+        record["copy"] = _backend(record).create(record, plan)
         record["phase"] = "BAKE"
         if args["interactive"]:
             _hooks(bpy, record)
         check_time()
         record["started"] = True
-        status = _invoke(bpy, plan["report"]["bake_options"], args["interactive"])
+        options = plan["report"]["bake_options"]
+        status = (_projection.invoke(record, bpy, options, _invoke) if record["sources"]
+                  else _invoke(bpy, options, args["interactive"]))
         if "CANCELLED" in status:
             raise QueryError("CANCELLED", "宿主取消烘焙")
         if status == {"RUNNING_MODAL"} and args["interactive"]:
@@ -133,7 +144,8 @@ def _launch(plan):
 def bake(*, plan):
     """仅执行 plan_bake_execution 的完整 data。独立副本烘焙，先恢复再交付。不会重发或覆盖。
 
-    后台同步。工厂窗口返回 RUNNING 时保留 job，等待主循环后用 finish_bake 读取并收尾。
+    后台支持自身 EMIT 或指定来源的 NORMAL、AO 投射。工厂窗口仅支持 EMIT。
+    工厂窗口返回 RUNNING 时保留 job，等待主循环后用 finish_bake 读取并收尾。
     错误详情的 recovery 用于 restore_bake，resume 仅供 resume_bake 继续交付。超时不能抢占同步操作符。
     """
     if type(plan) is not dict or type(plan.get("args")) is not dict:
@@ -192,7 +204,7 @@ def restore_bake(*, token):
             record = _conflicts[token]
             check_time()
             with recovery_scope():
-                copies.restore(record)
+                _backend(record).restore(record)
                 del _conflicts[token]
                 retained = files.release_empty(record["layout"], record["stamp"])
                 return dict(restored=True, staging=record["layout"]["directory"] if retained else None)

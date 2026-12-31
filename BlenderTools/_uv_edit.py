@@ -9,6 +9,7 @@ from sys import float_info
 from ._core import QueryError, checked
 from ._queries import _epsilon, _invalid, _text
 from ._uv_islands import analyze
+from ._uv_overlap import _report as overlap_report
 
 
 def _number(key, value):
@@ -73,6 +74,12 @@ def transform(geo, spec):
     faces = sorted(f for key in spec["islands"] for f in checked(original.groups[key]))
     details = {"layer": spec["layer"], "uv_before": original.summary(faces, limit)}
     issues, updates = {}, {}
+    if spec.get("check_overlaps"):
+        allowed = {tuple(pair) for pair in spec["allow_pairs"]}
+        details["overlap_before"] = overlap_report(geo, eps, allowed, 0, limit, groups=original.groups)
+        details["overlap_after"] = None
+        if not details["overlap_before"]["complete"]:
+            issues["overlap_incomplete"] = spec["islands"]
     if original.invalid:
         issues["invalid_faces"] = original.invalid
     # 岛检查仅配对两面共边。选中多面共边时无法证明变换保留各侧关系。
@@ -114,4 +121,17 @@ def transform(geo, spec):
             issues.setdefault("degenerate_or_flipped_faces", []).append(face)
         if original.tiles[face] is None or proposed.tiles[face] is None:
             issues.setdefault("unknown_tile_faces", []).append(face)
+    if spec.get("check_overlaps"):
+        if changed or original.groups != proposed.groups:
+            # 旧的岛号不能套在新分区上，即便两个分区的岛数相同。
+            issues["overlap_partition_changed"] = spec["islands"]
+        else:
+            unlisted = set()
+            after = overlap_report(result, eps, allowed, 0, limit,
+                                   groups=proposed.groups, unexpected_ids=unlisted)
+            details["overlap_after"] = after
+            if not after["complete"]:
+                issues["overlap_incomplete"] = spec["islands"]
+            if unlisted:
+                issues["overlap_islands"] = sorted(unlisted)
     return details, issues, updates

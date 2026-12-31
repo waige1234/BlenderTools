@@ -8,6 +8,8 @@ import threading
 
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
+from ._delivery_check import delivery_check
+from ._uv_overlap import OVERLAP_FIELDS, uv_overlaps
 from ._render import cameras, lights, render_settings, world_environment
 from ._compositor_edit import plan_compositor_edit
 from ._geometry_input_edit import plan_geometry_input_edit
@@ -176,6 +178,8 @@ _TASK_TOOLS = {"start_task", "task_status", "advance_task", "cancel_task", "task
 QUERIES["compatibility"] = _compatibility.compatibility
 QUERIES["quality_regression"] = _regression.quality_regression
 QUERIES["asset_check"] = _assets.asset_check
+QUERIES.update(delivery_check=delivery_check, uv_overlaps=uv_overlaps)
+FIELDS["uv_overlaps"] = OVERLAP_FIELDS
 QUERIES["rig_check"] = _rig_check.rig_check
 QUERIES["animation_check"] = _animation_check.animation_check
 _QUALITY_RULES = {"asset_check": _assets.DEFAULTS, "rig_check": _rig_check.DEFAULTS,
@@ -190,6 +194,8 @@ _MAX_STEPS = 32
 _EXAMPLES = {
     **{k: {"run_id": "audit_1"} for k in _TASK_TOOLS},
     "compatibility": {},
+    "delivery_check": {"limit": 5, "max_triangles": 5000},
+    "uv_overlaps": {"limit": 5, "fields": ["layer", "complete", "total", "unexpected", "items"]},
     "quality_regression": {"cases": [{"tool": "asset_check", "expect": "PASS"}]},
     "animation_check": {"format": "GLB", "receiver_fps": 30, "rules": {"max_receiver_collisions": 0}},
     "rig_check": {"rules": {"unit_system": "METRIC", "unit_scale": 1, "max_depth": 64}},
@@ -467,6 +473,7 @@ def help(tool):
                      else "当前场景，只读重跑质量检查，不创建或重开样例" if tool == "quality_regression"
                      else "当前场景动作、NLA 及已注册交换入口，只读" if tool == "animation_check"
                      else "当前场景原始网格与静止骨架，建议对象模式" if tool == "rig_check"
+                     else "当前视图层，对象模式，读取原始网格及依赖图求值结果" if tool == "delivery_check"
                      else "当前场景原始网格，对象模式，按全文件有效槽统计材质使用者" if tool == "asset_check"
                      else "Blender 主线程，同一进程及模块。窗口定时器或后台逐步推进" if tool in _TASK_TOOLS
                      else "独立未保存后台或显式指定的工厂窗口，CPU Cycles，同一包实例"
@@ -520,7 +527,12 @@ def help(tool):
         "description": inspect.getdoc(fn),
         "fields": list(FIELDS.get(tool, ())),
         "default_fields": list(DEFAULT_FIELDS.get(tool, FIELDS.get(tool, ()))),
-        **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands") else {}),
+        **({"writes_files": False, "advances_time": False, "limit": [1, 100], "sample_limit": [0, 20],
+            "sources": ["ORIGINAL", "EVALUATED"], "statuses": ["EMPTY", "INCOMPLETE", "PASS", "FAIL"]}
+           if tool == "delivery_check" else {}),
+        **({"bake_types": ["EMIT", "NORMAL", "AO"], "max_projection_sources": 32}
+           if tool == "plan_bake_execution" else {}),
+        **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands", "uv_overlaps") else {}),
         **({"sources": ["REST", "EDIT"]} if tool == "armature" else {}),
         **({"spaces": list(POSE_SPACES)} if tool in ("pose_bones", "plan_pose_edit", "plan_constraint_edit") else {}),
         **({"target_spaces": list(_constraint_deps.TARGET_SPACES),

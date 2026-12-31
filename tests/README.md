@@ -8,6 +8,8 @@
 python -B -X utf8 -W error -m unittest discover -s tests -p "test_*.py" -v
 ```
 
+完整离线套件包含硬链接与改名后文件身份检查。Windows 上建议把临时目录设在支持这些语义的 NTFS 卷。exFAT 不支持硬链接，改名后也可能触发恢复冲突。请保留现场，避免为通过测试而放宽文件保护。
+
 [修改器栈](test_modifiers.py)、[建模预检与恢复](test_modeling.py)、[候选点及焊后拓扑](test_weld.py)、[属性映射](test_mesh_data.py)和[修复预检与恢复](test_repair.py)也在上述离线测试内。实际建模和焊接分别使用第三和第四个命令核验。
 
 [权重值与组保护](test_weight_values.py)和[权重事务](test_weight_edit.py)覆盖单精度、非法记录、截断、冲突、凭据重试与中断补偿。`--phase weight_edit` 运行[精确权重与恢复台架](blender_weight_edit.py)，独立核对目标及共享对象的全点坐标、锁定组、显式零值、形态键和遮罩。覆盖赋值后中断、挂接后中断及外部变化。见[验收记录](../docs/PHASE_THREE_WEIGHT_EDIT.md)。
@@ -694,6 +696,16 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 ```
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
+
+## 第二轮维护复测
+
+在仓库根目录执行以下命令。最后一个参数须为父目录已存在的新目录，测试会在其中保留日志、图像、交换文件和回执。只在独立工厂后台运行，不接收作品文件。
+
+```powershell
+python -B -X utf8 tools/run_delivery_workflows.py --blender blender.exe ./delivery-evidence
+```
+
+将 `blender.exe` 替换为可信程序的完整路径。依次执行 `blender_edge_bevel.py`、`blender_uv_overlap.py`、`blender_projection.py` 和 `blender_delivery_check.py`。各脚本核查自身读数，启动器核对退出码、进程身份、构建和恢复标志。详见[判定方法与实测结果](../docs/MAINTENANCE_02.md)。
 
 ## 首轮维护复测
 

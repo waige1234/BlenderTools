@@ -1080,7 +1080,7 @@ def bake_atlas(object_uid, output_dir):
     return bt.bake(plan=p["data"], timeout=60)
 ```
 
-查看 `data.report` 与 `data.blockers`。只读预检不占目录，执行时重算整个计划。旧的 `plan_bake` 仍只做检查。执行限定静态网格、根层材质树、已加载的本地图像、自身 EMIT。目标是全新图像，源图保持原样。保存到独占暂存目录，恢复后再交付，成功时检查 `data.restored`、`files` 与 `delivered`。
+查看 `data.report` 与 `data.blockers`。只读预检不占目录，执行时重算整个计划。旧的 `plan_bake` 仍只做检查。默认执行自身 EMIT，限定静态网格、根层材质树和已加载的本地图像。独立后台还支持按高模对象 UID 向低模投射切线法线和 AO，详见[投射条件与结果核查](../docs/BAKE_PROJECTION.md)。目标是全新图像，源图保持原样。保存到独占暂存目录，恢复后再交付，成功时检查 `data.restored`、`files` 与 `delivered`。
 
 - 另起 `--factory-startup` 工厂窗口时预检显式传 `interactive=True`。若 `bake` 返回 `data.status == "RUNNING"`，保留 `data.job`，让出主循环，稍后在同一模块实例调用 `bt.finish_bake(job=job, timeout=60)`。仍在运行就等下一轮。按 Esc 后也必须收尾。不要忙等、重发、切换文件或卸载模块。
 - 出错查 `error.details`。遇到 `RESTORE_CONFLICT` 先核对并由改动者解除冲突，再用 `bt.restore_bake(token=details["recovery"])` 只恢复副本现场。已开始清场的 `RESTORE_FAILED` 须人工核对。
@@ -1101,7 +1101,7 @@ def inspect_bake(mesh_object_uid, existing_directory):
 ```
 
 1. 传入网格**对象** UID。先核对 `ok`，再读 `data.ready`、`blockers` 和 `warnings`。检查 `context` 的引擎、设备、模式、选择、当前烘焙设置和操作符条件。`bake_options` 是隔离样例显式使用的参数，含清空新图与零边距，切勿直接对原图执行。
-2. `uv_layer` 省略时采用渲染 UV。`uv` 分开列出活动层、渲染层与目标，诊断非有限、越界、退化和镜像。未检测 UV 重叠。编辑模式不读过期面数据，带渲染修改器时阻止按原始网格直接判断。
+2. `uv_layer` 省略时采用渲染 UV。`uv` 分开列出活动层、渲染层与目标，诊断非有限、越界、退化和镜像。烘焙检查自身不判定重叠，建议先用 `uv_overlaps` 单独检查目标层。编辑模式不读过期面数据，带渲染修改器时阻止按原始网格直接判断。
 3. `slots.items` 按槽号列出 OBJECT 或 DATA、底层和有效材质、分配面数、根树活动节点、目标 UID 和阻断原因。最多 32 个槽，空槽、非图像节点、未选中的活动节点或目标参与着色均保守拦截。多槽可指向同一图。
 4. `mesh_users`、`materials`、`images` 区分网格使用对象、材质引用及图像的节点实例。用 `limit` 限制每组证据数量。可用 `material_users` 和 `texture_dependencies` 分页追查。后者扫描全文件材质，`reference_warnings` 可能来自其他材质，不能据此断言没有其他引用。
 5. `images` 报告已有缓存、未保存像素、打包、外部文件状态和颜色空间。默认不读像素。`inspect_pixels=True` 仅核对已载入的普通图，整次最多 4194304 个浮点分量。均匀图也受保护。缺失、未加载及不支持的多图块等目标不得直接通过。
@@ -1994,7 +1994,7 @@ def plan_shift(uid, layer, island_ids):
 
 1. 在 UV 空间围绕共同的 `pivot` 先按 U/V 正缩放，再逆时针旋转指定度数，最后平移。默认枢轴为原点，默认变换为恒等。`limit` 只限制证据。`uv_before` 和 `uv_after` 汇总选中面，`changed_loops` 按单精度舍入后的实际坐标差异计数。溢出时无法给出完整预测。
 2. `ok=True` 表示已完成检查。仅当 `ready=True` 才能把完整 `data` 交给 `model`。`NO_CHANGE` 无需执行。`BLOCKED` 时检查 `blockers` 和 `conflicts`。任何固定面角移动都会阻止整批，固定点恰在枢轴且坐标不动时允许变换。新增或消失的断边、选中多面共边、边坍缩、面退化、翻转及选中面的块覆盖不明也会阻止执行。
-3. `model` 在独立副本中只写指定层的变动面角。挂接前逐角核实目标值并比对其他属性，挂接后复查求值几何和共享原件。成功时 `geometry_changed=False`，UV 效果查看 `changed_loops`、`uv_before` 与 `uv_after`。相对变换可累积，保留后需要新计划。当前不检测岛间重叠，不自动排布或创建图像块。
+3. `model` 在独立副本中只写指定层的变动面角。挂接前逐角核实目标值并比对其他属性，挂接后复查求值几何和共享原件。成功时 `geometry_changed=False`，UV 效果查看 `changed_loops`、`uv_before` 与 `uv_after`。相对变换可累积，保留后需要新计划。默认不检测岛间重叠。可用 `uv_overlaps` 只读检查，或在计划中启用 `check_overlaps=True` 并用 `allow_pairs` 声明有意共用的岛对。详见[重叠与变换保护](../docs/UV_OVERLAPS.md)。不自动排布或创建图像块。
 
 ## 雕刻辅助
 
@@ -2081,6 +2081,10 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 ```
 
 逐项检查 `ok`。成功计划的 `data` 中有目标和原网格 UID、共享者（最多 10 个及总数）、形态键与顶点组数量、`change`、求值基线 `before` 和校验用 `guard`。指定的本地目标须可编辑、位于当前视图层且处于对象模式。保留已有网格、形态键和顶点组。检查常见布尔反向依赖、同名、固定末尾及原位移动。栈序的宿主限制还需由实际预演核实。
+
+`plan_bevel` 默认全边。显式指定 `edge_indices` 时使用原始网格边序号，要求空修改器栈，在独立网格副本上添加专用边权重。详见[选边倒角](../docs/EDGE_BEVEL.md)。
+
+在对象模式用 `bt.delivery_check(object_uids=ids, max_triangles=budget)` 对比原始和求值几何，排查倒角后才出现的短边、退化面。详见[按交付清单复核及导出复读](../docs/MAINTENANCE_02.md)。
 
 ## 重复点预检与独立网格
 

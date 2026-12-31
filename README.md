@@ -14,6 +14,8 @@
 |---|---|
 | 这个场景有哪些网格？哪些数据被复用？ | [场景、分页对象与共享网格](docs/PHASE_ONE.md) · `scene`、`objects`、`mesh` |
 | 模型有没有重复点、非流形边、跨块 UV？ | [拓扑](docs/PHASE_TWO.md)与 [UV 岛](docs/PHASE_TWO_UV.md) · `topology`、`uv_islands`、`plan_weld` |
+| 怎样保留锐边、避免 UV 岛误叠、从高模烘焙到低模？ | [选边倒角](docs/EDGE_BEVEL.md) · [UV 重叠检查](docs/UV_OVERLAPS.md) · [切线法线与 AO 烘焙](docs/BAKE_PROJECTION.md) |
+| 导出对象超预算了吗？修改器有没有引入短边？ | [交付网格复核](docs/MAINTENANCE_02.md) · `delivery_check` 对照原始与求值网格，核对导出复读后的三角数 |
 | 角色有没有未绑定顶点？权重和、骨骼影响数是否超标？ | [角色检查](docs/PHASE_NINE_RIG_CHECK.md) · `rig_check`、`bindings`、`plan_weight_edit` |
 | 动作绑定到了谁？NLA 重映射后实际姿势怎样？ | [动画检查](docs/PHASE_NINE_ANIMATION_CHECK.md) · `animation`、`nla_time`、`pose_bones` |
 | 导出前如何检查单位、坐标轴、采样和依赖？ | [交换验证](docs/PHASE_FIVE_REVIEW.md) · `plan_export`、`plan_animation_export`，覆盖 FBX、glTF、GLB、USD |
@@ -102,7 +104,7 @@ python -B -X utf8 -m BlenderTools catalog mesh
 python -B -X utf8 -m BlenderTools help plan_weld
 ```
 
-普通 Python 中可用 `bt.catalog()` 和 `bt.help("工具名")` 浏览 129 个入口。场景查询需要 Blender 主线程。出现 `NO_HOST` 时改用方法一或二。出现 `ModuleNotFoundError` 时检查 `root` 下是否确实存在 `BlenderTools/__init__.py`。
+普通 Python 中可用 `bt.catalog()` 和 `bt.help("工具名")` 浏览 131 个入口。场景查询需要 Blender 主线程。出现 `NO_HOST` 时改用方法一或二。出现 `ModuleNotFoundError` 时检查 `root` 下是否确实存在 `BlenderTools/__init__.py`。
 
 ## 从检查到修改
 
@@ -127,7 +129,7 @@ if active["ok"] and active["data"]["active"]:
 ## 适用范围与反馈
 
 - 已验证的对象类型、模式与限制见[调用手册](BlenderTools/README.md)。其他 Blender 构建、操作系统和项目资产需要单独验证。交换预检不保证跨软件无损，也不包含外部 DCC、引擎或其插件。
-- 查看[项目验收](docs/PROJECT_ACCEPTANCE.md)、[首轮维护](docs/MAINTENANCE_01.md)和[复测步骤](tests/README.md)。历史文档中的版本、许可及发布状态记录的是当时的环境，以当前首页和许可证为准。
+- 查看[项目验收](docs/PROJECT_ACCEPTANCE.md)、[首轮维护](docs/MAINTENANCE_01.md)、[第二轮维护](docs/MAINTENANCE_02.md)和[复测步骤](tests/README.md)。历史文档中的版本、许可及发布状态记录的是当时的环境，以当前首页和许可证为准。
 - [报告问题](https://github.com/waige1234/BlenderTools/issues)时请附 Blender 版本、操作系统、模式、最小复现代码、预期和实际结果。先去掉作品、真实路径和敏感信息。
 
 ## 许可

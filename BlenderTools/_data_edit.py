@@ -67,7 +67,8 @@ class DataEdit:
     def _check(self, record, linked):
         """重新定位对象及两个数据块，不通过旧句柄恢复。"""
         bpy, scene, layer, obj, _ = self.resolve(record["spec"])
-        _require(context_id(bpy, scene, layer, obj) == record["context"])
+        expected = record.get("post_context", record["context"]) if linked else record["context"]
+        _require(context_id(bpy, scene, layer, obj) == expected)
         source = self._find(bpy, record["source"])
         wanted = [uid for uid in record["owners"] if not (linked and uid == obj.session_uid)]
         _require(owners(bpy, source) == wanted and source.users == record["users"] - int(linked))
@@ -90,6 +91,9 @@ class DataEdit:
                 or (key_uid is not None and any(k.session_uid == key_uid for k in bpy.data.shape_keys))):
             raise QueryError("RESTORE_FAILED", "副本或其形态键未释放")
 
+    def _detach(self, record, obj, source):
+        obj.data = source
+
     def _restore(self, record):
         linked = not record.get("source_reattached", False)
         bpy, layer, obj, _, _ = self._check(record, linked)
@@ -100,7 +104,7 @@ class DataEdit:
         check_time()
         with recovery_scope():
             if linked:
-                obj.data = source
+                self._detach(record, obj, source)
                 _require(obj.data == source)
                 record["source_reattached"] = True
             layer.update()

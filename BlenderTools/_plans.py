@@ -286,9 +286,11 @@ def plan_boolean(*, uid, operand_uid, operation="DIFFERENCE", name="BT Boolean")
                                 operation=operation, name=name))
 
 
-def plan_bevel(*, uid, width, segments=2, name="BT Bevel"):
-    """只读预检。规划一个可编辑的全边倒角，width 为局部 BU 偏移，segments 为 1 至 1000。
+def plan_bevel(*, uid, width, segments=2, name="BT Bevel", edge_indices=None):
+    """只读预检。默认全边倒角，width 为局部 BU 偏移，segments 为 1 至 1000。
 
+    传 edge_indices 指定 1 至 4096 条原始网格零基边序号，仅支持空栈、可独立复制的网格。
+    局部倒角要求 ready=True，model 在独立副本上新增边权重和可编辑的 WEIGHT 修改器。
     使用 OFFSET、EDGES 和重叠限制，实际宽度可能受邻边长度约束。
     """
     _validate_uid("uid", uid)
@@ -299,7 +301,11 @@ def plan_bevel(*, uid, width, segments=2, name="BT Bevel"):
         _invalid("width", "width 小于单精度可表示范围")
     if type(segments) is not int or not 1 <= segments <= 1000:
         _invalid("segments", "segments 须为 1 至 1000 的整数")
-    return lambda: inspect(dict(action="BEVEL", uid=uid, width=float(width), segments=segments, name=name))
+    spec = dict(action="BEVEL", uid=uid, width=float(width), segments=segments, name=name)
+    if edge_indices is not None:
+        from ._bevel_edges import EdgeBevelPlan, indices
+        return EdgeBevelPlan(dict(spec, edge_indices=indices(edge_indices)))
+    return lambda: inspect(spec)
 
 
 PLANNERS = {"plan_move": plan_move, "plan_boolean": plan_boolean, "plan_bevel": plan_bevel}

@@ -6,6 +6,8 @@
 
 Tested on Windows with Blender 5.1.2 and, for offline discovery, Python 3.12.3. The library uses Python's standard library and Blender's bundled APIs. No pip dependencies, AI account or MCP server are needed for the quick start. The package adds no UI panel. The reference guide and most help text are in Chinese.
 
+For asset delivery, use `delivery_check` to compare original and evaluated triangle counts across an explicit object list. You can also [bevel specific edges](EDGE_BEVEL.md), [check UV island overlaps](UV_OVERLAPS.md) and [bake tangent normals or AO from high to low](BAKE_PROJECTION.md). The [worked example](MAINTENANCE_02.md) includes FBX and GLB reimport checks. These detailed guides are in Chinese.
+
 ## Try it on a factory cube
 
 1. [Download the ZIP](https://github.com/waige1234/BlenderTools/archive/refs/heads/main.zip) and extract it. Alternatively, run `git clone https://github.com/waige1234/BlenderTools.git`.

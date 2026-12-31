@@ -10,6 +10,7 @@ from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, reso
 from ._queries import _invalid
 from . import _constraint_edit, _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
+from . import _bevel_edges
 from . import _compositor_edit, _geometry_input_edit, _material_edit
 from . import _keyframe_edit, _nla_edit, _support_edit, _transfer
 
@@ -215,6 +216,8 @@ def _execute(run, supplied, keep):
         return _sculpt_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _curve_edit.CurvePlan):
         return _curve_edit.execute(run, supplied, keep, _pending)
+    if isinstance(run, _bevel_edges.EdgeBevelPlan):
+        return _bevel_edges.execute(run, supplied, keep, _pending, _configure)
     if isinstance(run, MeshPlan):
         return _mesh_edit.execute(run, supplied, keep, _pending)
     plan = run()
@@ -269,6 +272,7 @@ def model(*, plan, keep=False):
     """执行 plan_* 返回的完整 data。默认临时写入并恢复，可能标脏文件，不能用于只读现场。
 
     keep=True 保留修改器、新顺序、网格或曲线副本、姿势或约束，返回当前模块会话的 recovery。
+    局部倒角在网格副本上写独立权重，返回 edge_weight 与 edge_count。
     before 和 after 为实际求值，geometry_changed 指几何读数变化。UV 操作另看
     changed_loops、uv_before、uv_after。雕刻属性另看 changed_count、create_layer 和
     attributes_verified。权重操作另看变化顶点数 changed_count、记录数 change_total
@@ -310,7 +314,9 @@ def restore_model(*, token):
                 raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已使用")
             check_time()
             record = _pending[token]
-            if record.get("kind") == "compositor":
+            if record.get("kind") == "edge_bevel":
+                baseline = _bevel_edges.restore(record)
+            elif record.get("kind") == "compositor":
                 baseline = _compositor_edit.restore(record)
             elif record.get("kind") == "geometry_input":
                 latest = next(key for key in reversed(_pending)

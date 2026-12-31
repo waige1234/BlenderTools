@@ -32,7 +32,7 @@ _SETTINGS = {
     ),
     "BEVEL": (
         "affect", "offset_type", "width", "width_pct", "segments", "profile_type",
-        "profile", "limit_method", "angle_limit", "vertex_group", "invert_vertex_group",
+        "profile", "limit_method", "angle_limit", "edge_weight", "vertex_group", "invert_vertex_group",
         "use_clamp_overlap", "harden_normals", "material", "mark_seam", "mark_sharp",
     ),
     "SOLIDIFY": (

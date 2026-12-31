@@ -40,7 +40,7 @@ class ApiTests(unittest.TestCase):
                          {"compatibility", "quality_regression", "animation_check", "rig_check", "asset_check", "start_task", "task_status", "advance_task", "cancel_task", "task_result", "release_task",
                           "scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
                           "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
-                          "uv_islands", "plan_uv_transform", "curve", "curve_points", "plan_curve_edit",
+                          "uv_islands", "uv_overlaps", "delivery_check", "plan_uv_transform", "curve", "curve_points", "plan_curve_edit",
                           "sculpt", "plan_sculpt_edit", "model", "restore_model",
                           "armature", "bone_collections", "pose_bones", "constraints",
                           "bindings", "weight_groups", "weights", "plan_weight_edit",
