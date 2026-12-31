@@ -697,6 +697,16 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第三轮维护复测
+
+在仓库根目录执行以下命令。请把 `blender.exe` 替换为可信程序的完整路径，最后一个参数指定父目录已存在的新目录。第一组进程执行第二轮的四项回归。随后分别运行 `blender_edge_bevel_stack.py`、`blender_uv_overlap_cross.py`、`blender_projection_modifiers.py` 和 `blender_delivery_pipeline.py`。
+
+```powershell
+python -B -X utf8 tools/run_delivery_workflows.py --extended --blender blender.exe ./evaluated-evidence
+```
+
+启动器核对八个独立工厂后台进程的身份、退出码、构建、恢复标记。对串联样例，另在普通 Python 中解码三张 32 × 32 RGB8 PNG，检查阵列两份贴图区分别发生变化，保留区不变，恢复后整图一致。另核对法线与 AO 两种贴图的高、低模修改器开关对照。可用 `python -B -X utf8 tools/run_delivery_workflows.py --review ./evaluated-evidence` 复查回执与第三轮烘焙像素。见[步骤与实测](../docs/MAINTENANCE_03.md)。
+
 ## 第二轮维护复测
 
 在仓库根目录执行以下命令。最后一个参数须为父目录已存在的新目录，测试会在其中保留日志、图像、交换文件和回执。只在独立工厂后台运行，不接收作品文件。

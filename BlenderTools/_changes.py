@@ -6,7 +6,7 @@ from copy import deepcopy
 from secrets import token_hex
 
 from ._core import QueryError, check_time, recovery_scope
-from ._plans import PLANNERS, _base, _modifier_id, active, digest, measure, resolve, stack
+from ._plans import PLANNERS, _base, _modifier_id, _restore_active, active, digest, measure, resolve, stack
 from ._queries import _invalid
 from . import _constraint_edit, _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
@@ -38,20 +38,6 @@ def _conflict():
 def _match(condition):
     if not condition:
         raise QueryError("CHANGE_MISMATCH", "实际写入与预期不符")
-
-
-def _restore_active(obj, previous):
-    if active(obj) == previous:
-        return
-    if previous is None:
-        obj.modifiers.active = None
-    else:
-        candidate = next((m for m in obj.modifiers if _modifier_id(m) == previous), None)
-        if candidate is None:
-            _conflict()
-        obj.modifiers.active = candidate
-    if active(obj) != previous:
-        _conflict()
 
 
 def _configure(mod, spec, operand):
@@ -272,7 +258,7 @@ def model(*, plan, keep=False):
     """执行 plan_* 返回的完整 data。默认临时写入并恢复，可能标脏文件，不能用于只读现场。
 
     keep=True 保留修改器、新顺序、网格或曲线副本、姿势或约束，返回当前模块会话的 recovery。
-    局部倒角在网格副本上写独立权重，返回 edge_weight 与 edge_count。
+    局部倒角在网格副本上写独立权重，返回 edge_weight 与 edge_count。栈首模式同时核对原有栈与活动项。
     before 和 after 为实际求值，geometry_changed 指几何读数变化。UV 操作另看
     changed_loops、uv_before、uv_after。雕刻属性另看 changed_count、create_layer 和
     attributes_verified。权重操作另看变化顶点数 changed_count、记录数 change_total

@@ -60,6 +60,10 @@ def stack(obj):
     rows = []
     for mod in checked(obj.modifiers):
         settings = _settings(mod) or {}
+        # 置换等修改器的引用可能未列入简要查询，未启用的外部输入也要保护。
+        for key in _STATIC_INPUTS.get(mod.type, ()):
+            if key not in settings and (block := getattr(mod, key)) is not None:
+                settings[key] = _identity(block)
         # 只在建模预检与恢复中核对其他标量属性，避免漏掉禁用项的配置变化。
         for prop in checked(mod.bl_rna.properties):
             if (prop.is_readonly or prop.identifier in ("is_active", "show_expanded")
@@ -86,6 +90,20 @@ def stack(obj):
 def active(obj):
     mod = obj.modifiers.active
     return _modifier_id(mod) if mod is not None else None
+
+
+def _restore_active(obj, previous):
+    if active(obj) == previous:
+        return
+    if previous is None:
+        obj.modifiers.active = None
+    else:
+        candidate = next((m for m in obj.modifiers if _modifier_id(m) == previous), None)
+        if candidate is None:
+            raise QueryError("RESTORE_CONFLICT", "原活动修改器已改变，未继续覆盖")
+        obj.modifiers.active = candidate
+    if active(obj) != previous:
+        raise QueryError("RESTORE_CONFLICT", "原活动修改器已改变，未继续覆盖")
 
 
 def _validate_uid(key, value):
@@ -204,6 +222,38 @@ def _bindings(obj):
     return sorted(paths)
 
 
+_STATIC_INPUTS = {
+    "ARRAY": ("curve", "offset_object", "start_cap", "end_cap"),
+    "MIRROR": ("mirror_object",),
+    "DISPLACE": ("texture", "texture_coords_object"),
+    "BEVEL": (), "SUBSURF": (), "SOLIDIFY": (), "WEIGHTED_NORMAL": (),
+    "TRIANGULATE": (), "EDGE_SPLIT": (),
+}
+
+
+def static_stack_blockers(obj, *, require_render_match=False):
+    """仅支持原网格和局部配置即可描述的栈。依赖外部对象、纹理或动画时不能复用。"""
+    reasons = set()
+    if _bindings(obj):
+        reasons.add("ANIMATED_MODIFIER")
+    for mod in checked(obj.modifiers):
+        if mod.type not in _STATIC_INPUTS:
+            reasons.add("UNSUPPORTED_MODIFIER")
+            continue
+        if (any(getattr(mod, field) is not None for field in _STATIC_INPUTS[mod.type])
+                or (mod.type == "ARRAY" and (mod.use_object_offset or mod.fit_type == "FIT_CURVE"))
+                or (mod.type == "DISPLACE" and mod.texture_coords == "OBJECT")):
+            reasons.add("EXTERNAL_MODIFIER_INPUT")
+        if require_render_match and mod.show_render != mod.show_viewport:
+            reasons.add("MODIFIER_VISIBILITY_MISMATCH")
+        if mod.type == "SUBSURF":
+            if mod.use_adaptive_subdivision:
+                reasons.add("ADAPTIVE_SUBDIVISION")
+            if require_render_match and mod.levels != mod.render_levels:
+                reasons.add("SUBDIVISION_LEVEL_MISMATCH")
+    return sorted(reasons)
+
+
 def _base(bpy, scene, layer, obj, operand):
     # 不保存对象或路径。只在当前实例、文件、场景、视图层与帧使用。
     def stamp(o):
@@ -286,10 +336,12 @@ def plan_boolean(*, uid, operand_uid, operation="DIFFERENCE", name="BT Boolean")
                                 operation=operation, name=name))
 
 
-def plan_bevel(*, uid, width, segments=2, name="BT Bevel", edge_indices=None):
+def plan_bevel(*, uid, width, segments=2, name="BT Bevel", edge_indices=None, stack_position=None):
     """只读预检。默认全边倒角，width 为局部 BU 偏移，segments 为 1 至 1000。
 
-    传 edge_indices 指定 1 至 4096 条原始网格零基边序号，仅支持空栈、可独立复制的网格。
+    传 edge_indices 指定 1 至 4096 条原始网格零基边序号，默认要求空栈及可独立复制的网格。
+    已有静态修改器时显式传 stack_position="FIRST"，在原栈前倒角，后续修改器仍会影响结果。
+    不支持外部输入、修改器动画、自适应细分等。检查 blockers 与 render_warnings。
     局部倒角要求 ready=True，model 在独立副本上新增边权重和可编辑的 WEIGHT 修改器。
     使用 OFFSET、EDGES 和重叠限制，实际宽度可能受邻边长度约束。
     """
@@ -302,6 +354,10 @@ def plan_bevel(*, uid, width, segments=2, name="BT Bevel", edge_indices=None):
     if type(segments) is not int or not 1 <= segments <= 1000:
         _invalid("segments", "segments 须为 1 至 1000 的整数")
     spec = dict(action="BEVEL", uid=uid, width=float(width), segments=segments, name=name)
+    if stack_position is not None:
+        if type(stack_position) is not str or stack_position != "FIRST" or edge_indices is None:
+            _invalid("stack_position", "仅指定 edge_indices 时可传 FIRST，表示在原栈之前倒角")
+        spec["stack_position"] = stack_position
     if edge_indices is not None:
         from ._bevel_edges import EdgeBevelPlan, indices
         return EdgeBevelPlan(dict(spec, edge_indices=indices(edge_indices)))

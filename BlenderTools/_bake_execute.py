@@ -52,7 +52,7 @@ def _backend(record):
 def _publish(record, token=None):
     record["phase"] = "DELIVER"
     try:
-        guard = _projection.signature(record["uid"], record.get("sources"))
+        guard = _projection.recheck(record)
         if guard != record["source"] or state.selection() != record["selection"]:
             raise QueryError("SOURCE_CHANGED", "交付前现场改变")
         result = delivery.deliver(record)
@@ -110,6 +110,7 @@ def _launch(plan):
     args = plan["args"]
     record = dict(uid=args["object_uid"], source=plan["guard"], selection=state.selection(),
                   sources=args.get("source_uids"),
+                  projection_uv=plan["report"]["uv"]["target"] if args.get("geometry_source") == "EVALUATED" else None,
                   phase="COPY", started=False, events=[], handlers={},
                   owned={kind: [] for kind in ("objects", "meshes", "materials", "images")})
     check_time()
@@ -145,6 +146,7 @@ def bake(*, plan):
     """仅执行 plan_bake_execution 的完整 data。独立副本烘焙，先恢复再交付。不会重发或覆盖。
 
     后台支持自身 EMIT 或指定来源的 NORMAL、AO 投射。工厂窗口仅支持 EMIT。
+    EVALUATED 只投射已核准的静态求值网格，原件修改器不应用、不移除。
     工厂窗口返回 RUNNING 时保留 job，等待主循环后用 finish_bake 读取并收尾。
     错误详情的 recovery 用于 restore_bake，resume 仅供 resume_bake 继续交付。超时不能抢占同步操作符。
     """

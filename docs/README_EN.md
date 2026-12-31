@@ -8,6 +8,8 @@ Tested on Windows with Blender 5.1.2 and, for offline discovery, Python 3.12.3. 
 
 For asset delivery, use `delivery_check` to compare original and evaluated triangle counts across an explicit object list. You can also [bevel specific edges](EDGE_BEVEL.md), [check UV island overlaps](UV_OVERLAPS.md) and [bake tangent normals or AO from high to low](BAKE_PROJECTION.md). The [worked example](MAINTENANCE_02.md) includes FBX and GLB reimport checks. These detailed guides are in Chinese.
 
+When using existing modifiers, see the [evaluated geometry workflow](MAINTENANCE_03.md). Set `stack_position="FIRST"` to bevel original edges before a supported stack. Pass `object_uids` to `uv_overlaps` to check a shared atlas, and `geometry_source="EVALUATED"` to `plan_bake_execution` to project normals or AO from the evaluated meshes in an isolated background process.
+
 ## Try it on a factory cube
 
 1. [Download the ZIP](https://github.com/waige1234/BlenderTools/archive/refs/heads/main.zip) and extract it. Alternatively, run `git clone https://github.com/waige1234/BlenderTools.git`.

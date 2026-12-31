@@ -1,17 +1,17 @@
 """只在独立后台临时场景中，对指定静态网格做几何投射。"""
 
-from array import array
-from hashlib import sha256
 from math import isfinite
 
-from . import _bake_copy as copies, _bake_state as state
+from . import _bake_copy as copies, _bake_state as state, _projection_geometry as geometry
 from ._core import QueryError, checked
 from ._materials import resolve
 from ._plans import _validate_uid, digest
 from ._queries import _host, _invalid, _ref, _uid
 
 
-def request(uid, kind, sources, extrusion, distance):
+def request(uid, kind, sources, extrusion, distance, geometry_source="ORIGINAL"):
+    if geometry_source not in ("ORIGINAL", "EVALUATED") or (kind == "EMIT" and geometry_source != "ORIGINAL"):
+        _invalid("geometry_source", "仅 NORMAL 和 AO 支持 EVALUATED，默认 ORIGINAL")
     if kind not in ("EMIT", "NORMAL", "AO"):
         _invalid("bake_type", "支持 EMIT、NORMAL 或 AO")
     for key, value in (("cage_extrusion", extrusion), ("max_ray_distance", distance)):
@@ -27,8 +27,11 @@ def request(uid, kind, sources, extrusion, distance):
         _validate_uid("source_uids", source)
     if uid in sources or len(set(sources)) != len(sources):
         _invalid("source_uids", "高模之间及与低模不能重复")
-    return dict(bake_type=kind, source_uids=sorted(sources),
+    args = dict(bake_type=kind, source_uids=sorted(sources),
                 cage_extrusion=float(extrusion), max_ray_distance=float(distance))
+    if geometry_source == "EVALUATED":
+        args["geometry_source"] = geometry_source
+    return args
 
 
 def describe(info, args, blockers):
@@ -39,6 +42,8 @@ def describe(info, args, blockers):
     if args["interactive"] or not bpy.app.background:
         blockers.add("BACKGROUND_PROJECTION_REQUIRED")
     sources = []
+    if args.get("geometry_source") == "EVALUATED":
+        blockers.discard("RENDER_MODIFIERS")
     for uid in checked(args["source_uids"]):
         try:
             obj = resolve(scene.objects, uid, "OBJECT")
@@ -60,17 +65,14 @@ def describe(info, args, blockers):
     info.update(bake_type=kind, projection=dict(
         sources=sources, geometry_only=True, isolated_scene=True, color_space="Non-Color",
         ray_hits_verified=False, samples=getattr(getattr(scene, "cycles", None), "samples", None)))
+    if args.get("geometry_source") == "EVALUATED":
+        info["projection"].update(geometry_source="EVALUATED", evaluation="VIEWPORT", evaluated=[],
+                                  render_equivalence_verified=False)
+        geometry.check_inputs(scene, args, blockers)
 
 
-def _normals(mesh):
-    values = array("f", [0.0]) * (len(mesh.corner_normals) * 3)
-    if values:
-        mesh.corner_normals.foreach_get("vector", values)
-    return sha256(values).hexdigest()
-
-
-def _static(obj):
-    state._require(obj.type == "MESH" and obj.data.polygons and not obj.modifiers and not obj.parent
+def _static(obj, *, evaluated=False):
+    state._require(obj.type == "MESH" and obj.data.polygons and (evaluated or not obj.modifiers) and not obj.parent
                    and not obj.constraints and not obj.animation_data and not obj.data.animation_data
                    and not obj.data.shape_keys and not obj.data.is_editmode and obj.instance_type == "NONE"
                    and not obj.rigid_body and not obj.rigid_body_constraint
@@ -82,16 +84,26 @@ def _static(obj):
     state._require(all(abs(a-b) <= 1e-6 * max(1., abs(a), abs(b))
                        for u, v in zip(world, basis) for a, b in zip(u, v)),
                    "PROJECTION_TRANSFORM_PENDING")
-    return state._object(obj), [list(v) for v in basis], _normals(obj.data)
+    return state._object(obj), [list(v) for v in basis], geometry.normals(obj.data)
 
 
-def signature(uid, sources):
-    target = state.source(uid)
+def signature(uid, sources, uv=None, report=None):
     if not sources:
-        return target
-    _, scene, _ = _host()
-    geometry = [_static(resolve(scene.objects, i, "OBJECT")) for i in checked([uid, *sources])]
-    return digest((target, geometry))
+        return state.source(uid)
+    bpy, scene, layer = _host()
+    if uv is not None:
+        target = state.source(uid, evaluated=True)
+        objects = [resolve(scene.objects, i, "OBJECT") for i in checked([uid, *sources])]
+        original = [_static(obj, evaluated=True) for obj in checked(objects)]
+        measured = geometry.inspect(bpy, scene, layer, objects, uv, report)
+        return digest((target, original, measured))
+    target = state.source(uid)
+    original = [_static(resolve(scene.objects, i, "OBJECT")) for i in checked([uid, *sources])]
+    return digest((target, original))
+
+
+def recheck(record):
+    return signature(record["uid"], record.get("sources"), record.get("projection_uv"))
 
 
 def scene_for(record, bpy):
@@ -114,7 +126,7 @@ def _guard(record):
                        and obj.users == 1 and mesh.users == 1 and obj.select_get(view_layer=layer)
                        for obj, mesh in zip(objects, meshes)), "CHANGE_MISMATCH")
     fmt = scene.render.image_settings
-    return digest((signature(record["uid"], record["sources"]), state.selection(),
+    return digest((recheck(record), state.selection(),
                    fmt.file_format, fmt.color_mode, fmt.color_depth, scene.cycles.use_denoising,
                    scene.view_settings.exposure, scene.view_settings.gamma,
                    scene.name, scene.users, scene.render.engine, scene.cycles.samples, scene.cycles.device,
@@ -143,9 +155,13 @@ def create(record, plan):
         images[row["uid"]] = image
 
     objects = []
-    for uid in checked([record["uid"], *record["sources"]]):
+    for index, uid in enumerate(checked([record["uid"], *record["sources"]])):
         obj = resolve(original.objects, uid, "OBJECT")
-        mesh = copies._own(record, "meshes", obj.data.copy())
+        if record.get("projection_uv") is not None:
+            expected = plan["report"]["projection"]["evaluated"][index]
+            mesh = geometry.freeze(record, bpy, obj, expected)
+        else:
+            mesh = copies._own(record, "meshes", obj.data.copy())
         if uid == record["uid"]:
             for slot in checked(plan["report"]["slots"]["items"]):
                 mat = copies._own(record, "materials", bpy.data.materials.new("BT_Projection"))
@@ -168,7 +184,7 @@ def create(record, plan):
     layer.update()
     record["expected"] = _guard(record)
     state._require(state.selection() == record["selection"]
-                   and signature(record["uid"], record["sources"]) == record["source"], "SOURCE_CHANGED")
+                   and recheck(record) == record["source"], "SOURCE_CHANGED")
     return _uid(objects[0])
 
 
@@ -202,7 +218,7 @@ def restore(record):
                 state._require(block.users == 0)
                 collection.remove(block, do_unlink=False)
         state._require(state.selection() == record["selection"]
-                       and signature(record["uid"], record["sources"]) == record["source"])
+                       and recheck(record) == record["source"])
     except (Exception, KeyboardInterrupt) as exc:
         raise QueryError("RESTORE_FAILED", "已开始清场，无法确认投射恢复状态",
                          restored=False, recovery_started=True) from exc

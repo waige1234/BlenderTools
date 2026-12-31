@@ -54,6 +54,42 @@ class EdgeBevelTests(unittest.TestCase):
         mesh = SimpleNamespace(attributes={"BT Bevel Edge", "BT Bevel Edge.001", "bevel_weight_edge"})
         self.assertEqual(edges._attribute(mesh), "BT Bevel Edge.002")
 
+    def test_first_is_explicit(self):
+        for value, selection in (("FIRST", None), ("LAST", [0]), (1, [0]), (False, [1]), ([], [0])):
+            reply = bt.plan_bevel(uid=1, width=0.1, stack_position=value, edge_indices=selection)
+            self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
+        plan = _plans.plan_bevel(uid=1, width=0.1, edge_indices=[1], stack_position="FIRST")
+        rebuilt, _ = _changes._rebuild({"args": plan.spec})
+        self.assertEqual(rebuilt.spec["stack_position"], "FIRST")
+        self.assertNotIn("stack_position", _plans.plan_bevel(uid=1, width=0.1, edge_indices=[0]).spec)
+
+    def test_stack_inputs_and_render_policy(self):
+        sub = SimpleNamespace(type="SUBSURF", levels=1, render_levels=2, use_adaptive_subdivision=False,
+                              show_render=True, show_viewport=False)
+        obj = SimpleNamespace(animation_data=None, modifiers=[sub])
+        self.assertEqual(_plans.static_stack_blockers(obj), [])
+        self.assertEqual(_plans.static_stack_blockers(obj, require_render_match=True),
+                         ["MODIFIER_VISIBILITY_MISMATCH", "SUBDIVISION_LEVEL_MISMATCH"])
+        sub.use_adaptive_subdivision = True
+        obj.modifiers += [SimpleNamespace(type="DISPLACE", texture=object(), texture_coords_object=None),
+                          SimpleNamespace(type="MIRROR", mirror_object=object()), SimpleNamespace(type="CLOTH")]
+        self.assertEqual(_plans.static_stack_blockers(obj),
+                         ["ADAPTIVE_SUBDIVISION", "EXTERNAL_MODIFIER_INPUT", "UNSUPPORTED_MODIFIER"])
+
+    def test_reserved_weight_and_partial_positions(self):
+        mesh = SimpleNamespace(attributes={})
+        self.assertEqual(edges._attribute(mesh, {"BT Bevel Edge"}), "BT Bevel Edge.001")
+        added = (7, 10, "BEVEL", "Local", "settings")
+        old = [(2, 3, "ARRAY", "Existing", "settings")]
+        record = {"created": added[:4], "original": old}
+        for index, rows in enumerate(([added] + old, old + [added])):
+            with patch.object(edges, "stack", return_value=rows):
+                self.assertEqual(edges._created_index(record, object()), index)
+        with patch.object(edges, "stack", return_value=[added, (*old[0][:4], "changed")]):
+            with self.assertRaises(QueryError) as failure:
+                edges._created_index(record, object())
+            self.assertEqual(failure.exception.code, "RESTORE_CONFLICT")
+
     def test_no_write_with_blocked_or_stale_plan(self):
         for supplied, expected in (({"ready": False, "blockers": []}, "BEVEL_BLOCKED"),
                                    ({"ready": True}, "STALE_PLAN")):

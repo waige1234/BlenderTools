@@ -55,6 +55,55 @@ class ProjectionTests(unittest.TestCase):
             self.assertFalse(info["projection"]["ray_hits_verified"])
             self.assertEqual(info["projection"]["sources"], [])
 
+    def test_explicit_evaluation(self):
+        default = projection.request(1, "NORMAL", [2], 0, 0)
+        self.assertEqual(projection.request(1, "NORMAL", [2], 0, 0, "ORIGINAL"), default)
+        self.assertNotIn("geometry_source", default)
+        for value in (None, "EDIT", True, {}, "evaluated"):
+            reply = bt.plan_bake_execution(object_uid=1, output_dir="out", bake_type="NORMAL",
+                                           source_uids=[2], geometry_source=value)
+            self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
+        reply = bt.plan_bake_execution(object_uid=1, output_dir="out", geometry_source="EVALUATED")
+        self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
+        for kind in ("NORMAL", "AO"):
+            self.assertEqual(projection.request(1, kind, [2], 0, 0, "EVALUATED")["geometry_source"],
+                             "EVALUATED")
+
+    def test_eligible_slot_ownership(self):
+        from BlenderTools import _projection_geometry as geometry
+        from BlenderTools._core import QueryError
+        mat = NS(session_uid=15)
+        obj = NS(material_slots=[NS(material=mat, link="DATA")])
+        slot = NS(material=NS(original=mat), link="DATA")
+        view = NS(owner=NS(material_slots=[slot]), slots=1, data=NS(polygons=[NS(material_index=0)]))
+        self.assertEqual(geometry._slots(obj, view), [1])
+        for value in (None, NS(session_uid=16)):
+            slot.material = NS(original=value)
+            with self.assertRaises(QueryError):
+                geometry._slots(obj, view)
+        slot.material = NS(original=mat)
+        view.data.polygons = []
+        with self.assertRaises(QueryError):
+            geometry._slots(obj, view)
+        view.data.polygons = [NS(material_index=1)]
+        with self.assertRaises(QueryError):
+            geometry._slots(obj, view)
+
+    def test_eligibility_preserves_other_blockers(self):
+        info = dict(bake_options={}, context=dict(target="IMAGE_TEXTURES", save_mode="INTERNAL"))
+        host = NS(app=NS(background=True))
+        scene = NS(objects=[NS(session_uid=2, type="MESH", name="High", library=None,
+                               data=NS(session_uid=3, polygons=[]))])
+        args = dict(projection.request(1, "AO", [2], .1, 0, "EVALUATED"), object_uid=1, interactive=False)
+        blockers = {"RENDER_MODIFIERS", "UNSUPPORTED_SETTINGS", "UNUSED_SLOT"}
+        with patch.object(projection, "_host", return_value=(host, scene, None)), \
+                patch.object(projection.geometry, "check_inputs") as guard:
+            projection.describe(info, args, blockers)
+        guard.assert_called_once()
+        self.assertEqual(blockers, {"UNUSED_SLOT"})
+        self.assertEqual(info["projection"]["geometry_source"], "EVALUATED")
+        self.assertFalse(info["projection"]["render_equivalence_verified"])
+
     def test_no_host(self):
         with patch.dict("sys.modules", bpy=None):
             for name in ("NORMAL", "AO"):

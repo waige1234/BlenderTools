@@ -6,7 +6,8 @@ from math import dist
 from ._core import QueryError, checked, recovery_scope
 from ._data_edit import DataEdit, context_id, identity, owners
 from ._mesh_data import snapshot
-from ._plans import _modifier_id, digest, inspect, measure, resolve
+from ._plans import (_modifier_id, _restore_active, active, digest, inspect, measure, resolve,
+                     stack, static_stack_blockers)
 from ._queries import _invalid
 from ._repair import _blockers
 
@@ -32,12 +33,12 @@ def _edge_stats(mesh, data, selected):
     return [i for i in selected if uses[i] != 2], min(lengths)
 
 
-def _attribute(mesh):
+def _attribute(mesh, reserved=()):
     # 从不写入用户原有的默认或命名权重。
     stem = "BT Bevel Edge"
     name = stem
     suffix = 0
-    while name in mesh.attributes:
+    while name in mesh.attributes or name in reserved:
         suffix += 1
         name = f"{stem}.{suffix:03d}"
     return name
@@ -58,17 +59,30 @@ class EdgeBevelPlan:
         data = snapshot(mesh)
         selected = spec["edge_indices"]
         bad, minimum = _edge_stats(mesh, data, selected)
-        reasons = _blockers(bpy, obj, data, False)
-        if obj.modifiers:
+        first = spec.get("stack_position") == "FIRST"
+        reasons = _blockers(bpy, obj, data, first)
+        if first:
+            warnings = plan["render_warnings"] = []
+            for reason in static_stack_blockers(obj, require_render_match=True):
+                if reason in {"MODIFIER_VISIBILITY_MISMATCH", "SUBDIVISION_LEVEL_MISMATCH"}:
+                    warnings.append(reason)
+                else:
+                    reasons.append(reason)
+            plan["change"].update(stack_position="FIRST", to_index=0)
+        elif obj.modifiers:
             reasons.append("EXISTING_MODIFIERS")
         if bad:
             reasons.append("EDGE_FACE_COUNT")
         if not minimum:
             reasons.append("ZERO_LENGTH_EDGE")
-        name = _attribute(mesh)
+        # 后续修改器可能引用尚未创建的命名权重。添加时同样需要避开。
+        reserved = {mod.edge_weight for mod in checked(obj.modifiers) if mod.type == "BEVEL"}
+        name = _attribute(mesh, reserved)
         record = dict(kind="edge_bevel", spec=spec, before=plan["before"],
                       context=context_id(bpy, scene, layer, obj), source=identity(mesh),
                       source_id=data.signature(), owners=owners(bpy, mesh), users=mesh.users)
+        if first:
+            record.update(original=stack(obj), active=active(obj))
         plan["change"].update(limit_method="WEIGHT", edge_weight=name, edge_count=len(selected))
         plan.update(scope="EDGES", index_basis="MESH", source="ORIGINAL", ready=not reasons,
                     status="BLOCKED" if reasons else "READY", blockers=reasons,
@@ -77,13 +91,33 @@ class EdgeBevelPlan:
         return plan, record, data
 
 
+def _created_index(record, obj):
+    """新项可能还在栈尾。只允许移除本次创建项，其他修改器必须按原有顺序完整保留。"""
+    rows = stack(obj)
+    index = next((i for i, row in enumerate(rows) if row[:4] == record["created"]), None)
+    if index is None or rows[:index] + rows[index+1:] != record.get("original", []):
+        raise QueryError("RESTORE_CONFLICT", "已有修改器、设置或顺序已改变")
+    return index
+
+
+def _insert_first(record, obj):
+    index = _created_index(record, obj)
+    if index:
+        obj.modifiers.move(index, 0)
+    if _created_index(record, obj) != 0:
+        raise QueryError("CHANGE_MISMATCH", "无法把局部倒角置于原栈之前")
+    if record["original"]:
+        _restore_active(obj, record["active"])
+
+
 class _EdgeEdit(DataEdit):
     def _detach(self, record, obj, source):
         # 先核准并移除本次创建的修改器。失败后仅在调用方再次核对通过时继续恢复。
         if "created" in record:
-            if len(obj.modifiers) != 1 or _modifier_id(obj.modifiers[0]) != record["created"]:
-                raise QueryError("RESTORE_CONFLICT", "倒角修改器身份或顺序已改变")
-            obj.modifiers.remove(obj.modifiers[0])
+            index = _created_index(record, obj)
+            obj.modifiers.remove(obj.modifiers[index])
+            if record.get("original"):
+                _restore_active(obj, record["active"])
             del record["created"]
             del record["post_context"]
         super()._detach(record, obj, source)
@@ -122,7 +156,10 @@ def execute(request, supplied, keep, pending, configure):
     def prepare(copy):
         values = tuple(float(i in selected) for i in checked(range(len(data.edges))))
         signature = _prepare(copy, data, name, values)
-        return signature, dict(scope="EDGES", edge_count=len(selected), edge_weight=name)
+        details = dict(scope="EDGES", edge_count=len(selected), edge_weight=name)
+        if "original" in record:
+            details.update(stack_position="FIRST", downstream_count=len(record["original"]))
+        return signature, details
 
     def attach(obj, copy):
         with recovery_scope():
@@ -138,6 +175,8 @@ def execute(request, supplied, keep, pending, configure):
                 mod.edge_weight = name
                 if mod.name != spec["name"] or mod.limit_method != "WEIGHT" or mod.edge_weight != name:
                     raise QueryError("CHANGE_MISMATCH", "局部倒角的权重引用或名称错误")
+                if "original" in record:
+                    _insert_first(record, obj)
             finally:
                 bpy, scene, layer, current, _ = resolve(spec)
                 record["post_context"] = context_id(bpy, scene, layer, current)

@@ -9,7 +9,7 @@ import threading
 from ._core import QueryError, check_time, time_budget
 from ._geometry import SOURCES
 from ._delivery_check import delivery_check
-from ._uv_overlap import OVERLAP_FIELDS, uv_overlaps
+from ._uv_overlap import OVERLAP_DEFAULT_FIELDS, OVERLAP_FIELDS, uv_overlaps
 from ._render import cameras, lights, render_settings, world_environment
 from ._compositor_edit import plan_compositor_edit
 from ._geometry_input_edit import plan_geometry_input_edit
@@ -20,7 +20,7 @@ from ._geometry_result import geometry_instances, geometry_result
 from ._geometry_attributes import COMPONENTS, DOMAINS, geometry_attributes
 from ._queries import DEFAULT_FIELDS, FIELDS, OBJECT_TYPES, QUERIES
 from ._modifiers import MODIFIER_DEFAULT_FIELDS, MODIFIER_FIELDS, modifiers
-from ._plans import PLANNERS
+from ._plans import PLANNERS, _STATIC_INPUTS
 from ._changes import WRITES
 from ._bake import plan_bake
 from ._bake_state import plan_bake_execution
@@ -180,6 +180,7 @@ QUERIES["quality_regression"] = _regression.quality_regression
 QUERIES["asset_check"] = _assets.asset_check
 QUERIES.update(delivery_check=delivery_check, uv_overlaps=uv_overlaps)
 FIELDS["uv_overlaps"] = OVERLAP_FIELDS
+DEFAULT_FIELDS["uv_overlaps"] = OVERLAP_DEFAULT_FIELDS
 QUERIES["rig_check"] = _rig_check.rig_check
 QUERIES["animation_check"] = _animation_check.animation_check
 _QUALITY_RULES = {"asset_check": _assets.DEFAULTS, "rig_check": _rig_check.DEFAULTS,
@@ -530,7 +531,17 @@ def help(tool):
         **({"writes_files": False, "advances_time": False, "limit": [1, 100], "sample_limit": [0, 20],
             "sources": ["ORIGINAL", "EVALUATED"], "statuses": ["EMPTY", "INCOMPLETE", "PASS", "FAIL"]}
            if tool == "delivery_check" else {}),
-        **({"bake_types": ["EMIT", "NORMAL", "AO"], "max_projection_sources": 32}
+        **({"static_modifier_types": sorted(_STATIC_INPUTS)}
+           if tool in ("plan_bevel", "plan_bake_execution") else {}),
+        **({"edge_index_source": "ORIGINAL", "max_edge_indices": 4096, "stack_positions": ["FIRST"]}
+           if tool == "plan_bevel" else {}),
+        **({"cross_object_sources": ["ORIGINAL", "EVALUATED"], "object_uid_count": [2, 100],
+            "cross_object_scope": "CROSS_OBJECTS", "cross_object_default_fields": list(OVERLAP_FIELDS),
+            "writes_files": False}
+           if tool == "uv_overlaps" else {}),
+        **({"bake_types": ["EMIT", "NORMAL", "AO"], "max_projection_sources": 32,
+            "projection_geometry_sources": ["ORIGINAL", "EVALUATED"],
+            "evaluated_bake_types": ["NORMAL", "AO"]}
            if tool == "plan_bake_execution" else {}),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands", "uv_overlaps") else {}),
         **({"sources": ["REST", "EDIT"]} if tool == "armature" else {}),

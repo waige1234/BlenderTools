@@ -20,15 +20,18 @@ def _require(ok, code="UNSUPPORTED_BAKE"):
         raise QueryError(code, "独立烘焙的来源、设置或身份不符合要求")
 
 
-def _mesh(mesh):
+def _mesh_content(mesh):
     values = []
     for layer in checked(mesh.uv_layers):
         uv = array("f", [0])*len(layer.uv)*2
         if uv:
             layer.uv.foreach_get("vector", uv)
         values.append((layer.name, layer.active, layer.active_render, sha256(uv).hexdigest()))
-    return (_uid(mesh), mesh.name, mesh.users, _geometry_id(mesh), values,
-            [_uid(m) for m in mesh.materials])
+    return _geometry_id(mesh), values
+
+
+def _mesh(mesh):
+    return (_uid(mesh), mesh.name, mesh.users, *_mesh_content(mesh), [_uid(m) for m in mesh.materials])
 
 
 def _object(obj):
@@ -61,13 +64,13 @@ def _material(mat):
     return (materials._stamp(mat), materials._tree(tree), tree.nodes.active.name if tree.nodes.active else None)
 
 
-def source(uid):
+def source(uid, *, evaluated=False):
     bpy, scene, layer = _host()
     obj = resolve(scene.objects, uid, "OBJECT")
     for block in (scene, obj, obj.data):
         materials.local(block)
     _require(obj.type == "MESH" and not obj.data.is_editmode and not obj.data.shape_keys
-             and not obj.modifiers and not obj.constraints and not obj.parent and not obj.animation_data
+             and (evaluated or not obj.modifiers) and not obj.constraints and not obj.parent and not obj.animation_data
              and not obj.data.animation_data and len(obj.users_scene) == 1)
     mats, images = {}, {}
     budget = [4194304]
@@ -103,13 +106,16 @@ def selection():
 
 
 def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None, interactive=False,
-                        bake_type="EMIT", source_uids=None, cage_extrusion=0., max_ray_distance=0.):
+                        bake_type="EMIT", source_uids=None, cage_extrusion=0., max_ray_distance=0.,
+                        geometry_source="ORIGINAL"):
     """先做 plan_bake，再核对源图缓冲、磁盘或打包内容、材质树、UV、几何与设备。只读，不预留输出。
 
     默认独立未保存后台。interactive=True 仅用于独立工厂窗口的原生异步任务，须调用 finish_bake。
     静态本地网格、根层目标材质树、CPU Cycles、RGB8 PNG。默认自身 EMIT。后台可用 NORMAL
     切线法线或 AO 几何投射。仅选活动低模，另给 1 至 32 个高模 source_uids。笼外扩及射线距离
     为非负 BU，max_ray_distance=0 不限距离。高模仅取几何。命中和遮蔽质量须另核对。
+    默认 ORIGINAL 禁止修改器。仅投射可显式用 EVALUATED，在当前帧冻结高低模的视口网格。
+    限视口和渲染设置一致的静态局部栈。检查求值 UV、岛间重叠和材质归属，拒绝实例。
     """
     _text("output_dir", output_dir)
     if type(interactive) is not bool:
@@ -120,7 +126,8 @@ def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None
                 filenames=list(filenames) if filenames is not None else None, interactive=interactive)
 
     from . import _projection
-    projection = _projection.request(object_uid, bake_type, source_uids, cage_extrusion, max_ray_distance)
+    projection = _projection.request(object_uid, bake_type, source_uids, cage_extrusion, max_ray_distance,
+                                     geometry_source)
     args.update(projection)
 
     def read():
@@ -146,7 +153,8 @@ def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None
         guard = None
         if not blockers:
             try:
-                guard = _projection.signature(object_uid, args.get("source_uids"))
+                uv = info["uv"]["target"] if geometry_source == "EVALUATED" else None
+                guard = _projection.signature(object_uid, args.get("source_uids"), uv, info)
             except QueryError as error:
                 if error.code == "TIMEOUT":
                     raise
