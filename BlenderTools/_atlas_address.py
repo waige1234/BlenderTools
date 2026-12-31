@@ -1,0 +1,191 @@
+"""可见屏幕像素上的图集归属与颜色误差。整数寻址在每个层级的每个抽头上执行。"""
+
+from functools import lru_cache
+from math import floor
+from pathlib import Path
+
+from ._atlas_edges import _scan
+from ._atlas_measure import _angle
+from ._atlas_mipmaps import _coverage, _tile_reader, _validate_size
+from ._core import QueryError
+from ._queries import _invalid
+
+
+def address(uv, mode):
+    """供显示和基础纹素归属使用。导数和采样核使用折回前的坐标。"""
+    if mode == "REPEAT":
+        return [v % 1 for v in uv]
+    if mode == "MIRROR":
+        return [1-abs(1-v % 2) for v in uv]
+    if mode == "CLIP" and any(v < 0 or v >= 1 for v in uv):
+        return None
+    return [min(1., max(0., v)) for v in uv]
+
+
+def _index(x, n, mode):
+    if 0 <= x < n:
+        return x
+    if mode == "REPEAT":
+        return x % n
+    if mode == "MIRROR":
+        x %= 2*n
+        return min(x, 2*n-1-x)
+    if mode == "EXTEND":
+        return min(n-1, max(0, x))
+    return None
+
+
+def prepare_maps(maps, size, anisotropy, tolerance, degrees):
+    if type(tolerance) is not int or not 0 <= tolerance <= 255:
+        _invalid("tolerance", "需要 0 至 255 的整数")
+    if type(degrees) not in (int, float) or not 0 <= degrees <= 180:
+        _invalid("normal_tolerance_degrees", "需要 0 至 180 度")
+    if maps is None:
+        return None
+    if type(maps) is not dict or not maps or maps.keys()-{"ao", "normal"}:
+        _invalid("maps", "需要 ao 或 normal 的图集与回执")
+    if anisotropy != 1:
+        _invalid("anisotropy", "屏幕串色检查仅模拟各向同性三线性过滤")
+    result = {}
+    for kind, pair in maps.items():
+        if type(pair) is not dict or set(pair) != {"path", "profile"}:
+            _invalid("maps", "每张图均需 path 和 profile")
+        path, profile = pair["path"], pair["profile"]
+        if type(path) is not str or "\0" in path or not Path(path).is_absolute():
+            _invalid("maps", "请提供 PNG 的绝对路径")
+        owners, w, h, margin, labels, mapping = _coverage(profile)
+        if (w, h) != tuple(size):
+            _invalid("maps", "图集回执尺寸与 image_size 不一致")
+        if result and (owners != core or labels != tags or margin != edge or mapping != members):
+            _invalid("maps", "两张贴图的核心、归属、边距必须一致")
+        core, tags, edge, members = owners, labels, margin, mapping
+        result[kind] = Path(path), profile["png_sha256"], profile["core_sha256"]
+    return core, tags, edge, members, result
+
+
+def _taps(uv, size, lod, mode):
+    """在整数边界两侧分别寻址。CLIP 的域外部分保持透明黑，不重新分配权重。"""
+    low = floor(lod)
+    blend = lod-low
+    for level, weight in ((low, 1-blend), (low+1, blend)):
+        if not weight:
+            continue
+        w, h = (max(1, n >> level) for n in size)
+        u, v = uv[0]*w-.5, uv[1]*h-.5
+        x, y = floor(u), floor(v)
+        fx, fy = u-x, v-y
+        for i, a in ((x, 1-fx), (x+1, fx)):
+            for j, b in ((y, 1-fy), (y+1, fy)):
+                if a and b:
+                    across = mode == "REPEAT" and (i//w != floor(uv[0]) or j//h != floor(uv[1]))
+                    yield (level, _index(i, w, mode), _index(j, h, mode), weight*a*b, across)
+
+
+def _reader(pixels, tags, size):
+    @lru_cache(maxsize=24)
+    def layer(level):
+        sx, sy = (min(n, 1 << level) for n in size)
+        return _tile_reader(pixels, tags, size[0], sx, sy, False), sx*sy
+
+    return layer
+
+
+def _sample(reader, tag, taps):
+    total, kept = [0.]*3, [0.]*3
+    own = foreign = blank = seam = border = 0.
+    for level, i, j, weight, across in taps:
+        if i is None or j is None:
+            border += weight
+            continue
+        read, area = reader(level)
+        factor = weight/area
+        for key, sums in read(i, j).items():
+            fraction = factor*sums[0]
+            if key == tag:
+                own += fraction
+            elif not key:
+                blank += fraction
+            else:
+                foreign += fraction
+                if across:
+                    seam += fraction
+            for c in range(3):
+                value = sums[c+1]*factor
+                total[c] += value
+                if key == tag:
+                    kept[c] += value
+    return total, ([v/own for v in kept] if own else None), foreign, blank, seam, border
+
+
+class ScreenCheck:
+    """仅保留统计与最坏点。核心标签为零或中心在 CLIP 域外时单列。"""
+
+    def __init__(self, sources, size, mode, tolerance, degrees):
+        owners, self.tags, margin, self.members, inputs = sources
+        self.size, self.mode = size, mode
+        self.readers, self.hashes = {}, {}
+        for name, (path, file_id, core_id) in inputs.items():
+            buf = dict(labels=self.tags)
+            info = _scan(path, owners, *size, margin, 0, 1, buffers=buf)
+            if (info["status"] != "PASS" or info["core_sha256"] != core_id
+                    or info["png_sha256"] != file_id):
+                raise QueryError("ATLAS_CHANGED", "图像、核心或边距与回执不符", map=name)
+            self.hashes[name] = file_id
+            self.readers[name] = _reader(buf["pixels"], buf["members"], size)
+        self.limits = dict(ao=tolerance, normal=degrees)
+        self.peaks, self.seam_peaks = {}, {}
+        self.checked = self.excluded = self.clipped = self.invalid = 0
+        self.foreign = self.seam = self.background = self.failed = 0
+        self.max_level = -1
+
+    def measure(self, x, y, uv, lod):
+        folded = address(uv, self.mode)
+        if folded is None:
+            self.clipped += 1
+            return dict(status="CLIPPED")
+        w, h = self.size
+        i, j = min(w-1, floor(folded[0]*w)), min(h-1, floor(folded[1]*h))
+        tag = self.tags[j*w+i]
+        if not tag:
+            self.excluded += 1
+            return dict(status="NON_CORE")
+        if lod > self.max_level:
+            _validate_size(w, h, [lod])
+            self.max_level = lod
+        taps = tuple(_taps(uv, self.size, lod, self.mode))
+        out = dict(texel=[i, j], label=tag)
+        failed = invalid = False
+        for name, reader in self.readers.items():
+            raw, ref, foreign, blank, seam, border = _sample(reader, tag, taps)
+            if ref is None:
+                error = None
+            elif name == "ao":
+                error = abs(raw[0]-ref[0])
+            else:
+                error = _angle(raw, ref)
+            invalid |= error is None
+            if error is not None:
+                failed |= error > self.limits[name]+1e-9
+                for peaks in (self.peaks, self.seam_peaks) if seam > 1e-9 else (self.peaks,):
+                    if name not in peaks or peaks[name]["error"] < error:
+                        peaks[name] = dict(error=error, pixel=[x, y], uv=uv, texel=[i, j], label=tag,
+                                           lod=lod, actual=raw, isolated=ref, seam_foreign=seam)
+            out[name] = dict(error=error, actual=raw, isolated=ref)
+        self.checked += 1
+        self.invalid += invalid
+        self.foreign += foreign > 1e-9
+        self.seam += seam > 1e-9
+        self.background += blank+border > 1e-9
+        self.failed += failed or invalid
+        return dict(out, status="FAIL" if failed or invalid else "PASS", foreign=foreign,
+                    seam_foreign=seam, blank=blank, border=border)
+
+    def result(self):
+        status = "FAIL" if self.failed else "PASS" if self.checked else "NO_SAMPLES"
+        return dict(status=status, filter="TRILINEAR", extension=self.mode, png_sha256=self.hashes,
+                    scope="ISLAND" if self.members is not None else "MEMBER",
+                    checked_pixels=self.checked, non_core_pixels=self.excluded, clipped_pixels=self.clipped,
+                    foreign_pixels=self.foreign, seam_foreign_pixels=self.seam,
+                    background_pixels=self.background, invalid_pixels=self.invalid,
+                    failed_pixels=self.failed, peaks=self.peaks, seam_peaks=self.seam_peaks,
+                    limits=self.limits)

@@ -892,6 +892,23 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十四轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --visibility --blender blender.exe ./visibility-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./visibility-evidence
+```
+
+[多对象遮挡与纹理坐标样例](../docs/MAINTENANCE_14.md)在工厂后台验证 12 档实图、最近遮挡归属、材质槽与原始数据块身份、缩放旋转平移、负 UV、重复、镜像、钳制、检测拒绝和恢复。复核命令只读取已有目录。
+
+可选显卡复测沿用第十三轮设备与依赖。先按第十二轮步骤生成 `./lod-evidence`，然后在独立进程中指定新的输出目录。
+
+```sh
+python -B -X utf8 tools/probe_visibility_gpu.py ./lod-evidence/atlas_lod/result ./visibility-gpu
+```
+
+16 组画面各测 1×、4×、16×。源图、压缩块、深度测试、原生导数、遮挡与寻址核验见 `report.json`，对应的 `board.png` 沿用下节四组列顺序。`samples.npz` 按样例名存 1× 实际可见像素的浮点数据，列名见报告的 `samples.columns`，只有 core 大于 0 的位置才有隔离参照。首列接缝对照取屏幕 x=32、y=40 至 79。CLIP 为显卡透明黑边扩展样例。计时不含整机帧率测试。
+
 ## 第十三轮维护
 
 ```sh

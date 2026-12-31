@@ -335,7 +335,7 @@ def _verify(report, count):
            not rows[0]["foreign_pixels"] and any(r["foreign_pixels"] for r in rows), "缺少近远距离对照")
 
 
-def probe(source, output, *, run=_run):
+def probe(source, output, *, run=_run, write=None):
     """独立进程内验证，要求输出目录不存在。仅在这里加载可选依赖。"""
     started = perf_counter()
     source, output = Path(source).resolve(), Path(output).resolve()
@@ -357,6 +357,8 @@ def probe(source, output, *, run=_run):
     else:
         core = np.ones((len(boards[0]), boards[0].shape[1]//4), np.uint8)
     output.mkdir()
+    if write is not None:
+        report.update(write(np, output))
     report.update(source_sha256=before, restored=True, context_released=True, max_anisotropy_requested=16,
                   size=[_SIZE, _SIZE], units=dict(ao="R*255", angle_deg="degrees", light="linear*255"),
                   light_direction=[.25, .6, 1], normal_y="POS_Y", origin="BOTTOM_LEFT",

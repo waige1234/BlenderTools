@@ -522,7 +522,11 @@ def help(tool):
         **({"anisotropy": [1, 2, 4, 8, 16], "probes": "左下起整数像素，最多 32 个",
             "image_size": "纹理宽高各 1 至 65536", "max_pixels": 8388608, "max_triangles": 100000,
             "renders": False, "writes_files": False,
-            "scope": "当前帧视口求值，单网格双面自遮挡。LOD 为足迹估算，不含材质映射和其他对象。"}
+            "scope": "当前帧视口求值，目标双面自遮挡，可另选不透明网格。按深度统计前层像素。",
+            "max_occluders": 32, "extensions": ["REPEAT", "MIRROR", "EXTEND", "CLIP"],
+            "texture": {"slot": 0, "node": "Image Texture", "path": []},
+            "maps": "可选 ao 和 normal，各给 path 与 profile。仅在各向异性为 1 时读图。",
+            "bleed_statuses": ["PASS", "FAIL", "NO_SAMPLES"]}
            if tool == "atlas_projection" else {}),
         "requires": ("Blender 主线程，对象模式，当前视图层网格及 UV 层，透视或正交相机" if tool == "atlas_projection"
                      else "普通 Python，明确图像尺寸与目标层级，可选可信覆盖回执或候选 PNG 绝对路径与回执" if tool == "atlas_spacing"

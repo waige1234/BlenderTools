@@ -2088,7 +2088,9 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
-先用 [相机投影查询](../docs/MAINTENANCE_13.md) `bt.atlas_projection(uid=uid, layer="UVMap", image_size=[2048, 2048], probes=[[0, 0]], lod_padding=0.25, timeout=60)`，查看当前帧求值网格的 `covered_pixels`、`distance_range`、`lod_range` 和探针导数。默认取场景相机，像素左下起算。可选 `anisotropy` 估算受限的椭圆足迹。结果中的 `trilinear_review` 非空时可展开传给同尺寸的 `atlas_spacing` 或 `atlas_mipmaps` 做三线性参照。显卡选层、压缩与跨对象遮挡仍需单独验证。
+[遮挡、材质坐标和串色](../docs/MAINTENANCE_14.md)可用 `bt.atlas_projection(uid=uid, layer="Atlas", image_size=[128,128], occluder_uids=[other_uid], texture={"slot":0, "node":"Atlas"}, timeout=60)`。看 `target_pixels`、`covered_pixels`、`occluders` 和 `texture.steps`。另传 `maps` 用 AO、法线的 RGB8 PNG 和同次烘焙回执，按可见核心像素复核 REPEAT、MIRROR、EXTEND 或 CLIP。先按连续 UV 计算 LOD，再对各层抽头寻址。检查 `bleed.status`，`NO_SAMPLES` 表示没有可用核心点。
+
+先用 [相机投影查询](../docs/MAINTENANCE_13.md) `bt.atlas_projection(uid=uid, layer="UVMap", image_size=[2048, 2048], probes=[[0, 0]], lod_padding=0.25, timeout=60)`，查看当前帧求值网格的 `covered_pixels`、`distance_range`、`lod_range` 和探针导数。默认取场景相机，像素左下起算。可选 `anisotropy` 估算受限的椭圆足迹。结果中的 `trilinear_review` 非空时可展开传给同尺寸的 `atlas_spacing` 或 `atlas_mipmaps` 做三线性参照。未传遮挡列表时仅考虑目标自身。实际显卡选层与压缩仍需单独验证。
 
 [连续 LOD 区间分析](../docs/MAINTENANCE_12.md)在 `atlas_mipmaps` 与 `atlas_spacing` 中配合 `continuous_lod=True, levels=[2.5, 3.25], sample_domain="CONTINUOUS", filters=["TRILINEAR"]` 使用。按整数层与输入层级分段，探针传 `[x, y, lod]`。所有段都通过才可选择。排布预检也可用 `plan_uv_pack(optimize=True, continuous_lod=True, levels=..., max_error=..., ...)` 计算间距。
 
