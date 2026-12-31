@@ -16,11 +16,13 @@ from tools import run_geometry_input_test, run_compositor_test, run_compositor_e
 from tools import run_physics_test, run_tasks_test, run_still_test, run_sequence_test
 from tools import run_bake_execution_test, run_viewport_test
 from tools import run_cache_package_test, run_cache_gaps_test, run_clip_exchange_test, run_fidelity_test
+from tools import run_delivery_workflows
 from tools.coverage_cases import CASES, DEPENDENCIES, BOUNDARIES
 from tools.run_material_test import _background, read, require
 
 
 REVIEWS = {
+    "uv_pack": lambda path: run_delivery_workflows._check(path, "uv_pack"),
     "materials": run_material_test.review, "material_edit": run_material_test.review_edit,
     "texture_edit": run_texture_test.review, "udim_edit": run_udim_test.review,
     "geometry_input_edit": run_geometry_input_test.review, "compositor": run_compositor_test.review,
@@ -89,6 +91,7 @@ def _observations(path, name, host):
 
 # 同一次正常调用必须提供整组依赖，不能从多次不完整的调用拼出。
 INPUTS = {
+    "plan_uv_pack": {"object_uids", "layer"},
     "plan_viewport": {"view_id", "mode"},
     "plan_bake_execution": {"object_uid", "uv_layer", "output_dir"},
     "plan_render_still": {"scene_uid", "output_dir"},

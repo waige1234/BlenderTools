@@ -150,7 +150,8 @@ def create(record, plan):
     fmt.file_format, fmt.color_mode, fmt.color_depth = "PNG", "RGB", "8"
     images = {}
     for row in checked(plan["report"]["images"]):
-        image = copies._own(record, "images", bpy.data.images.new("BT_Data", *row["size"], alpha=False))
+        image = copies._own(record, "images", bpy.data.images.new(
+            "BT_Data", *row["size"], alpha=bool(record.get("atlas_member"))))
         image.colorspace_settings.name = "Non-Color"
         images[row["uid"]] = image
 
@@ -164,9 +165,16 @@ def create(record, plan):
             mesh = copies._own(record, "meshes", obj.data.copy())
         if uid == record["uid"]:
             for slot in checked(plan["report"]["slots"]["items"]):
-                mat = copies._own(record, "materials", bpy.data.materials.new("BT_Projection"))
-                tree = mat.node_tree
-                node = tree.nodes.new("ShaderNodeTexImage")
+                if record.get("atlas_member") and not record["sources"]:
+                    original_mat = obj.material_slots[slot["index"]].material
+                    mat = copies._own(record, "materials", original_mat.copy())
+                    tree = mat.node_tree
+                    state._require(mat != original_mat and tree != original_mat.node_tree, "CHANGE_MISMATCH")
+                    node = tree.nodes[slot["node"]]
+                else:
+                    mat = copies._own(record, "materials", bpy.data.materials.new("BT_Projection"))
+                    tree = mat.node_tree
+                    node = tree.nodes.new("ShaderNodeTexImage")
                 node.image = images[slot["image_uid"]]
                 tree.nodes.active = node
                 mesh.materials[slot["index"]] = mat

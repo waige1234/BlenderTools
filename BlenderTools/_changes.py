@@ -10,7 +10,7 @@ from ._plans import PLANNERS, _base, _modifier_id, _restore_active, active, dige
 from ._queries import _invalid
 from . import _constraint_edit, _curve_edit, _mesh_edit, _pose_edit, _sculpt_edit, _shape_edit, _weight_edit
 from ._repair import MeshPlan
-from . import _bevel_edges
+from . import _bevel_edges, _uv_pack
 from . import _compositor_edit, _geometry_input_edit, _material_edit
 from . import _keyframe_edit, _nla_edit, _support_edit, _transfer
 
@@ -202,6 +202,8 @@ def _execute(run, supplied, keep):
         return _sculpt_edit.execute(run, supplied, keep, _pending)
     if isinstance(run, _curve_edit.CurvePlan):
         return _curve_edit.execute(run, supplied, keep, _pending)
+    if isinstance(run, _uv_pack.UVPackPlan):
+        return _uv_pack.execute(run, supplied, keep, _pending)
     if isinstance(run, _bevel_edges.EdgeBevelPlan):
         return _bevel_edges.execute(run, supplied, keep, _pending, _configure)
     if isinstance(run, MeshPlan):
@@ -270,6 +272,7 @@ def model(*, plan, keep=False):
     protected_verified 和 pose_changed。恢复前请保留原动作，即使其使用者为零。
     NLA 只调整指定条带。selected 是条带设置，channels 是混合读数，pose_changed 比较当前帧世界变换。
     跨角色传递在目标动作副本上替换映射曲线。保留两个原动作，恢复前保持源角色、目标及其他绑定不变。
+    UV_PACK 在独立网格副本上排布，整组共用一个恢复凭据。检查 evaluated_after 的实际跨对象重叠。
     材质编辑仅在目标对象槽绑定路径副本。贴图编辑另建独立打包图像，使用 restore_model 撤销。
     合成连接调整会新建隔离目录，切换当前场景的树与主图路径。不渲染，恢复时保留已有文件。
     几何节点调整只改目标修改器输入，另看 applied、attributes_changed 与 protected_verified。
@@ -300,7 +303,9 @@ def restore_model(*, token):
                 raise QueryError("UNKNOWN_RECOVERY", "恢复凭据不存在或已使用")
             check_time()
             record = _pending[token]
-            if record.get("kind") == "edge_bevel":
+            if record.get("kind") == "uv_pack":
+                baseline = _uv_pack.restore(record)
+            elif record.get("kind") == "edge_bevel":
                 baseline = _bevel_edges.restore(record)
             elif record.get("kind") == "compositor":
                 baseline = _compositor_edit.restore(record)
@@ -345,7 +350,11 @@ def restore_model(*, token):
             else:
                 baseline = _undo(record)
             del _pending[token]
-            result = {"restored": True, "uid": record["spec"]["uid"], "baseline": baseline}
+            result = {"restored": True, "baseline": baseline}
+            if record.get("kind") == "uv_pack":
+                result["object_uids"] = list(record["spec"]["object_uids"])
+            else:
+                result["uid"] = record["spec"]["uid"]
             if record.get("restore_interrupted"):
                 result["restore_interrupted"] = True
             return result

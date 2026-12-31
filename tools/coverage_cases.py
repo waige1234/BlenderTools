@@ -4,6 +4,7 @@
 CASES = {
     "modeling": "plan_move plan_boolean model restore_model",
     "uv": "plan_uv_transform",
+    "uv_pack": "plan_uv_pack",
     "shape": "plan_shape_edit",
     "constraint_edit": "plan_constraint_edit",
     "keyframe_edit": "plan_keyframe_edit",

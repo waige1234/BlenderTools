@@ -8,6 +8,8 @@ Tested on Windows with Blender 5.1.2 and, for offline discovery, Python 3.12.3. 
 
 For asset delivery, use `delivery_check` to compare original and evaluated triangle counts across an explicit object list. You can also [bevel specific edges](EDGE_BEVEL.md), [check UV island overlaps](UV_OVERLAPS.md) and [bake tangent normals or AO from high to low](BAKE_PROJECTION.md). The [worked example](MAINTENANCE_02.md) includes FBX and GLB reimport checks. These detailed guides are in Chinese.
 
+For [shared texture atlases](MAINTENANCE_04.md), use `plan_uv_pack` to move whole UV islands across objects. Islands with pinned corners and both sides of an allowed overlap stay in place. Use `plan_bake_execution(object_uids=..., ...)` for a single output PNG. Baking requires an exclusive writer per pixel, including regions allowed to overlap during layout. For selected edges, an integer `stack_position` inserts the bevel at that index after verifying how the preceding modifiers carry edge weights.
+
 When using existing modifiers, see the [evaluated geometry workflow](MAINTENANCE_03.md). Set `stack_position="FIRST"` to bevel original edges before a supported stack. Pass `object_uids` to `uv_overlaps` to check a shared atlas, and `geometry_source="EVALUATED"` to `plan_bake_execution` to project normals or AO from the evaluated meshes in an isolated background process.
 
 ## Try it on a factory cube

@@ -1,5 +1,6 @@
 """离线复核新增声明、旧默认值与跨步骤验收门槛。"""
 
+from hashlib import sha256
 import inspect
 import json
 from pathlib import Path
@@ -28,6 +29,19 @@ class WorkflowHelpTests(unittest.TestCase):
         args = inspect.signature(bt.plan_bake_execution).parameters
         self.assertEqual((args["bake_type"].default, args["geometry_source"].default), ("EMIT", "ORIGINAL"))
 
+    def test_atlas_routes(self):
+        info = bt.help("plan_uv_pack")
+        self.assertTrue(info["read_only"] and info["batch"])
+        self.assertEqual((info["execute"], info["restore"]), ("model", "restore_model"))
+        self.assertEqual(info["object_uid_count"], [2, 100])
+        self.assertIn("error.details.recovery", info["recovery_notes"])
+        self.assertIn("PINNED_ISLANDS", info["protect"])
+        self.assertIn("ALLOWED_PAIRS", info["protect"])
+        self.assertIn("stack_index_range", bt.help("plan_bevel"))
+        bake = bt.help("plan_bake_execution")
+        self.assertIn("object_uids", bake["signature"])
+        self.assertEqual(bake["atlas_target_count"], [2, 16])
+
     def test_overlap_modes(self):
         info = bt.help("uv_overlaps")
         self.assertTrue(info["read_only"] and info["batch"])
@@ -39,6 +53,28 @@ class WorkflowHelpTests(unittest.TestCase):
         self.assertEqual(info["cross_object_default_fields"], info["fields"])
         info["cross_object_sources"].clear()
         self.assertEqual(len(bt.help("uv_overlaps")["cross_object_sources"]), 2)
+
+
+class AtlasReviewTests(unittest.TestCase):
+    def test_recheck_uses_bottom_left_coordinates_and_file_hash(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/"atlas.png").write_bytes(b"fixture")
+            raw = bytearray(32*32*3)
+            samples = [dict(x=2, y=0, rgb=[84, 128, 241]), dict(x=12, y=31, rgb=[171, 128, 241])]
+            for i, sample in zip((31*32+2, 12), samples):
+                raw[i*3:i*3+3] = bytes(sample["rgb"])
+            report = dict(samples=samples, sha256=sha256(b"fixture").hexdigest(),
+                          cross=[["FAIL"]*2, ["PASS"]*2, ["FAIL"]*2])
+            with patch.object(workflows, "decode", return_value=raw):
+                workflows._verify_atlas(root, report)
+                with self.assertRaises(RuntimeError):
+                    workflows._verify_atlas(root, dict(report, sha256="changed"))
+                with self.assertRaises(RuntimeError):
+                    workflows._verify_atlas(root, dict(report, cross=[["FAIL"]*2]*3))
+                raw[12*3] = 128
+                with self.assertRaises(RuntimeError):
+                    workflows._verify_atlas(root, report)
 
 
 class PipelineReviewTests(unittest.TestCase):

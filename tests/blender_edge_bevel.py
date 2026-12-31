@@ -52,7 +52,7 @@ def studio(scene, source):
 
 
 def frame(scene, name):
-    p = success(bt.plan_render_still(scene_uid=scene.session_uid, output_dir=str(root/name)))
+    p = success(bt.plan_render_still(scene_uid=scene.session_uid, output_dir=str(root/name), timeout=120))
     check(p["ready"], p)
     check(success(bt.render_still(plan=p, timeout=120))["restored"], name)
     image = bpy.data.images.load(str(root/name/"main.png"), check_existing=False)

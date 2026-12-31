@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import BlenderTools as bt
-from BlenderTools import _bevel_edges as edges, _changes, _plans
+from BlenderTools import _bevel_edges as edges, _bevel_prefix as prefix, _changes, _plans
 from BlenderTools._core import QueryError
 
 
@@ -55,13 +55,50 @@ class EdgeBevelTests(unittest.TestCase):
         self.assertEqual(edges._attribute(mesh), "BT Bevel Edge.002")
 
     def test_first_is_explicit(self):
-        for value, selection in (("FIRST", None), ("LAST", [0]), (1, [0]), (False, [1]), ([], [0])):
+        for value, selection in (("FIRST", None), ("LAST", [0]), (-1, [0]), (1.0, [0]), (False, [1]), ([], [0])):
             reply = bt.plan_bevel(uid=1, width=0.1, stack_position=value, edge_indices=selection)
             self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
         plan = _plans.plan_bevel(uid=1, width=0.1, edge_indices=[1], stack_position="FIRST")
         rebuilt, _ = _changes._rebuild({"args": plan.spec})
         self.assertEqual(rebuilt.spec["stack_position"], "FIRST")
         self.assertNotIn("stack_position", _plans.plan_bevel(uid=1, width=0.1, edge_indices=[0]).spec)
+
+    def test_position_and_prefix_guards(self):
+        for position in (0, 1, 2):
+            plan = _plans.plan_bevel(uid=1, width=0.1, edge_indices=[1], stack_position=position)
+            rebuilt, _ = _changes._rebuild({"args": plan.spec})
+            self.assertEqual(rebuilt.spec["stack_position"], position)
+        array = SimpleNamespace(type="ARRAY", show_render=True, show_viewport=True,
+                                fit_type="FIXED_COUNT", count=3, use_merge_vertices=False)
+        mirror = SimpleNamespace(type="MIRROR", show_render=True, show_viewport=True,
+                                 use_mirror_merge=False, use_axis=(True, True, False),
+                                 use_bisect_axis=(False, False, False))
+        sub = SimpleNamespace(type="SUBSURF", show_render=True, show_viewport=True)
+        mods = [array, mirror, sub]
+        with self.assertRaises(QueryError) as failure:
+            prefix.assess(mods, 4, 1)
+        self.assertEqual(failure.exception.code, "INDEX_OUT_OF_RANGE")
+        self.assertEqual(prefix.assess(mods, 2, 2)[0]["expected_weighted_edges"], 24)
+        self.assertEqual(prefix.assess(mods, 3, 2)[1], ["PREFIX_TOPOLOGY"])
+        array.use_merge_vertices = True
+        mirror.use_bisect_axis = (True, False, False)
+        sub.show_render = False
+        self.assertEqual(prefix.assess(mods, 3, 2)[1],
+                         ["PREFIX_ARRAY", "PREFIX_MIRROR", "PREFIX_VISIBILITY_MISMATCH"])
+
+    def test_prefix_verifies_endpoints_even_if_edge_order_changes(self):
+        data = SimpleNamespace(points=[(0, 0), (1, 0), (1, 1)], edges=[(0, 1), (1, 2)])
+        values = [SimpleNamespace(value=w) for w in (0, 1, 1, 0)]
+        layer = SimpleNamespace(domain="EDGE", data_type="FLOAT", data=values)
+        mesh = SimpleNamespace(vertices=[SimpleNamespace(co=p) for p in data.points*2],
+                               edges=[SimpleNamespace(index=i, vertices=e) for i, e in
+                                      enumerate(((1, 2), (0, 1), (4, 3), (5, 4)))], attributes={"weights": layer})
+        info = dict(copies=2, expected_weighted_edges=2)
+        self.assertTrue(prefix._read(mesh, data, {0}, "weights", info)["verified"])
+        values[0].value, values[1].value = 1, 0
+        with self.assertRaises(QueryError) as failure:
+            prefix._read(mesh, data, {0}, "weights", info)
+        self.assertEqual(failure.exception.code, "PREFIX_MISMATCH")
 
     def test_stack_inputs_and_render_policy(self):
         sub = SimpleNamespace(type="SUBSURF", levels=1, render_levels=2, use_adaptive_subdivision=False,

@@ -2082,9 +2082,11 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 逐项检查 `ok`。成功计划的 `data` 中有目标和原网格 UID、共享者（最多 10 个及总数）、形态键与顶点组数量、`change`、求值基线 `before` 和校验用 `guard`。指定的本地目标须可编辑、位于当前视图层且处于对象模式。保留已有网格、形态键和顶点组。检查常见布尔反向依赖、同名、固定末尾及原位移动。栈序的宿主限制还需由实际预演核实。
 
-`plan_bevel` 默认全边。显式指定 `edge_indices` 时使用原始网格边序号，在独立网格副本上添加专用边权重。默认要求空栈。已有静态修改器时可传 `stack_position="FIRST"`，先倒角再由原有栈继续求值。详见[选边倒角](../docs/EDGE_BEVEL.md)。
+`plan_bevel` 默认全边。显式指定 `edge_indices` 时使用原始网格边序号，在独立网格副本上添加专用边权重。默认要求空栈。已有静态修改器时可传 `stack_position="FIRST"`，先倒角再由原有栈继续求值。也可传从 0 到当前修改器总数的整数位置，原边索引始终取自原始网格。执行时核验前置修改器各份几何的边权重。详见[选边倒角](../docs/EDGE_BEVEL.md)。
 
 在对象模式用 `bt.delivery_check(object_uids=ids, max_triangles=budget)` 对比原始和求值几何，排查倒角后才出现的短边、退化面。详见[按交付清单复核及导出复读](../docs/MAINTENANCE_02.md)。
+
+多个对象要共用一张图时，先用 [`plan_uv_pack`](../docs/UV_PACK.md) 规划同名 UV 层，`model(keep=True, plan=...)` 在独立副本排布。对当前结果重新做 [`plan_bake_execution`](../docs/ATLAS_BAKE.md) 预检，传 `object_uids`。烘焙要求分区互斥。恢复时先完成烘焙收尾，再用同一个 `restore_model` 凭据撤回整组排布。见[第四轮实测](../docs/MAINTENANCE_04.md)。
 
 把三项组合使用时请参阅[第三轮维护实测](../docs/MAINTENANCE_03.md)，其中有跨对象图集检查、原始边与求值几何的区别，以及保留修改、烘焙和恢复的次序。
 

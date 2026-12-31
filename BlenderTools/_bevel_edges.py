@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from math import dist
 
+from . import _bevel_prefix
 from ._core import QueryError, checked, recovery_scope
 from ._data_edit import DataEdit, context_id, identity, owners
 from ._mesh_data import snapshot
@@ -59,16 +60,20 @@ class EdgeBevelPlan:
         data = snapshot(mesh)
         selected = spec["edge_indices"]
         bad, minimum = _edge_stats(mesh, data, selected)
-        first = spec.get("stack_position") == "FIRST"
-        reasons = _blockers(bpy, obj, data, first)
-        if first:
+        position = spec.get("stack_position")
+        reasons = _blockers(bpy, obj, data, position is not None)
+        if position is not None:
             warnings = plan["render_warnings"] = []
             for reason in static_stack_blockers(obj, require_render_match=True):
                 if reason in {"MODIFIER_VISIBILITY_MISMATCH", "SUBDIVISION_LEVEL_MISMATCH"}:
                     warnings.append(reason)
                 else:
                     reasons.append(reason)
-            plan["change"].update(stack_position="FIRST", to_index=0)
+            index = 0 if position == "FIRST" else position
+            if type(position) is int:
+                plan["prefix"], blocked = _bevel_prefix.assess(obj.modifiers, index, len(selected))
+                reasons.extend(blocked)
+            plan["change"].update(stack_position=position, to_index=index)
         elif obj.modifiers:
             reasons.append("EXISTING_MODIFIERS")
         if bad:
@@ -81,7 +86,7 @@ class EdgeBevelPlan:
         record = dict(kind="edge_bevel", spec=spec, before=plan["before"],
                       context=context_id(bpy, scene, layer, obj), source=identity(mesh),
                       source_id=data.signature(), owners=owners(bpy, mesh), users=mesh.users)
-        if first:
+        if position is not None:
             record.update(original=stack(obj), active=active(obj))
         plan["change"].update(limit_method="WEIGHT", edge_weight=name, edge_count=len(selected))
         plan.update(scope="EDGES", index_basis="MESH", source="ORIGINAL", ready=not reasons,
@@ -100,14 +105,18 @@ def _created_index(record, obj):
     return index
 
 
-def _insert_first(record, obj):
+def _insert_at(record, obj, position):
     index = _created_index(record, obj)
-    if index:
-        obj.modifiers.move(index, 0)
-    if _created_index(record, obj) != 0:
-        raise QueryError("CHANGE_MISMATCH", "无法把局部倒角置于原栈之前")
+    if index != position:
+        obj.modifiers.move(index, position)
+    if _created_index(record, obj) != position:
+        raise QueryError("CHANGE_MISMATCH", "无法把局部倒角放在指定位置")
     if record["original"]:
         _restore_active(obj, record["active"])
+
+
+def _insert_first(record, obj):
+    _insert_at(record, obj, 0)
 
 
 class _EdgeEdit(DataEdit):
@@ -152,16 +161,26 @@ def execute(request, supplied, keep, pending, configure):
     spec = record["spec"]
     name = plan["change"]["edge_weight"]
     selected = set(spec["edge_indices"])
+    index = plan["change"]["to_index"]
+    details = dict(scope="EDGES", edge_count=len(selected), edge_weight=name)
 
     def prepare(copy):
         values = tuple(float(i in selected) for i in checked(range(len(data.edges))))
         signature = _prepare(copy, data, name, values)
-        details = dict(scope="EDGES", edge_count=len(selected), edge_weight=name)
         if "original" in record:
-            details.update(stack_position="FIRST", downstream_count=len(record["original"]))
+            details.update(stack_position=spec["stack_position"], downstream_count=len(record["original"])-index)
         return signature, details
 
     def attach(obj, copy):
+        if "prefix" in plan:
+            if index:
+                bpy, scene, layer, _, _ = resolve(spec)
+                details["prefix"] = _bevel_prefix.verify(bpy, scene, layer, obj, copy, data, selected,
+                                                         name, plan["prefix"])
+                _EDIT._check(record, False)
+            else:
+                details["prefix"] = dict(plan["prefix"], verified=True, weighted_edges=len(selected),
+                                         edges=len(data.edges))
         with recovery_scope():
             obj.data = copy
             bpy, scene, layer, current, _ = resolve(spec)
@@ -175,7 +194,9 @@ def execute(request, supplied, keep, pending, configure):
                 mod.edge_weight = name
                 if mod.name != spec["name"] or mod.limit_method != "WEIGHT" or mod.edge_weight != name:
                     raise QueryError("CHANGE_MISMATCH", "局部倒角的权重引用或名称错误")
-                if "original" in record:
+                if index:
+                    _insert_at(record, obj, index)
+                elif "original" in record:
                     _insert_first(record, obj)
             finally:
                 bpy, scene, layer, current, _ = resolve(spec)

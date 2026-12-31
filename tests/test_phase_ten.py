@@ -18,7 +18,7 @@ class Coverage(unittest.TestCase):
         examples = dict(blocked_plans=["plan_weld"])
         self.base = dict(examples=examples, declarations=summary, tools={})
         stages = dict(baseline=dict(examples=examples))
-        self.full = dict(errors=[], status="PASS", read_results=109, declarations=summary, stages=stages, tools={})
+        self.full = dict(errors=[], status="PASS", read_results=110, declarations=summary, stages=stages, tools={})
         self.ready = dict(plans={"plan_weld": dict(ready=1, blocked=2)})
         for name in self.entries:
             if name in spec:
@@ -36,9 +36,10 @@ class Coverage(unittest.TestCase):
 
     def test_workflows(self):
         rows = self.combine()
-        self.assertEqual(len(rows), 131)
-        self.assertEqual(sum(bool(row.get("declared")) for row in rows.values()), 30)
-        self.assertEqual(sum(row.get("workflow") is not None for row in rows.values()), 30)
+        self.assertEqual(len(rows), 132)
+        self.assertEqual(sum(bool(row.get("declared")) for row in rows.values()), 31)
+        self.assertEqual(sum(row.get("workflow") is not None for row in rows.values()), 31)
+        self.assertEqual(rows["plan_uv_pack"]["restore"], "restore_model")
         self.assertEqual(rows["plan_weld"]["workflow"], "model")
         self.assertEqual(rows["plan_weld"]["declared"], "model")
         self.assertEqual(rows["plan_weld"]["restore"], "restore_model")

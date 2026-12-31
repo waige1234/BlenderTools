@@ -21,10 +21,19 @@ class CoverageTests(unittest.TestCase):
     def test_scope(self):
         tools = suite.requirements(self.entries)
         self.assertEqual([sum(v["kind"] == k for v in tools.values())
-                          for k in ("query", "template", "write")], [28, 9, 22])
+                          for k in ("query", "template", "write")], [29, 9, 22])
         self.assertEqual({k for k, v in tools.items() if "protection" in v}, set(suite.audit.bt.WRITES))
-        self.assertEqual(set(suite.INPUTS) | {"cache_package", "plan_cache_repair", "plan_cache_playback",
+        self.assertEqual(tools["plan_uv_pack"], dict(kind="query", case="uv_pack"))
+        self.assertEqual(set(suite.INPUTS) - {"plan_uv_pack"} | {"cache_package", "plan_cache_repair", "plan_cache_playback",
                                             "plan_clip_conform"}, set(suite.DEPENDENCIES))
+
+    def test_pack_needs_a_positive_multi_object_example(self):
+        name = "plan_uv_pack"
+        for args in (["object_uids"], ["layer"]):
+            with self.assertRaises(RuntimeError):
+                suite.check_calls("uv_pack", [row(name, ready=True, args=args)])
+        evidence = suite.check_calls("uv_pack", [row(name, ready=True, args=["layer", "object_uids"])])
+        self.assertEqual(evidence[name]["positive"], 1)
 
     def test_coverage_drift(self):
         with patch.dict(suite.CASES, extra="plan_move"), self.assertRaises(RuntimeError):

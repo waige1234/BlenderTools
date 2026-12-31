@@ -31,7 +31,7 @@ def _object_ids(ids, name, uid, source):
     return tuple(ids)
 
 
-def _allow_pairs(pairs, object_uids=None):
+def _allow_pairs(pairs, object_uids=None, *, allow_within=False):
     if type(pairs) not in (tuple, list) or len(pairs) > _MAX_PAIRS:
         _invalid("allow_pairs", "需要不超过 50000 个岛对")
     owners = set(object_uids) if object_uids is not None else None
@@ -51,7 +51,7 @@ def _allow_pairs(pairs, object_uids=None):
         if type(pair) not in (tuple, list) or len(pair) != 2:
             _invalid("allow_pairs", "每对需要两个岛")
         key = tuple(sorted(endpoint(value) for value in pair))
-        if key[0] == key[1] or (owners is not None and key[0][0] == key[1][0]):
+        if key[0] == key[1] or (owners is not None and not allow_within and key[0][0] == key[1][0]):
             _invalid("allow_pairs", "不能重复指定同一个岛或在跨对象检查中允许同对象岛对")
         if key in allowed:
             _invalid("allow_pairs", "岛对重复")
@@ -251,8 +251,8 @@ def _entries(bpy, scene, view_layer, ids, source, layer):
         yield row, geo
 
 
-def _cross_report(entries, context, allowed, offset, limit):
-    # 一份预算覆盖所有对象。只跨对象比较，岛号与见证面号保留各自网格的编号。
+def _cross_report(entries, context, allowed, offset, limit, *, include_within=False):
+    # 一份预算覆盖所有对象。排布时连同各网格内部一起检查。
     budget = [_MAX_WORK]
     rows, parts, invalid = [], [], []
     hits = {}
@@ -285,9 +285,9 @@ def _cross_report(entries, context, allowed, offset, limit):
                          ids=[list(i) for i in sorted(missing)[:limit]])
     exhausted = budget[0] < 0
     nonempty = sum(bool(r["island_count"]) for r in rows)
-    if nonempty >= 2 and not exhausted:
+    if (nonempty >= 2 or include_within) and not exhausted:
         try:
-            _scan(_combine(parts), hits, budget, cross=True)
+            _scan(_combine(parts), hits, budget, cross=not include_within)
         except _Exhausted:
             exhausted = True
     layers = {r["layer"] for r in rows}
@@ -296,7 +296,7 @@ def _cross_report(entries, context, allowed, offset, limit):
     context.update(objects=rows)
     count = sum(r["island_count"] for r in rows) if all(r["island_count"] is not None for r in rows) else None
     result = _page(hits, allowed, offset, limit, count, invalid, exhausted, context=context,
-                   cross=True, incomplete=any(row["issues"] for row in rows), empty=nonempty < 2)
+                   cross=True, incomplete=any(row["issues"] for row in rows), empty=nonempty < 2 and not include_within)
     return {**context, **result}
 
 

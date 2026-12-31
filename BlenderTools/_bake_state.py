@@ -105,9 +105,9 @@ def selection():
     return [_uid(layer.objects.active), sorted(_uid(x) for x in checked(bpy.context.selected_objects))]
 
 
-def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None, interactive=False,
+def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames=None, interactive=False,
                         bake_type="EMIT", source_uids=None, cage_extrusion=0., max_ray_distance=0.,
-                        geometry_source="ORIGINAL"):
+                        geometry_source="ORIGINAL", object_uids=None):
     """先做 plan_bake，再核对源图缓冲、磁盘或打包内容、材质树、UV、几何与设备。只读，不预留输出。
 
     默认独立未保存后台。interactive=True 仅用于独立工厂窗口的原生异步任务，须调用 finish_bake。
@@ -116,7 +116,22 @@ def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None
     为非负 BU，max_ray_distance=0 不限距离。高模仅取几何。命中和遮蔽质量须另核对。
     默认 ORIGINAL 禁止修改器。仅投射可显式用 EVALUATED，在当前帧冻结高低模的视口网格。
     限视口和渲染设置一致的静态局部栈。检查求值 UV、岛间重叠和材质归属，拒绝实例。
+
+    图集用 object_uids 代替 object_uid。后台 2 至 16 个低模共用同一目标图与同名 UV 层，
+    首项活动，仅选首项或全选清单。支持共用高模的 NORMAL、AO，或原始网格常量发光 EMIT。
+    输出单张 RGB8 PNG，拒绝越界、岛间及跨对象重叠。未检查岛内自重叠。
     """
+    options = dict(object_uid=object_uid, output_dir=output_dir, uv_layer=uv_layer, filenames=filenames,
+                   interactive=interactive, bake_type=bake_type, source_uids=source_uids,
+                   cage_extrusion=cage_extrusion, max_ray_distance=max_ray_distance, geometry_source=geometry_source)
+    if object_uids is not None:
+        from . import _atlas_plan
+        return _atlas_plan.plan(object_uids=object_uids, **options)
+    return _single_plan(**options)
+
+
+def _single_plan(*, object_uid, output_dir, uv_layer, filenames, interactive, bake_type, source_uids,
+                 cage_extrusion, max_ray_distance, geometry_source, atlas_member=False):
     _text("output_dir", output_dir)
     if type(interactive) is not bool:
         _invalid("interactive", "需要布尔值")
@@ -134,6 +149,9 @@ def plan_bake_execution(*, object_uid, output_dir, uv_layer=None, filenames=None
         info = inspect()
         bpy, scene, _ = _host()
         blockers = set(info["blockers"])
+        if atlas_member:
+            # 图集按清单一次性核准活动对象与选区，不逐件切换。
+            blockers.discard("ACTIVE_SELECTION")
         if projection:
             _projection.describe(info, args, blockers)
         if bpy.data.filepath or bpy.app.background == interactive:

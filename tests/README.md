@@ -697,6 +697,15 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第四轮维护复测
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --atlas --blender blender.exe ./atlas-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./atlas-evidence
+```
+
+`--atlas` 单独启动五个工厂后台，依次检查倒角位置、整组 UV 排布、三种贴图、视口与渲染依赖图和完整的排布烘焙流程。使用尚不存在的输出目录。渲染测量仅在该测试进程内注册只读回调，完成后移除。用 `--review` 可以在没有 Blender 的环境复读 [第四轮](../docs/MAINTENANCE_04.md) 的回执与图像。第二轮默认入口和第三轮 `--extended` 范围不变。
+
 ## 第三轮维护复测
 
 在仓库根目录执行以下命令。请把 `blender.exe` 替换为可信程序的完整路径，最后一个参数指定父目录已存在的新目录。第一组进程执行第二轮的四项回归。随后分别运行 `blender_edge_bevel_stack.py`、`blender_uv_overlap_cross.py`、`blender_projection_modifiers.py` 和 `blender_delivery_pipeline.py`。

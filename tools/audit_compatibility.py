@@ -24,7 +24,7 @@ def digest(value):
 REPORTS = {"plan_"+k for k in ("retarget", "animation_export", "export", "bake",
                                "cache_impact", "cache_invalidation", "cache_playback")}
 MODEL = {"plan_"+k for k in (
-    "move boolean bevel single_user weld uv_transform material_edit texture_edit udim_edit "
+    "move boolean bevel single_user weld uv_transform uv_pack material_edit texture_edit udim_edit "
     "compositor_edit geometry_input_edit curve_edit sculpt_edit weight_edit shape_edit pose_edit "
     "constraint_edit keyframe_edit nla_edit retarget_transfer support_edit adaptive_support support_ik"
 ).split()}
@@ -137,7 +137,7 @@ EXPECTED = {
         "compositor_sockets simulation_result plan_bake material_dependencies plan_animation_export "
         "material_slots material_users texture_dependencies udim_tiles shader_instances shader_nodes "
         "shader_sockets pose_dependencies constraint_dependencies plan_move plan_boolean plan_bevel "
-        "plan_single_user plan_weld plan_uv_transform plan_material_edit plan_texture_edit plan_udim_edit "
+        "plan_single_user plan_weld plan_uv_transform plan_uv_pack plan_material_edit plan_texture_edit plan_udim_edit "
         "plan_geometry_input_edit plan_curve_edit plan_sculpt_edit plan_weight_edit plan_shape_edit "
         "plan_pose_edit plan_constraint_edit plan_keyframe_edit plan_nla_edit plan_retarget_transfer "
         "plan_support_edit plan_adaptive_support plan_support_ik plan_retarget retarget_motion"),

@@ -38,6 +38,7 @@ from ._sequence_plan import plan_render_sequence
 from ._sequence import render_sequence, restore_sequence
 from ._still import plan_render_still, render_still, restore_still
 from ._repair import MESH_PLANNERS
+from ._uv_pack import plan_uv_pack
 from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
 from ._curve_edit import plan_curve_edit
 from ._sculpt import SCULPT_FIELDS, sculpt
@@ -138,6 +139,7 @@ QUERIES.update(shape_keys=shape_keys, shape_drivers=shape_drivers)
 FIELDS.update(shape_keys=SHAPE_FIELDS, shape_drivers=DRIVER_FIELDS)
 DEFAULT_FIELDS.update(shape_keys=SHAPE_DEFAULT_FIELDS, shape_drivers=DRIVER_DEFAULT_FIELDS)
 PLANNERS.update(MESH_PLANNERS)
+PLANNERS["plan_uv_pack"] = plan_uv_pack
 PLANNERS["plan_material_edit"] = plan_material_edit
 PLANNERS["plan_texture_edit"] = plan_texture_edit
 PLANNERS["plan_udim_edit"] = plan_udim_edit
@@ -346,6 +348,7 @@ _EXAMPLES = {
     "plan_bevel": {"uid": 1, "width": 0.1, "segments": 2},
     "plan_single_user": {"uid": 1},
     "plan_weld": {"uid": 1, "epsilon": 1e-6, "limit": 5},
+    "plan_uv_pack": {"object_uids": [1, 2], "layer": "UVMap"},
     "plan_uv_transform": {"uid": 1, "layer": "UVMap", "islands": [0], "translate": [1, 0]},
     "model": {"plan": "<plan_* 返回的 data 字典>", "keep": False},
     "restore_model": {"token": "<model 保留时返回的 recovery>"},
@@ -390,6 +393,11 @@ _PLAN_ROUTES = dict.fromkeys(PLANNERS, (
     "默认临时写入后恢复，可能标脏文件。keep=True 保留修改，恢复不重置脏标记。",
 ))
 _PLAN_ROUTES.update(
+    plan_uv_pack=(
+        "model", "restore_model", "token", "data.recovery",
+        "默认预览整组后恢复，可能标脏文件。keep=True 保留副本。若预览恢复中断且返回 "
+        "error.details.recovery，保留现场并用该凭据恢复整组。",
+    ),
     plan_clip_exchange=(
         "export_clips", "restore_exchange", "receipt", "data.receipt",
         "另传新目录绝对路径 output。默认核验后清理。keep=True 保留文件，凭完整回执清理整包。",
@@ -533,14 +541,18 @@ def help(tool):
            if tool == "delivery_check" else {}),
         **({"static_modifier_types": sorted(_STATIC_INPUTS)}
            if tool in ("plan_bevel", "plan_bake_execution") else {}),
-        **({"edge_index_source": "ORIGINAL", "max_edge_indices": 4096, "stack_positions": ["FIRST"]}
+        **({"edge_index_source": "ORIGINAL", "max_edge_indices": 4096, "stack_positions": ["FIRST"],
+            "stack_index_range": "0..len(modifiers)，插入前须能验证原边权重传递"}
            if tool == "plan_bevel" else {}),
+        **({"object_uid_count": [2, 100], "max_allow_pairs": 100, "sources": ["ORIGINAL"],
+            "protect": ["PINNED_ISLANDS", "ALLOWED_PAIRS"], "writes_files": False}
+           if tool == "plan_uv_pack" else {}),
         **({"cross_object_sources": ["ORIGINAL", "EVALUATED"], "object_uid_count": [2, 100],
             "cross_object_scope": "CROSS_OBJECTS", "cross_object_default_fields": list(OVERLAP_FIELDS),
             "writes_files": False}
            if tool == "uv_overlaps" else {}),
         **({"bake_types": ["EMIT", "NORMAL", "AO"], "max_projection_sources": 32,
-            "projection_geometry_sources": ["ORIGINAL", "EVALUATED"],
+            "projection_geometry_sources": ["ORIGINAL", "EVALUATED"], "atlas_target_count": [2, 16],
             "evaluated_bake_types": ["NORMAL", "AO"]}
            if tool == "plan_bake_execution" else {}),
         **({"sources": list(SOURCES)} if tool in ("mesh", "topology", "uv", "uv_islands", "uv_overlaps") else {}),
@@ -632,7 +644,7 @@ def help(tool):
             "writes_files": False} if tool == "plan_export" else {}),
         **({"limit": [1, 100]} if tool in FIELDS or tool in (
             "plan_export", "material_dependencies", "plan_animation_export",
-            "plan_weld", "plan_uv_transform", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
+            "plan_weld", "plan_uv_transform", "plan_uv_pack", "plan_sculpt_edit", "plan_weight_edit", "plan_shape_edit",
             "plan_pose_edit", "plan_constraint_edit", "plan_keyframe_edit", "plan_nla_edit",
             "nla_time", "nla_contributions", "plan_retarget", "plan_retarget_transfer", "plan_support_edit",
             "plan_adaptive_support", "plan_support_ik") else {}),

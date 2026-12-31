@@ -340,7 +340,8 @@ def plan_bevel(*, uid, width, segments=2, name="BT Bevel", edge_indices=None, st
     """只读预检。默认全边倒角，width 为局部 BU 偏移，segments 为 1 至 1000。
 
     传 edge_indices 指定 1 至 4096 条原始网格零基边序号，默认要求空栈及可独立复制的网格。
-    已有静态修改器时显式传 stack_position="FIRST"，在原栈前倒角，后续修改器仍会影响结果。
+    指定 stack_position="FIRST" 或 0 至原栈长度的整数可选择插入位置，末位表示追加。
+    前置仅支持固定份数的无合并阵列、无合并无切割镜像、置换和加权法向。model 核验权重传播。
     不支持外部输入、修改器动画、自适应细分等。检查 blockers 与 render_warnings。
     局部倒角要求 ready=True，model 在独立副本上新增边权重和可编辑的 WEIGHT 修改器。
     使用 OFFSET、EDGES 和重叠限制，实际宽度可能受邻边长度约束。
@@ -355,8 +356,9 @@ def plan_bevel(*, uid, width, segments=2, name="BT Bevel", edge_indices=None, st
         _invalid("segments", "segments 须为 1 至 1000 的整数")
     spec = dict(action="BEVEL", uid=uid, width=float(width), segments=segments, name=name)
     if stack_position is not None:
-        if type(stack_position) is not str or stack_position != "FIRST" or edge_indices is None:
-            _invalid("stack_position", "仅指定 edge_indices 时可传 FIRST，表示在原栈之前倒角")
+        if edge_indices is None or not ((type(stack_position) is str and stack_position == "FIRST")
+                                        or (type(stack_position) is int and stack_position >= 0)):
+            _invalid("stack_position", "仅指定 edge_indices 时可传 FIRST 或零基非负整数")
         spec["stack_position"] = stack_position
     if edge_indices is not None:
         from ._bevel_edges import EdgeBevelPlan, indices
