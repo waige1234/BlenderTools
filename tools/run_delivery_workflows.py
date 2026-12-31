@@ -1,4 +1,4 @@
-"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，--atlas 或 --margins 分别运行第四、五轮。"""
+"""在独立工厂进程复测交付流程。用 --extended 追加第三轮，--atlas、--margins、--sampling 分别运行第四至六轮。"""
 
 import argparse
 from hashlib import sha256
@@ -8,9 +8,11 @@ from pathlib import Path
 if __package__:
     from .run_material_test import _launch
     from .run_render_test import decode
+    from . import review_atlas_samples as samples
 else:
     from run_material_test import _launch
     from run_render_test import decode
+    import review_atlas_samples as samples
 
 
 _CASES = ("edge_bevel", "uv_overlap", "projection", "delivery_check")
@@ -22,6 +24,9 @@ _ATLAS = ("bevel_position", "uv_pack", "atlas_bake", "render_evaluation", "atlas
 
 
 _MARGINS = ("uv_self_overlap", "uv_pixel_pack", "atlas_padding", "atlas_edge_check")
+
+
+_SAMPLING = ("uv_sloped", "atlas_filter", "atlas_large")
 
 
 def _verify_self(receipt):
@@ -229,6 +234,12 @@ def _check(folder, case):
     if (host["code"] != 0 or receipt["pid"] != host["pid"] or not receipt["build"]
             or receipt["restored"] is not True):
         raise RuntimeError(f"{case} 进程、版本或恢复回执不一致")
+    if case == "uv_sloped":
+        samples.sloped(result, receipt)
+    if case == "atlas_filter":
+        samples.native(result, receipt)
+    if case == "atlas_large":
+        samples.large(result, receipt)
     if case == "uv_self_overlap":
         _verify_self(receipt)
     if case == "uv_pixel_pack":
@@ -258,7 +269,8 @@ def review(output):
     """复查已有摘要和回执。只接受启动器生成的完整清单。"""
     root = Path(output).resolve(strict=True)
     recorded = json.loads((root/"summary.json").read_text(encoding="utf8"))
-    if not isinstance(recorded, dict) or set(recorded) not in (set(_CASES), set(_CASES+_EXTENDED), set(_ATLAS), set(_MARGINS)):
+    groups = (_CASES, _CASES+_EXTENDED, _ATLAS, _MARGINS, _SAMPLING)
+    if not isinstance(recorded, dict) or set(recorded) not in [set(group) for group in groups]:
         raise RuntimeError("流程列表不完整")
     actual = {case: _check(root/case, case) for case in recorded}
     if recorded != actual or len({row["build"] for row in actual.values()}) != 1:
@@ -266,8 +278,8 @@ def review(output):
     return actual
 
 
-def run(blender, output, *, extended=False, atlas=False, margins=False):
-    if sum((extended, atlas, margins)) > 1:
+def run(blender, output, *, extended=False, atlas=False, margins=False, sampling=False):
+    if sum((extended, atlas, margins, sampling)) > 1:
         raise ValueError("每次只运行一组")
     exe = Path(blender).resolve(strict=True)
     root = Path(output).resolve()
@@ -277,6 +289,8 @@ def run(blender, output, *, extended=False, atlas=False, margins=False):
     cases = _CASES + _EXTENDED if extended else _CASES
     if atlas or margins:
         cases = _ATLAS if atlas else _MARGINS
+    if sampling:
+        cases = _SAMPLING
     for case in cases:
         folder = _launch(exe, root/case, f"blender_{case}.py")
         summary[case] = _check(folder, case)
@@ -294,12 +308,14 @@ if __name__ == "__main__":
     mode.add_argument("--blender", help="可信 Blender 可执行文件")
     mode.add_argument("--review", action="store_true", help="只读复核现有目录和贴图，无需 Blender")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sampling", action="store_true", help="第六轮斜边、缩小采样与高分辨率图集复测")
     group.add_argument("--margins", action="store_true", help="第五轮岛内折叠、像素边距和边缘污染复测")
     group.add_argument("--atlas", action="store_true", help="单独运行第四轮指定栈位置、排布与共用图集测试")
     group.add_argument("--extended", action="store_true", help="追加第三轮的四组实机测试")
     parser.add_argument("output", help="新建的私有目录路径或现有复测目录")
     args = parser.parse_args()
-    if args.review and (args.extended or args.atlas or args.margins):
-        parser.error("复核时按现有摘要确认范围，省略 --extended、--atlas 和 --margins")
+    if args.review and (args.extended or args.atlas or args.margins or args.sampling):
+        parser.error("复核时按现有摘要确认范围，省略样例组选项")
     print(json.dumps(review(args.output) if args.review else run(
-        args.blender, args.output, extended=args.extended, atlas=args.atlas, margins=args.margins)))
+        args.blender, args.output, extended=args.extended, atlas=args.atlas, margins=args.margins,
+        sampling=args.sampling)))

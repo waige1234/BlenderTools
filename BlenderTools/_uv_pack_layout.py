@@ -5,6 +5,7 @@ from math import isfinite
 from struct import pack, unpack
 
 from ._core import checked
+from ._uv_clearance import IncompleteProfile, IslandDistances
 from ._uv_islands import analyze
 from ._uv_overlap import _Exhausted, _charge, _cross_report
 
@@ -13,12 +14,15 @@ _MAX_WORK = 2_000_000
 _PAD = 2**-21  # 预留单精度舍入空间，写入值仍按请求的实际间距逐对复核。
 
 
-def pixel_clearance(boxes, allowed, size, margin_px, limit=10, *, fixed=frozenset(), budget=None):
-    """在图像像素坐标中比较轴对齐包围盒。两侧各保留 p，明确许可的岛对免除彼此间距。"""
+def pixel_clearance(boxes, allowed, size, margin_px, limit=10, *, fixed=frozenset(), budget=None,
+                    profiles=None):
+    """先比较包围盒。提供面轮廓时，对间距不足或位于临界值的岛对做精确复核。"""
     width, height = size
     budget = [_MAX_WORK] if budget is None else budget
     keys = sorted(boxes)
-    border = gap = None
+    distances = IslandDistances(profiles, size, budget) if profiles is not None and margin_px else None
+    border = gap = box_gap = None
+    refined = cleared = 0
     count = protected = 0
     anchors, movable = [], []
 
@@ -52,12 +56,22 @@ def pixel_clearance(boxes, allowed, size, margin_px, limit=10, *, fixed=frozense
                     continue
                 x, y, u, v = boxes[other]
                 value = max(0., max(a-u, x-c)*width, max(b-v, y-d)*height)
+                box_gap = value if box_gap is None else min(box_gap, value)
+                if distances is not None and value <= 2*margin_px:
+                    coarse = value
+                    value = distances.distance(other, key)
+                    refined += 1
+                    cleared += int(coarse < 2*margin_px <= value)
                 gap = value if gap is None else min(gap, value)
                 conflict("GAP", (other, key), value, 2*margin_px)
     except _Exhausted:
         complete, exhausted = False, True
+    except IncompleteProfile:
+        complete = False
     return dict(complete=complete, budget_exhausted=exhausted,
                 status="INCOMPLETE" if not complete else "FAIL" if count else "PASS",
+                distance_metric="CHEBYSHEV", box_min_gap_px=box_gap if complete else None,
+                refined_pairs=refined, cleared_pairs=cleared,
                 min_border_px=border if complete else None, min_gap_px=gap if complete else None,
                 conflict_total=count if complete else None, protected_conflicts=protected if complete else None,
                 conflicts=(anchors+movable)[:limit], truncated=count > limit)
@@ -192,19 +206,21 @@ def _geometry_preserved(before, after, epsilon):
     return True
 
 
-def _pixels(boxes, fixed, spec, budget):
+def _pixels(boxes, fixed, spec, budget, analyses):
     pairs = {(tuple(a), tuple(b)) for a, b in spec["allow_pairs"]}
+    profiles = {(uid, key): (info.geo.uv, info.starts, faces)
+                for uid, info in analyses.items() for key, faces in checked(info.groups.items())}
     return pixel_clearance(boxes, pairs, spec["image_size"], spec["margin_px"],
-                           spec["limit"], fixed=fixed, budget=budget)
+                           spec["limit"], fixed=fixed, budget=budget, profiles=profiles)
 
 
 def read_checks(geos, spec):
     """从本次实际坐标重新测量，避免把预检数值当作写入后的读数。"""
     report = dict(self_overlap=_self_report(geos, spec["epsilon"], spec["limit"]))
     if "image_size" in spec:
-        _, _, boxes, pinned = _collect(geos, spec)
+        analyses, _, boxes, pinned = _collect(geos, spec)
         fixed = pinned | {tuple(end) for pair in spec["allow_pairs"] for end in pair}
-        report["pixel"] = _pixels(boxes, fixed, spec, None)
+        report["pixel"] = _pixels(boxes, fixed, spec, None, analyses)
     return report
 
 
@@ -249,7 +265,7 @@ def layout(geos, spec):
     budget = [_MAX_WORK]
     try:
         if pixels:
-            current = out["pixel_before"] = _pixels(boxes, fixed, spec, budget)
+            current = out["pixel_before"] = _pixels(boxes, fixed, spec, budget, analyses)
             if not current["complete"]:
                 return blocked("PACK_BUDGET_EXHAUSTED" if current["budget_exhausted"] else "UV_INCOMPLETE")
             if current["protected_conflicts"]:
@@ -286,7 +302,7 @@ def layout(geos, spec):
         if final["unexpected"] or final["allowed"] != initial["allowed"]:
             return blocked("PROTECTED_OVERLAP")
         if pixels:
-            proposed_margin = out["pixel_after"] = _pixels(actual, fixed, spec, budget)
+            proposed_margin = out["pixel_after"] = _pixels(actual, fixed, spec, budget, after)
             if not proposed_margin["complete"]:
                 return blocked("PACK_BUDGET_EXHAUSTED" if proposed_margin["budget_exhausted"] else "UV_INCOMPLETE")
             fits = not proposed_margin["conflict_total"]

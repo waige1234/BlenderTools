@@ -697,6 +697,15 @@ python -B -X utf8 tools/run_cache_gaps_test.py --review "独立新目录"
 
 使用两个工厂后台和全新目录。仅在源进程比较本轮受控的首帧、开头连续缺口、内部连续缺口及未烘焙对照。记录正播、倒播和跳播的子帧实际读数。完整验证后才在接收进程回放，随后逆序撤回两次修复。保留证据，`--review` 不启动宿主。见[实测记录](../docs/PHASE_EIGHT_GAPS.md)。
 
+## 第六轮维护复测
+
+```console
+python -B -X utf8 tools/run_delivery_workflows.py --sampling --blender blender.exe ./sampling-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./sampling-evidence
+```
+
+请指定尚不存在的私有目录，预留足够的时间和内存。三个独立工厂后台分别验证斜边排布及恢复、Blender 缩小与 Cycles 原生采样、512² 到 2048² 的真实烘焙和大图外改冲突。复核从原始 PNG、六张缩小图及一张采样图重新读取 144 个点，另查高分辨率图集实际分区与多级采样。运行中产生的图像、回执与性能记录只保留在指定目录。详见[第六轮维护](../docs/MAINTENANCE_06.md)。
+
 ## 第五轮维护复测
 
 ```sh

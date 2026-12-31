@@ -64,7 +64,7 @@ def _material(mat):
     return (materials._stamp(mat), materials._tree(tree), tree.nodes.active.name if tree.nodes.active else None)
 
 
-def source(uid, *, evaluated=False):
+def source(uid, *, evaluated=False, atlas=False):
     bpy, scene, layer = _host()
     obj = resolve(scene.objects, uid, "OBJECT")
     for block in (scene, obj, obj.data):
@@ -73,7 +73,7 @@ def source(uid, *, evaluated=False):
              and (evaluated or not obj.modifiers) and not obj.constraints and not obj.parent and not obj.animation_data
              and not obj.data.animation_data and len(obj.users_scene) == 1)
     mats, images = {}, {}
-    budget = [4194304]
+    budget = _bake.pixel_budget(atlas)
     for slot in checked(obj.material_slots):
         mat = slot.material
         _require(mat is not None)
@@ -120,8 +120,10 @@ def plan_bake_execution(*, object_uid=None, output_dir, uv_layer=None, filenames
     图集用 object_uids 代替 object_uid。后台 2 至 16 个低模共用同一目标图与同名 UV 层，
     首项活动，仅选首项或全选清单。支持共用高模的 NORMAL、AO，或原始网格常量发光 EMIT。
     输出单张 RGB8 PNG，拒绝越界、岛内、岛间及跨对象的正面积重叠。
-    margin_px 为 0 至 64 的整数，仅图集可设正边距。预检按输出分辨率与岛包围盒核对空间，
-    执行时用实际像素归属填充，复读图像后才交付。默认零边距。
+    margin_px 为 0 至 64 的整数，仅图集可设正边距。按图像宽高核对间距，临界和冲突的包围盒再查轮廓。
+    执行时用实际像素归属填充，复读图像后才交付。零边距返回 atlas.profile，
+    正边距返回 atlas.edge_check.profile，均可供 atlas_mipmaps 复核。
+    多对象图集每件依赖的图像合计最多 4,194,304 像素。大图请增加 timeout。
     """
     if type(margin_px) is not int or not 0 <= margin_px <= 64 or (margin_px and object_uids is None):
         _invalid("margin_px", "需要 0 至 64 的整数，正边距仅适用于多对象图集")
@@ -150,7 +152,7 @@ def _single_plan(*, object_uid, output_dir, uv_layer, filenames, interactive, ba
     args.update(projection)
 
     def read():
-        info = inspect()
+        info = inspect(atlas=True) if atlas_member else inspect()
         bpy, scene, _ = _host()
         blockers = set(info["blockers"])
         if atlas_member:
@@ -176,7 +178,7 @@ def _single_plan(*, object_uid, output_dir, uv_layer, filenames, interactive, ba
         if not blockers:
             try:
                 uv = info["uv"]["target"] if geometry_source == "EVALUATED" else None
-                guard = _projection.signature(object_uid, args.get("source_uids"), uv, info)
+                guard = _projection.signature(object_uid, args.get("source_uids"), uv, info, atlas=atlas_member)
             except QueryError as error:
                 if error.code == "TIMEOUT":
                     raise

@@ -41,6 +41,8 @@ from ._still import plan_render_still, render_still, restore_still
 from ._repair import MESH_PLANNERS
 from ._uv_pack import plan_uv_pack
 from ._atlas_edges import atlas_edges
+from ._atlas_limits import MAX_PIXELS
+from ._atlas_mipmaps import atlas_mipmaps
 from ._curves import CURVE_DEFAULT_FIELDS, CURVE_FIELDS, curve, curve_points
 from ._curve_edit import plan_curve_edit
 from ._sculpt import SCULPT_FIELDS, sculpt
@@ -184,6 +186,7 @@ QUERIES["quality_regression"] = _regression.quality_regression
 QUERIES["asset_check"] = _assets.asset_check
 QUERIES.update(delivery_check=delivery_check, uv_overlaps=uv_overlaps)
 QUERIES["atlas_edges"] = atlas_edges
+QUERIES["atlas_mipmaps"] = atlas_mipmaps
 QUERIES["uv_self_overlaps"] = uv_self_overlaps
 FIELDS["uv_self_overlaps"] = SELF_OVERLAP_FIELDS
 DEFAULT_FIELDS["uv_self_overlaps"] = SELF_OVERLAP_DEFAULT_FIELDS
@@ -204,6 +207,7 @@ _EXAMPLES = {
     **{k: {"run_id": "audit_1"} for k in _TASK_TOOLS},
     "compatibility": {},
     "delivery_check": {"limit": 5, "max_triangles": 5000},
+    "atlas_mipmaps": {"path": "/path/atlas.png", "profile": "<同一次烘焙的图集覆盖回执>", "levels": [1, 2]},
     "atlas_edges": {"path": "/path/atlas.png", "profile": "<bake 回执中的 data.atlas.edge_check.profile>"},
     "uv_self_overlaps": {"limit": 5, "fields": ["layer", "complete", "total", "items"]},
     "uv_overlaps": {"limit": 5, "fields": ["layer", "complete", "total", "unexpected", "items"]},
@@ -487,10 +491,14 @@ def help(tool):
         **({"writes_files": False, "advances_time": False, "executes_operators": False}
            if tool == "compatibility" else {}),
         **({"offline": True, "writes_files": False, "tolerance": [0, 255], "limit": [1, 100],
-            "pixel_origin": "BOTTOM_LEFT", "statuses": ["PASS", "FAIL"]} if tool == "atlas_edges" else {}),
-        **({"margin_px": [0, 64], "max_atlas_pixels": 1048576}
+            "pixel_origin": "BOTTOM_LEFT", "max_atlas_pixels": MAX_PIXELS,
+            "statuses": ["PASS", "RISK", "FAIL"] if tool == "atlas_mipmaps" else ["PASS", "FAIL"]}
+           if tool in ("atlas_edges", "atlas_mipmaps") else {}),
+        **({"filters": ["NEAREST", "BILINEAR"], "reduction": "BOX", "boundary": "CLAMP"}
+           if tool == "atlas_mipmaps" else {}),
+        **({"margin_px": [0, 64], "max_atlas_pixels": MAX_PIXELS}
            if tool in ("plan_uv_pack", "plan_bake_execution") else {}),
-        "requires": ("普通 Python，可信覆盖回执及 RGB8 PNG 的绝对路径" if tool == "atlas_edges"
+        "requires": ("普通 Python，可信覆盖回执及 RGB8 PNG 的绝对路径" if tool in ("atlas_edges", "atlas_mipmaps")
                      else "当前 Blender 上下文，仅检查 RNA、注册及 poll" if tool == "compatibility"
                      else "当前场景，只读重跑质量检查，不创建或重开样例" if tool == "quality_regression"
                      else "当前场景动作、NLA 及已注册交换入口，只读" if tool == "animation_check"

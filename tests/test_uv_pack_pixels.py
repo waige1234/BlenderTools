@@ -16,7 +16,7 @@ from test_uv_pack import moved, pack
 class PixelPackTests(unittest.TestCase):
     def test_input(self):
         args = dict(object_uids=[1, 2], layer="Atlas")
-        for size, p in ((None, 1), ([64, 64], None), ([True, 64], 1), ((1024, 1025), 1),
+        for size, p in ((None, 1), ([64, 64], None), ([True, 64], 1), ((2048, 2049), 1),
                         ((32, 0), 1), (64, 1), ((64, 64), True), ([8, 8], -1), ([64, 64], 65),
                         ([8, 8], 1.0), ([64], 1), ([8, 8, 1], 2)):
             reply = bt.plan_uv_pack(**args, image_size=size, margin_px=p)
@@ -24,8 +24,8 @@ class PixelPackTests(unittest.TestCase):
         reply = bt.plan_uv_pack(**args, margin=.25, image_size=[32, 32], margin_px=1)
         self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
         for p in (0, 64):
-            run = bt._prepare("plan_uv_pack", dict(args, image_size=(2048, 512), margin_px=p))
-            self.assertEqual(run.spec["image_size"], [2048, 512])
+            run = bt._prepare("plan_uv_pack", dict(args, image_size=(2048, 2048), margin_px=p))
+            self.assertEqual(run.spec["image_size"], [2048, 2048])
         self.assertNotIn("margin_px", bt._prepare("plan_uv_pack", args).spec)
 
     def test_exact_pixel_edges_and_no_allowance_leak(self):

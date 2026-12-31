@@ -5,6 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 import zlib
 
+from ._atlas_limits import MAX_PIXELS
 from ._atlas_margin import donors
 from ._core import QueryError, check_time
 from ._queries import _invalid
@@ -55,9 +56,12 @@ def _pixels(path, width, height):
     return pixels, info["sha256"]
 
 
-def _scan(path, owners, width, height, margin_px, tolerance, limit):
+def _scan(path, owners, width, height, margin_px, tolerance, limit, *, buffers=None):
     pixels, file_digest = _pixels(path, width, height)
     sources = donors(owners, width, height, margin_px)
+    if buffers is not None:
+        buffers["pixels"] = pixels
+        buffers["members"] = bytearray(owners)
     core = bytearray()
     evidence = []
     count = failures = maximum = 0
@@ -70,6 +74,8 @@ def _scan(path, owners, width, height, margin_px, tolerance, limit):
         if owners[i]:
             core.extend(pixels[3*i:3*i+3])
             continue
+        if buffers is not None:
+            buffers["members"][i] = owners[origin]
         count += 1
         observed = pixels[3*i:3*i+3]
         expected = pixels[3*origin:3*origin+3]
@@ -85,7 +91,7 @@ def _scan(path, owners, width, height, margin_px, tolerance, limit):
                 evidence.append(dict(member=member, pixel=[i % width, i//width],
                                      donor=[origin % width, origin//width], expected=list(expected),
                                      actual=list(observed), max_error=error))
-    if not count:
+    if not count and margin_px:
         raise QueryError("ATLAS_EMPTY_MARGIN", "实际没有可复核的边距像素")
     return dict(status="FAIL" if failures else "PASS", complete=True, size=[width, height],
                 margin_px=margin_px, tolerance=tolerance, checked_pixels=count,
@@ -105,16 +111,17 @@ def inspect_stage(path, owners, width, height, margin_px):
     return report
 
 
-def _unpack(profile):
+def _unpack(profile, *, allow_zero=False):
     keys = {"version", "size", "margin_px", "coverage", "coverage_sha256", "core_sha256", "png_sha256"}
     if type(profile) is not dict or set(profile) != keys:
         _invalid("profile", "需传入可信烘焙回执中的完整 edge_check.profile")
     size, margin, mask = profile["size"], profile["margin_px"], profile["coverage"]
     if (type(profile["version"]) is not int or profile["version"] != 1
             or type(size) is not list or len(size) != 2
-            or not all(type(v) is int and 1 <= v <= 1048576 for v in size)
-            or size[0]*size[1] > 1048576 or type(margin) is not int or not 1 <= margin <= 64
-            or type(mask) is not str or not 0 < len(mask) <= 1500000):
+            or not all(type(v) is int and 1 <= v <= MAX_PIXELS for v in size)
+            or size[0]*size[1] > MAX_PIXELS or type(margin) is not int
+            or not (0 if allow_zero else 1) <= margin <= 64
+            or type(mask) is not str or not 0 < len(mask) <= 6_000_000):
         _invalid("profile", "图集尺寸、边距或覆盖数据超出范围")
     for key in ("coverage_sha256", "core_sha256", "png_sha256"):
         text = profile[key]

@@ -84,7 +84,7 @@ def _finish(record, error=None):
             if record.get("sources") or record.get("atlas"):
                 scene = _projection.scene_for(target, bpy)
             delivery.stage(record, scene, copies.targets(target, bpy))
-            if record.get("margin_px"):
+            if record.get("atlas"):
                 _backend(record).inspect_stage(record)
             check_time()
     except (Exception, KeyboardInterrupt) as exc:
@@ -165,6 +165,7 @@ def bake(*, plan):
     EVALUATED 只投射已核准的静态求值网格，原件修改器不应用、不移除。
     多对象图集逐件烘焙，检查实际像素归属后合并，返回 atlas.members 各件覆盖像素及 uncovered。
     正边距图集另返回 atlas.padding 填充统计和 atlas.edge_check 暂存 PNG 边缘复核。
+    零边距图集返回 atlas.profile 用于复查原始覆盖区，不生成边距或边缘检查结果。
     工厂窗口返回 RUNNING 时保留 job，等待主循环后用 finish_bake 读取并收尾。
     错误详情的 recovery 用于 restore_bake，resume 仅供 resume_bake 继续交付。超时不能抢占同步操作符。
     """

@@ -87,23 +87,24 @@ def _static(obj, *, evaluated=False):
     return state._object(obj), [list(v) for v in basis], geometry.normals(obj.data)
 
 
-def signature(uid, sources, uv=None, report=None):
+def signature(uid, sources, uv=None, report=None, *, atlas=False):
     if not sources:
-        return state.source(uid)
+        return state.source(uid, atlas=True) if atlas else state.source(uid)
     bpy, scene, layer = _host()
     if uv is not None:
-        target = state.source(uid, evaluated=True)
+        target = state.source(uid, evaluated=True, atlas=atlas)
         objects = [resolve(scene.objects, i, "OBJECT") for i in checked([uid, *sources])]
         original = [_static(obj, evaluated=True) for obj in checked(objects)]
         measured = geometry.inspect(bpy, scene, layer, objects, uv, report)
         return digest((target, original, measured))
-    target = state.source(uid)
+    target = state.source(uid, atlas=atlas)
     original = [_static(resolve(scene.objects, i, "OBJECT")) for i in checked([uid, *sources])]
     return digest((target, original))
 
 
 def recheck(record):
-    return signature(record["uid"], record.get("sources"), record.get("projection_uv"))
+    return signature(record["uid"], record.get("sources"), record.get("projection_uv"),
+                     atlas=bool(record.get("atlas_member")))
 
 
 def scene_for(record, bpy):

@@ -45,6 +45,13 @@ def _uv(obj, requested, limit, blockers, warnings):
     return result
 
 
+def pixel_budget(atlas):
+    if atlas:
+        from ._atlas_limits import MAX_PIXELS
+        return [4 * MAX_PIXELS]
+    return [4194304]
+
+
 def _pixels(image, size, budget):
     count = len(image.pixels)
     if count > budget[0]:
@@ -54,11 +61,17 @@ def _pixels(image, size, budget):
     budget[0] -= count
     values = array("f", [0])*count
     image.pixels.foreach_get(values)
-    first = values[:4]
-    uniform = True
+    first, last = values[:4], values[-4:]
+    if not all(map(isfinite, last)):
+        return dict(status="NONFINITE")
+    uniform = first == last
+    # 常见目标为大片同色的新图。等字节块直接复用已知的有限性，仍对全部像素计算摘要。
+    tile = (last * min(16384, count//4)).tobytes()
     for start in range(0, count, 65536):
         check_time()
         part = values[start:start+65536]
+        if part.tobytes() == tile[:len(part)*part.itemsize]:
+            continue
         if not all(map(isfinite, part)):
             return dict(status="NONFINITE")
         if uniform and part != first*(len(part)//4):
@@ -208,7 +221,7 @@ def plan_bake(*, object_uid, uv_layer=None, output_dir=None, filenames=None, ins
         _invalid("inspect_pixels", "需要布尔值")
     filenames = _bake_output.options(output_dir, filenames)
 
-    def read():
+    def read(*, atlas=False):
         bpy, scene, layer = _host()
         obj = _target(scene, layer, None, object_uid)
         blockers, warnings = set(), set()
@@ -235,7 +248,7 @@ def plan_bake(*, object_uid, uv_layer=None, output_dir=None, filenames=None, ins
                 indices.setdefault(image.session_uid, []).append(row["index"])
         if not images:
             blockers.add("NO_BAKE_TARGET")
-        budget = [4194304]
+        budget = pixel_budget(atlas)
         targets = [_image(bpy, image, indices[uid], inspect_pixels, budget, limit, blockers, warnings)
                    for uid, image in checked(images.items())]
         output = _bake_output.inspect(output_dir, filenames, list(images), blockers)

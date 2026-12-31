@@ -40,7 +40,7 @@ class ApiTests(unittest.TestCase):
                          {"compatibility", "quality_regression", "animation_check", "rig_check", "asset_check", "start_task", "task_status", "advance_task", "cancel_task", "task_result", "release_task",
                           "scene", "objects", "mesh", "topology", "uv", "modifiers", "plan_move",
                           "plan_bevel", "plan_boolean", "plan_single_user", "plan_weld",
-                          "uv_islands", "uv_overlaps", "uv_self_overlaps", "atlas_edges", "delivery_check", "plan_uv_transform", "plan_uv_pack", "curve", "curve_points", "plan_curve_edit",
+                          "uv_islands", "uv_overlaps", "uv_self_overlaps", "atlas_edges", "atlas_mipmaps", "delivery_check", "plan_uv_transform", "plan_uv_pack", "curve", "curve_points", "plan_curve_edit",
                           "sculpt", "plan_sculpt_edit", "model", "restore_model",
                           "armature", "bone_collections", "pose_bones", "constraints",
                           "bindings", "weight_groups", "weights", "plan_weight_edit",
@@ -81,7 +81,7 @@ class ApiTests(unittest.TestCase):
             self.assertTrue(doc["description"])
             if doc["read_only"]:
                 expected = "INVALID_ARGUMENT" if tool in (
-                    "cache_package", "plan_cache_playback", "plan_cache_repair", "atlas_edges") else "NO_HOST"
+                    "cache_package", "plan_cache_playback", "plan_cache_repair", "atlas_edges", "atlas_mipmaps") else "NO_HOST"
                 self.assertEqual(bt.call(tool, **doc["example"]["args"])["error"]["code"], expected)
             json.dumps(doc, allow_nan=False)
         self.assertEqual(bt.catalog("absent123"), [])

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from ._atlas_limits import MAX_PIXELS
 from ._queries import _epsilon, _invalid, _text
 from ._uv_overlap import _allow_pairs, _object_ids
 
@@ -23,7 +24,8 @@ def plan_uv_pack(*, object_uids, layer, margin=0.01, allow_pairs=(), epsilon=1e-
     含固定面角的整岛、allow_pairs 如 [[[uid_a, 0], [uid_b, 2]]] 指定的两端均留在原位。
     可移动岛仅平移和等比缩小，margin 为与块边界、其他岛包围盒的最小 UV 间距。
     同时传 image_size=[宽, 高] 和 margin_px=0 至 64 时改按像素计算，块边至少 p，
-    非许可岛间至少 2p，包含固定岛。所有模式阻止岛内自重叠和无法核实的排布。
+    非许可岛间至少 2p，包含固定岛。像素模式对疑似相交的边距复核八邻域轮廓距离。
+    所有模式阻止岛内自重叠和无法核实的排布。
     同时检查对象内与对象间的岛对。仅 ready=True 的完整 data 可交给 model。
     默认预览全部副本后恢复。keep=True 时用同一个 recovery 交给 restore_model。
     """
@@ -38,9 +40,9 @@ def plan_uv_pack(*, object_uids, layer, margin=0.01, allow_pairs=(), epsilon=1e-
     options = {}
     if image_size is not None or margin_px is not None:
         if (type(image_size) not in (tuple, list) or len(image_size) != 2
-                or any(type(i) is not int or not 1 <= i <= 1_048_576 for i in image_size)
-                or image_size[0] * image_size[1] > 1_048_576):
-            _invalid("image_size", "需要正整数 [宽, 高]，像素总数不超过 1048576")
+                or any(type(i) is not int or not 1 <= i <= MAX_PIXELS for i in image_size)
+                or image_size[0] * image_size[1] > MAX_PIXELS):
+            _invalid("image_size", f"需要正整数 [宽, 高]，像素总数不超过 {MAX_PIXELS}")
         if type(margin_px) is not int or not 0 <= margin_px <= 64:
             _invalid("margin_px", "需要 0 至 64 的整数像素")
         if margin != 0.01:

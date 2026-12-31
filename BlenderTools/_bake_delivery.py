@@ -39,7 +39,7 @@ def stage(record, scene, targets):
             raise QueryError("OUTPUT_MISMATCH", "暂存位置被占用或目标未烘焙")
         _save(image, path, scene)
         record["images"].append(_inspect(path, list(image.size)))
-        if record.get("margin_px"):
+        if record.get("atlas"):
             record["atlas_file"] = files._regular(path)
 
 
@@ -74,7 +74,7 @@ def _verify(record):
             if os.path.lexists(dst):
                 raise QueryError("OUTPUT_OCCUPIED", "交付路径已被占用", file=name)
             path = folder/name
-            if record.get("margin_px") and files._regular(path) != record["atlas_file"]:
+            if record.get("atlas") and files._regular(path) != record["atlas_file"]:
                 raise QueryError("OUTPUT_CHANGED", "已复核的图集文件被替换", file=name)
         else:
             if not os.path.lexists(dst) or list(files._regular(dst)) != record["confirmed"].get(name):

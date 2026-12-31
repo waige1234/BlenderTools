@@ -21,7 +21,7 @@ class CoverageTests(unittest.TestCase):
     def test_scope(self):
         tools = suite.requirements(self.entries)
         self.assertEqual([sum(v["kind"] == k for v in tools.values())
-                          for k in ("query", "template", "write")], [29, 10, 22])
+                          for k in ("query", "template", "write")], [29, 11, 22])
         self.assertEqual({k for k, v in tools.items() if "protection" in v}, set(suite.audit.bt.WRITES))
         self.assertEqual(tools["plan_uv_pack"], dict(kind="query", case="uv_pack"))
         self.assertEqual(set(suite.INPUTS) - {"plan_uv_pack"} | {"cache_package", "plan_cache_repair", "plan_cache_playback",
@@ -34,6 +34,13 @@ class CoverageTests(unittest.TestCase):
         for bad in (dict(status="FAIL", items=1), dict(complete=False), dict(checked_pixels=0)):
             with self.assertRaises(RuntimeError):
                 suite.check_calls("atlas_edge_check", [dict(data, **bad)])
+
+    def test_mipmaps_need_clean_samples(self):
+        sample = row("atlas_mipmaps", args=["profile", "path"], status="PASS", checked_pixels=32, complete=True)
+        self.assertEqual(suite.check_calls("atlas_filter", [sample])["atlas_mipmaps"]["positive"], 1)
+        for bad in (dict(status="FAIL"), dict(status="RISK"), dict(complete=False), dict(checked_pixels=0)):
+            with self.assertRaises(RuntimeError):
+                suite.check_calls("atlas_filter", [dict(sample, **bad)])
 
     def test_pack_needs_a_positive_multi_object_example(self):
         name = "plan_uv_pack"

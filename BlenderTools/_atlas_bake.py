@@ -2,6 +2,7 @@
 
 from array import array
 from hashlib import sha256
+import re
 
 from . import _bake_copy as copies, _bake_delivery as delivery, _bake_state as state, _projection as projection
 from ._core import QueryError, check_time, checked
@@ -32,23 +33,36 @@ def _pixels(image):
     return data
 
 
+def _packed(value):
+    return re.escape(array("f", [value]).tobytes())
+
+
+# 与 foreach_get 使用同一主机浮点表示。按连续的完整像素合并，不量化透明度。
+_ALPHA = re.compile(b"(?:" + _packed(0.) + b"|" + _packed(-0.) + b")+|((?:" + _packed(1.) + b")+)")
+
+
 def _merge(data, result, owners, index):
     count = 0
     state._require(len(data) == len(result) == len(owners)*4, "ATLAS_SIZE_MISMATCH")
-    for i in range(len(owners)):
-        if i % 16384 == 0:
-            check_time()
-        start = i*4
-        alpha = data[start+3]
-        if alpha == 0:
-            continue
-        state._require(alpha == 1, "ATLAS_AMBIGUOUS_PIXEL")
-        if owners[i]:
-            raise QueryError("ATLAS_PIXEL_CONFLICT", "同一像素有多个写者", pixel=i,
-                             previous=owners[i]-1, current=index)
-        owners[i] = index + 1
-        result[start:start+4] = data[start:start+4]
-        count += 1
+    for base in range(0, len(owners), 16384):
+        check_time()
+        alpha = data[base*4+3:(base+16384)*4:4].tobytes()
+        pos = 0
+        while pos < len(alpha):
+            run = _ALPHA.match(alpha, pos)
+            state._require(run is not None, "ATLAS_AMBIGUOUS_PIXEL")
+            pos = run.end()
+            if not run.lastindex:
+                continue
+            start = base+run.start()//data.itemsize
+            stop = base+pos//data.itemsize
+            if owners.count(0, start, stop) != stop-start:
+                i = next(i for i in range(start, stop) if owners[i])
+                raise QueryError("ATLAS_PIXEL_CONFLICT", "同一像素有多个写者", pixel=i,
+                                 previous=owners[i]-1, current=index)
+            owners[start:stop] = bytes([index+1])*(stop-start)
+            result[start*4:stop*4] = data[start*4:stop*4]
+            count += stop-start
     state._require(count, "ATLAS_EMPTY_MEMBER")
     return count
 
@@ -75,14 +89,16 @@ def invoke(record, bpy, options, operator):
         data = _pixels(target)
         child["pixel_guard"] = sha256(data).hexdigest()
         count = _merge(data, result, owners, i)
+        del data
         counts.append(dict(uid=child["uid"], pixels=count))
     verify(record)
     coverage = dict(members=counts, size=[width, height], uncovered=owners.count(0))
     if record.get("margin_px"):
         from ._atlas_margin import pad_atlas
         coverage["padding"] = pad_atlas(result, owners, width, height, record["margin_px"])
-        record["atlas_owners"] = owners
+    record["atlas_owners"] = owners
     image.pixels.foreach_set(result)
+    del result
     image.update()
     first["pixel_guard"] = sha256(_pixels(image)).hexdigest()
     record["atlas_result"] = coverage
@@ -98,11 +114,15 @@ def inspect_stage(record):
     width, height = image["size"]
     path = delivery.checked_atlas_path(record)
     report = inspect_edges(path, owners, None, width, height, record["margin_px"])
+    checked_count = record["atlas_result"]["padding"]["padded_pixels"] if record["margin_px"] else 0
     state._require(report["complete"] and report["status"] == "PASS" and not report["contaminated_pixels"]
-                   and report["checked_pixels"] == record["atlas_result"]["padding"]["padded_pixels"],
+                   and report["checked_pixels"] == checked_count,
                    "ATLAS_EDGE_CHECK_FAILED")
     delivery.checked_atlas_path(record)
-    record["atlas_result"]["edge_check"] = report
+    if record["margin_px"]:
+        record["atlas_result"]["edge_check"] = report
+    else:
+        record["atlas_result"]["profile"] = report["profile"]
 
 
 def verify(record):
