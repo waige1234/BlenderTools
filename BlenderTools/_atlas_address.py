@@ -1,5 +1,6 @@
 """可见屏幕像素上的图集归属与颜色误差。整数寻址在每个层级的每个抽头上执行。"""
 
+from copy import copy
 from functools import lru_cache
 from math import floor
 from pathlib import Path
@@ -133,6 +134,9 @@ class ScreenCheck:
             self.hashes[name] = file_id
             self.readers[name] = _reader(buf["pixels"], buf["members"], size)
         self.limits = dict(ao=tolerance, normal=degrees)
+        self._reset()
+
+    def _reset(self):
         self.peaks, self.seam_peaks = {}, {}
         self.checked = self.excluded = self.clipped = self.invalid = 0
         self.foreign = self.seam = self.background = self.failed = 0
@@ -189,3 +193,37 @@ class ScreenCheck:
                     background_pixels=self.background, invalid_pixels=self.invalid,
                     failed_pixels=self.failed, peaks=self.peaks, seam_peaks=self.seam_peaks,
                     limits=self.limits)
+
+
+class OffsetReview:
+    """按同一可见像素对照额外的离散层级。共享只读纹素和层级缓存，分开累计结果。"""
+
+    def __init__(self, base, offsets):
+        self.base = base
+        self.last = max(base.size).bit_length()-1
+        self.variants = {}
+        for bias in offsets:
+            other = copy(base)
+            other._reset()
+            self.variants[bias] = other
+        self.extra = 0
+
+    def measure(self, x, y, uv, lod):
+        primary = self.base.measure(x, y, uv, lod)
+        failed = []
+        for bias, check in self.variants.items():
+            shifted = min(self.last, max(0., lod+bias))
+            if check.measure(x, y, uv, shifted)["status"] == "FAIL":
+                failed.append(bias)
+        if primary["status"] not in ("PASS", "FAIL"):
+            return primary
+        self.extra += bool(failed) and primary["status"] == "PASS"
+        primary["failed_offsets"] = failed
+        return primary
+
+    def result(self):
+        result = self.base.result()
+        result["offset_review"] = dict(
+            extra_failed_pixels=self.extra, any_failed_pixels=self.base.failed+self.extra,
+            samples=[dict(offset=bias, **check.result()) for bias, check in self.variants.items()])
+        return result

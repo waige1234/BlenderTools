@@ -2,10 +2,46 @@
 
 import unittest
 
-from tools.probe_visibility_gpu import _CASES, _RECTS, _address, _mapping, _uv, _vertices
+from tools.probe_visibility_gpu import (
+    _CASES, _PANELS, _RECTS, _address, _cases, _mapping, _regions, _uv, _vertices,
+)
 
 
 class VisibilityGPU(unittest.TestCase):
+    def test_cutout_instances(self):
+        counts = {}
+        for case in _cases(True):
+            seen, front = set(), {}
+            for key in sorted((*case["occluders"], "target"), key=lambda k: _PANELS[k][-1]):
+                panel = {(x, y) for a, b, c, d in _regions(key, case) for y in range(b, d) for x in range(a, c)}
+                front[key] = len(panel-seen)
+                seen.update(panel)
+            counts[case["name"]] = front
+        self.assertEqual(len(counts), 13)
+        self.assertEqual([counts[k]["target"] for k in ("clear", "faint", "half", "single", "spread")],
+                         [4096, 4096, 3712, 3328, 2560])
+        self.assertEqual(counts["overlap"], dict(target=2656, A=672, C=768, back=0))
+        self.assertEqual(counts["reverse"], counts["overlap"])
+        self.assertEqual(counts["full"], dict(target=0, full=4096))
+        self.assertEqual(counts["target"], dict(target=2048))
+
+    def test_cutout_threshold(self):
+        # alpha=0.625 的格子在不透明度 0.8 时正好等于阈值，必须剔除。
+        regions = list(_regions("A", dict(opacity=.8)))
+        self.assertEqual(regions, [(56, 32, 64, 44), (48, 44, 56, 56), (40, 56, 48, 68), (32, 68, 40, 80)])
+        self.assertEqual(len(list(_regions("A", dict(opacity=.81)))), 8)
+        self.assertEqual(list(_regions("A", dict(opacity=.5))), [])
+
+    def test_cutout_mapping(self):
+        cases = {case["name"]: case for case in _cases(True)}
+        self.assertEqual(cases["start"]["mapping"], ((1, 1), 0, (0, 0)))
+        self.assertEqual(cases["turn"]["mapping"], _mapping("clear"))
+        self.assertEqual(cases["subframe"]["mapping"], ((4.625, .875), 15, (.5478515625, -.109375)))
+        self.assertEqual(cases["overlap"]["mapping"], _mapping("coarse"))
+        self.assertEqual(cases["return"]["mapping"], cases["start"]["mapping"])
+        self.assertEqual(cases["reverse"]["occluders"], cases["overlap"]["occluders"][::-1])
+        self.assertEqual([c["name"] for c in _cases(False)], [name for name, _, _ in _CASES])
+
     def test_projection(self):
         self.assertEqual(len(set(case[0] for case in _CASES)), len(_CASES))
         for name, (a, b, c, d, depth) in _RECTS.items():

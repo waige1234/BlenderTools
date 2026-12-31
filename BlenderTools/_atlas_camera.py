@@ -4,7 +4,9 @@ from array import array
 from fractions import Fraction
 from math import ceil, hypot, isfinite
 
-from ._atlas_address import address, prepare_maps, ScreenCheck
+from ._atlas_address import OffsetReview, address, prepare_maps, ScreenCheck
+from ._atlas_cutouts import bind_cutouts, validate_cutouts
+from ._atlas_instances import collect_instances, validate_instancers
 from ._atlas_mapping import trace_texture, validate_texture
 from ._atlas_projection import _axes, _lod, footprint, interpolate, project, spans
 from ._core import QueryError, check_time, checked
@@ -31,13 +33,16 @@ def _pixels(triangles, size, blockers=()):
         for item in blockers:
             yield True, item
 
-    for other, (index, clip, uv, positions) in checked(layers()):
+    for other, triangle in checked(layers()):
+        index, clip, uv, positions = triangle[:4]
+        cut = triangle[4] if len(triangle) > 4 else None
         if not all(isfinite(x) for rows in (clip, uv, positions) for row in rows for x in row):
             raise QueryError("INVALID_RESULT", "投影输入含非有限坐标", triangle=index)
         result = project(clip, uv, size, positions)
         if result is None:
             continue
         poly, planes = result
+        surface = tuple(row[:9] for row in planes) if cut else planes
         a, gx, gy = planes
         for y, start, end in checked(spans(poly, size)):
             visits += end-start
@@ -48,17 +53,22 @@ def _pixels(triangles, size, blockers=()):
             for x in range(start, end):
                 k = y*w+x
                 z = float(base+((Fraction(2*x+1, 2) if exact else x+.5)-a[0])*gx[2])
+                if cut:
+                    cx, cy = (Fraction(2*x+1, 2), Fraction(2*y+1, 2)) if exact else (x+.5, y+.5)
+                    if not cut.keep(planes, cx, cy):
+                        continue
                 if z < depths[k] and (not other or owners[k] != -1):
                     depths[k], owners[k] = z, index
                     if index >= 0:
-                        lookup[index] = planes
+                        lookup[index] = surface
     return lookup, owners, visits
 
 
 def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), uids=(),
-             extension="EXTEND", checker=None):
+             extension="EXTEND", checker=None, instances=()):
     lookup, owners, visits = _pixels(triangles, size, blockers)
-    hidden = [0]*len(uids)
+    rows = [dict(uid=key) for key in uids] + [dict(uid=i["parent_uid"], **i) for i in instances]
+    hidden = [0]*len(rows)
     samples = {p: dict(pixel=list(p), hit=False) for p in probes}
     last = max(image_size).bit_length()-1
     bins = [0]*(last+1)
@@ -74,7 +84,9 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
                 hidden[number] += 1
                 y, x = divmod(k, size[0])
                 if (x, y) in samples:
-                    samples[x, y]["occluder_uid"] = uids[number]
+                    samples[x, y]["occluder_uid"] = rows[number]["uid"]
+                    if number >= len(uids):
+                        samples[x, y]["instance"] = instances[number-len(uids)]
             continue
         y, x = divmod(k, size[0])
         planes = lookup[index]
@@ -117,7 +129,7 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
                 hi = row
     count = sum(bins)
     return dict(target_pixels=count+sum(hidden), occluded_pixels=sum(hidden),
-                occluders=[dict(uid=uid, pixels=n) for uid, n in zip(uids, hidden)],
+                occluders=[dict(info, pixels=n) for info, n in zip(rows, hidden)],
                 bleed=checker.result() if checker is not None else None,
                 covered_pixels=count, coverage=count/len(owners), raster_visits=visits,
                 lod_range=[lo["lod"], hi["lod"]] if count else None, lod_floor_pixels=bins,
@@ -140,30 +152,52 @@ def _review(lod_range, image_size, padding):
                 filters=["TRILINEAR"], sample_domain="CONTINUOUS")
 
 
-def _triangles(mesh, layer, view, projection, texture=None, blocker=None):
+def _mapped(layer, loops, trace):
+    uv = [tuple(layer.uv[j].vector) for j in loops]
+    if trace:
+        uv = [tuple(a*u+b*v+c for a, b, c in trace["matrix"]) for u, v in uv]
+    return uv
+
+
+def _triangles(mesh, layer, view, projection, texture=None, blocker=None, cuts=None):
+    layers = {}
+    for slot, cut in (cuts or {}).items():
+        if cut.trace:
+            layers[slot] = mesh.uv_layers.get(cut.layer)
+            if layers[slot] is None:
+                raise QueryError("UV_LAYER_NOT_FOUND", "裁切图层不可用", layer=cut.layer)
     for i, tri in enumerate(mesh.loop_triangles):
         eye = [view @ mesh.vertices[j].co for j in tri.vertices]
         clip = [tuple(projection @ v.to_4d()) for v in eye]
+        slot = mesh.polygons[tri.polygon_index].material_index if texture or cuts else None
+        cut = cuts.get(slot) if cuts else None
+        if cut and cut.trace:
+            mask = _mapped(layers[slot], tri.loops, cut.trace)
+            eye = [(*p, *t) for p, t in zip(eye, mask)]
         if blocker is not None:
-            yield -2-blocker, clip, [(0., 0.)]*3, eye
-        elif texture is not None and mesh.polygons[tri.polygon_index].material_index != texture["slot"]:
+            yield -2-blocker, clip, [(0., 0.)]*3, eye, cut
+        elif texture and slot != texture["slot"]:
             # 未选槽仍写深度，但不把它的表面当作目标。
-            yield -1, clip, [(0., 0.)]*3, eye
+            yield -1, clip, [(0., 0.)]*3, eye, cut
         else:
-            uv = [tuple(layer.uv[j].vector) for j in tri.loops]
-            if texture is not None:
-                uv = [tuple(a*u+b*v+c for a, b, c in texture["matrix"]) for u, v in uv]
-            yield i, clip, uv, eye
+            yield i, clip, _mapped(layer, tri.loops, texture), eye, cut
 
 
-def _blockers(bpy, current, objects, inverse, projection, count):
+def _blockers(bpy, current, objects, inverse, projection, count, instances, cuts):
+    def scan(n, mesh, matrix, source):
+        nonlocal count
+        check_time()
+        mesh.calc_loop_triangles()
+        count += len(mesh.loop_triangles)
+        if count > _MAX_TRIANGLES:
+            raise QueryError("LIMIT_EXCEEDED", "目标和全部遮挡网格超过三角形预算", triangles=count)
+        yield from _triangles(mesh, None, inverse @ matrix, projection, blocker=n, cuts=cuts.get(source))
+
     for n, obj in enumerate(objects):
         with mesh_view(bpy, current, obj, "EVALUATED") as ev:
-            ev.data.calc_loop_triangles()
-            count += len(ev.data.loop_triangles)
-            if count > _MAX_TRIANGLES:
-                raise QueryError("LIMIT_EXCEEDED", "目标和遮挡网格超过总三角形预算", triangles=count)
-            yield from _triangles(ev.data, None, inverse @ ev.owner.matrix_world, projection, blocker=n)
+            yield from scan(n, ev.data, ev.owner.matrix_world, obj.session_uid)
+    for n, (owner, matrix, info) in enumerate(instances, len(objects)):
+        yield from scan(n, owner.data, matrix, info["source_uid"])
 
 
 def _pair(key, pair, minimum):
@@ -175,18 +209,24 @@ def _pair(key, pair, minimum):
 
 def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, probes=(), lod_padding=0.,
                      occluder_uids=(), texture=None, extension=None, maps=None, tolerance=0,
-                     normal_tolerance_degrees=1.):
+                     normal_tolerance_degrees=1., instancer_uids=(), cutouts=(), bleed_offsets=()):
     """按相机距离、屏幕覆盖与 UV 导数估算纹理 LOD，检查多对象遮挡、材质坐标与可见图集串色。
 
     默认取场景相机。左下角像素为 [0,0]。distance 为眼空间直线距离，depth 为轴向深度。
     lod_range 与 lod_floor_pixels 按全部覆盖像素中心统计，未命中时范围为空。
     lod_padding 在两端各扩展指定层数，仅用于 trilinear_review。后者可展开传给
     atlas_mipmaps 或 atlas_spacing，仅作钳制三线性参照。未覆盖或不能整除缩小时为 None。
-    occluder_uids 指定最多 32 个不透明网格。按最近深度分摊 occluded_pixels，不重复计数。
+    occluder_uids 指定最多 32 个遮挡网格。instancer_uids 指定最多 32 个实例化器，只取
+    它们的网格实例。按最近深度分摊 occluded_pixels，实例另列源 uid 和 persistent_id。
+    默认不透明。cutouts 按源对象 uid 与 slot 声明 opacity、threshold 和可选的 node、layer，
+    在深度测试前保留 Alpha × opacity > threshold。texture 或裁切节点显式给 dynamic=True
+    读取当前帧的求值 Mapping，不切帧。
     texture={slot, node, path} 指定材质槽、图像节点及可选组路径。仅统计此槽在自遮挡后
     的像素。UV 和导数经过材质变换，addressed_uv 为寻址结果。extension 默认跟随节点，
     无节点时默认 EXTEND。maps 可用 ao、normal 指定 path 与 profile，对当前画面核心像素
     做线性 BOX 和三线性串色检查，仅支持 anisotropy=1。tolerance 为 AO 码值容限。
+    传 maps 时可选 bleed_offsets，额外复核最多 4 个非零 LOD 偏移，限 [-1,1]。
+    bleed.status 仍按原层级判定，offset_review 单列各档及新增超限像素。
     """
     _validate_uid("uid", uid)
     _text("layer", layer)
@@ -208,9 +248,18 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
         _validate_uid("occluder_uids", key)
     if uid in uids or len(set(uids)) != len(uids):
         _invalid("occluder_uids", "不能重复或包含目标本身")
+    parents = validate_instancers(instancer_uids)
+    if uid in parents:
+        _invalid("instancer_uids", "不能包含目标自身")
+    rules = validate_cutouts(cutouts)
     spec = validate_texture(texture) if texture is not None else None
     if extension is not None and (type(extension) is not str or extension not in ("REPEAT", "MIRROR", "EXTEND", "CLIP")):
         _invalid("extension", "请选择 REPEAT、MIRROR、EXTEND 或 CLIP")
+    if (type(bleed_offsets) not in (tuple, list) or len(bleed_offsets) > 4
+            or any(type(v) not in (float, int) or not -1 <= v <= 1 or not v for v in bleed_offsets)
+            or len(set(bleed_offsets)) != len(bleed_offsets) or (bleed_offsets and maps is None)):
+        _invalid("bleed_offsets", "须提供 maps，偏移必须互异、非零、在 [-1,1] 内且最多 4 个")
+    offsets = tuple(bleed_offsets)
     sources = prepare_maps(maps, image_size, anisotropy, tolerance, normal_tolerance_degrees)
 
     def read():
@@ -259,11 +308,19 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
                 _invalid("texture", "串色模型仅支持 Linear 图像节点")
             checker = (ScreenCheck(sources, image_size, mode, tolerance, normal_tolerance_degrees)
                        if sources else None)
-            blockers = _blockers(bpy, current, objects, inverse, projection, count)
+            if offsets:
+                checker = OffsetReview(checker, offsets)
+            instances = collect_instances(graph, current, parents) if parents else []
+            owners = {uid: evaluated.owner}
+            owners.update((o.session_uid, o.evaluated_get(graph)) for o in objects if o.session_uid in rules)
+            owners.update((info["source_uid"], owner) for owner, _, info in instances)
+            cuts = bind_cutouts(rules, owners)
+            blockers = _blockers(bpy, current, objects, inverse, projection, count, instances, cuts)
             try:
-                stats = _summary(_triangles(data, uv, view, projection, trace), size, image_size,
+                stats = _summary(_triangles(data, uv, view, projection, trace, cuts=cuts.get(uid)),
+                                 size, image_size,
                                  anisotropy, probes, blockers=blockers, uids=uids,
-                                 extension=mode, checker=checker)
+                                 extension=mode, checker=checker, instances=[i for _, _, i in instances])
             except ArithmeticError as exc:
                 raise QueryError("INVALID_RESULT", "无法稳定计算投影") from exc
             finally:
@@ -271,7 +328,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
             return dict(scene=_ref(scene), view_layer=current.name, frame=scene.frame_current,
                         subframe=scene.frame_subframe, camera=_ref(camera), camera_type=cam.data.type,
                         object=_ref(obj), source="EVALUATED", texture=trace, extension=mode,
-                        scope="VIEWPORT_OCCLUDERS" if uids else "VIEWPORT_SINGLE_MESH",
+                        scope="VIEWPORT_OCCLUDERS" if uids or parents else "VIEWPORT_SINGLE_MESH",
+                        cutouts=[c.record for slots in cuts.values() for c in slots.values()],
                         layer=layer, triangles=count, size=size, image_size=list(image_size),
                         anisotropy=anisotropy, model="SVD_LIMITED", lod_padding=lod_padding,
                         trilinear_review=_review(stats["lod_range"], image_size, lod_padding), **stats)

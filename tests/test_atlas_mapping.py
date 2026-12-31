@@ -1,11 +1,11 @@
-"""离线验证静态贴图映射。重用材质查询的组实例和链接样例。"""
+"""离线验证静态与当前帧贴图映射。重用材质查询的组实例和链接样例。"""
 
 import json
 from math import pi
 from types import SimpleNamespace as NS
 import unittest
 
-from BlenderTools._atlas_mapping import trace_texture, validate_texture
+from BlenderTools._atlas_mapping import trace_mask, trace_texture, validate_texture
 from BlenderTools._core import QueryError
 from test_material_queries import block, node, tree, wire
 
@@ -58,6 +58,7 @@ class AtlasMapping(unittest.TestCase):
         for bad in (None, [], {}, {"node": "Atlas"}, {"slot": 0}, dict(self.texture, uid=1),
                     dict(self.texture, slot=True), dict(self.texture, slot=-1), dict(self.texture, slot=2.),
                     dict(self.texture, node=""), dict(self.texture, path="Map"),
+                    dict(self.texture, dynamic=1), dict(self.texture, dynamic=None),
                     dict(self.texture, path=["\0"]), dict(self.texture, path=["g"]*33)):
             with self.subTest(bad=bad), self.assertRaises(QueryError) as caught:
                 validate_texture(bad)
@@ -172,6 +173,75 @@ class AtlasMapping(unittest.TestCase):
         self.error("DYNAMIC_MAPPING", "Other")
         self.root.original = NS(name="Original", animation_data=self.root.animation_data)
         self.root.animation_data = None
+        self.error("DYNAMIC_MAPPING", "Other")
+
+    def animated_material(self):
+        self.material.is_evaluated = True
+        self.material.original = block(301, node_tree=tree(302, []))
+        self.root.is_evaluated = True
+        self.root.original = self.material.original.node_tree
+        self.texture["dynamic"] = True
+        return self.material.original.node_tree
+
+    def test_evaluated_values_only_and_fresh_animation_readback(self):
+        original = self.animated_material()
+        original.animation_data = NS(action=object(), drivers=[], nla_tracks=[object()])
+        original.nodes.append(mapping("Map", location=(10., 10., 0.)))
+        m = mapping("Map", location=(1., 2., 3.))
+        self.chain(m)
+        self.texture["dynamic"] = False
+        self.error("DYNAMIC_MAPPING", "Other")
+        self.texture["dynamic"] = True
+        data = self.read("Other")
+        self.assertTrue(data["dynamic"])
+        self.assertEqual(data["material"]["uid"], 301)
+        self.assertEqual(data["animation"], [dict(owner="NODE_TREE", path=[], action=True,
+                                                 drivers=0, nla_tracks=1)])
+        self.assertEqual(data["matrix"], [[1, 0, 1], [0, 1, 2]])
+        m.inputs[3].default_value = (5., .5, 1.)
+        self.assertEqual(self.read("Other")["matrix"], [[5, 0, 1], [0, .5, 2]])
+        self.assertEqual(data["matrix"], [[1, 0, 1], [0, 1, 2]])
+        self.root.links.append(wire(self.uv.outputs[0], m.inputs[2]))
+        self.error("DYNAMIC_MAPPING", "Other")
+
+    def test_invalid_driver_and_unverified_animation(self):
+        self.texture["dynamic"] = True
+        self.error("EVALUATION_UNAVAILABLE")
+        original = self.animated_material()
+        valid = NS(mute=False, is_valid=True, driver=NS(is_valid=True))
+        original.animation_data = NS(action=None, drivers=[valid], nla_tracks=[])
+        self.assertEqual(self.read()["animation"][0]["drivers"], 1)
+        valid.driver.is_valid = False
+        self.error("DYNAMIC_MAPPING")
+        valid.mute = True
+        self.assertTrue(self.read()["dynamic"])
+        self.material.node_tree = original
+        original.nodes.append(self.tex)
+        self.error("EVALUATION_UNAVAILABLE")
+
+    def test_animated_group_path_and_mask_original(self):
+        self.animated_material()
+        m = mapping("Pan", location=(.125, -.5, 0))
+        child = self.root
+        self.chain(m)
+        child.animation_data = NS(action=object(), drivers=[], nla_tracks=[])
+        self.material.node_tree = tree(401, [vector("Instance", "GROUP", node_tree=child)])
+        self.material.node_tree.original = self.material.original.node_tree
+        self.material.node_tree.is_evaluated = True
+        child.is_evaluated = False
+        self.texture["path"] = ["Instance"]
+        self.error("EVALUATION_UNAVAILABLE", "Other")
+        child.is_evaluated = True
+        child.original = tree(402, [])
+        self.image.original = block(403)
+        self.image.is_evaluated = True
+        row, image = trace_mask(self.owner, validate_texture(self.texture), "Other")
+        self.assertIs(image, self.image.original)
+        self.assertEqual(row, self.read("Other"))
+        self.assertEqual(row["animation"], [dict(owner="NODE_TREE", path=["Instance"], action=True,
+                                                drivers=0, nla_tracks=0)])
+        self.assertEqual(row["matrix"], [[1, 0, .125], [0, 1, -.5]])
+        self.image.animation_data = child.animation_data
         self.error("DYNAMIC_MAPPING", "Other")
 
     def test_no_implicit_vector_conversion_or_cycle(self):

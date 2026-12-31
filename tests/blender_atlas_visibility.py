@@ -43,7 +43,7 @@ def occluder(scene, name, spec):
     return panel
 
 
-def setup(scene):
+def setup(scene, panels=MASKS):
     camera, target = base.setup(scene)
     camera.location = (0., 0., 4.)
     scene.render.resolution_x = scene.render.resolution_y = 128
@@ -75,7 +75,7 @@ def setup(scene):
     tree.links.new(coord.outputs["UV"], mapping.inputs["Vector"])
     tree.links.new(mapping.outputs["Vector"], node.inputs["Vector"])
     tree.links.new(node.outputs["Color"], emit.inputs["Color"])
-    masks = {key: occluder(scene, key, spec) for key, spec in MASKS.items()}
+    masks = {key: occluder(scene, key, spec) for key, spec in panels.items()}
     return target, masks, mapping, node
 
 

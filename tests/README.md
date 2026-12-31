@@ -892,6 +892,23 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十五轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --cutouts --blender blender.exe ./cutout-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./cutout-evidence
+```
+
+[透明裁切与实例样例](../docs/MAINTENANCE_15.md)需要不存在的输出目录。在独立工厂后台逐像素核对 13 张实图，覆盖透明孔、实例分布和顺序、关键帧与子帧、回帧及恢复。12 张整帧通过工具库渲染。子帧先确认整帧工具拒绝，再在临时场景中用原生渲染读回。复核命令只读已有回执与 PNG。
+
+可选显卡实测使用第十三轮的设备依赖与第十二轮双图集。在第十四轮命令末尾追加 `--cutouts`，使用新目录。
+
+```sh
+python -B -X utf8 tools/probe_visibility_gpu.py ./lod-evidence/atlas_lod/result ./cutout-gpu --cutouts
+```
+
+13 组各测 1×、4×、16×。使用硬件实例化与片元裁切，核对 Alpha 纹理、深度、像素归属、动画参数、导数、实际选层及明暗。显卡输出格式沿用下一节。实际 AO 和法线偏差按同一屏幕位置的隔离参考计算。
+
 ## 第十四轮维护
 
 ```sh

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import BlenderTools as bt
-from BlenderTools._atlas_address import address, prepare_maps, ScreenCheck
+from BlenderTools._atlas_address import OffsetReview, address, prepare_maps, ScreenCheck
 from BlenderTools._atlas_camera import _summary
 from BlenderTools._atlas_edges import inspect_stage
 from BlenderTools._core import QueryError
@@ -86,6 +86,43 @@ class ScreenMaps(unittest.TestCase):
     def checker(self, mode, tolerance=0, degrees=1.):
         args = prepare_maps(self.maps, [4, 4], 1, tolerance, degrees)
         return ScreenCheck(args, (4, 4), mode, tolerance, degrees)
+
+    def test_offset_validation(self):
+        args = bt.help("atlas_projection")["example"]["args"]
+        for offsets in ([False], [.1, .1], [0], [float("nan")], [1.01], [-2], [.1, .2, .3, .4, .5], None):
+            reply = bt.atlas_projection(**args, maps=self.maps, bleed_offsets=offsets)
+            self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
+        reply = bt.atlas_projection(**args, bleed_offsets=[.125])
+        self.assertEqual(reply["error"]["code"], "INVALID_ARGUMENT")
+
+    def test_discrete_offsets_count_union_once(self):
+        review = OffsetReview(self.checker("REPEAT"), [-1., .25, 1.])
+        first = review.measure(0, 0, [.125, .5], 0.)
+        self.assertEqual(first["status"], "PASS")
+        self.assertEqual(first["failed_offsets"], [.25, 1.])
+        self.assertEqual(review.result()["status"], "PASS")
+        second = review.measure(1, 0, [.125, .5], 2.)
+        self.assertEqual(second["status"], "FAIL")
+        result = review.result()
+        self.assertEqual(result["failed_pixels"], 1)
+        extra = result["offset_review"]
+        self.assertEqual(extra["any_failed_pixels"], 2)
+        self.assertEqual(extra["extra_failed_pixels"], 1)
+        self.assertEqual([r["failed_pixels"] for r in extra["samples"]], [1, 2, 2])
+
+    def test_offset_clipped(self):
+        review = OffsetReview(self.checker("CLIP"), [.125])
+        self.assertEqual(review.measure(0, 0, [-1., 0.], .5), dict(status="CLIPPED"))
+        row = review.result()["offset_review"]["samples"][0]
+        self.assertEqual((row["status"], row["clipped_pixels"]), ("NO_SAMPLES", 1))
+
+    def test_offset_non_core(self):
+        base = self.checker("REPEAT")
+        base.tags = bytes(16)
+        review = OffsetReview(base, [-.125, .125])
+        self.assertEqual(review.measure(0, 0, [.5, .5], .5), dict(status="NON_CORE"))
+        for row in review.result()["offset_review"]["samples"]:
+            self.assertEqual((row["status"], row["non_core_pixels"]), ("NO_SAMPLES", 1))
 
     def test_repeat_across_edge(self):
         c = self.checker("REPEAT")
