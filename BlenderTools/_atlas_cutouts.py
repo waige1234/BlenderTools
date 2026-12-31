@@ -81,6 +81,16 @@ def _sample(alpha, w, h, u, v, mode, linear):
     if not (isfinite(u*w) and isfinite(v*h)):
         raise QueryError("INVALID_RESULT", "裁切坐标无效")
 
+    # 长轴抽头与子样本都可能跨缝，重复寻址只需计算两列和两行。
+    if linear and mode == "REPEAT":
+        x, y = u*w-.5, v*h-.5
+        i, j = floor(x), floor(y)
+        a, b = x-i, y-j
+        left, right = i % w, (i+1) % w
+        bottom, top = j % h*w, (j+1) % h*w
+        return ((1-b)*((1-a)*alpha[bottom+left]+a*alpha[bottom+right])
+                + b*((1-a)*alpha[top+left]+a*alpha[top+right]))
+
     def read(x, y):
         i, j = _index(x, w, mode), _index(y, h, mode)
         return 0. if i is None or j is None else alpha[j*w+i]
@@ -212,12 +222,17 @@ class Cutout:
                            anisotropy=self.anisotropy, taps_range=None, tap_count=0,
                            coverage_grid=grid, coverage_width=width, center_disagreements=0, center_coverage_sum=0.)
 
-    def _kernel(self, planes, q, u, v):
+    @staticmethod
+    def _derivatives(gx, gy, q, u, v):
+        dx = float((gx[9]-gx[3]*u)/q), float((gx[10]-gx[3]*v)/q)
+        dy = float((gy[9]-gy[3]*u)/q), float((gy[10]-gy[3]*v)/q)
+        return dx, dy
+
+    def _kernel(self, planes, q, u, v, derivatives):
         if self._last_planes is planes:
             return self._last_kernel
         _, gx, gy = planes
-        dx = float((gx[9]-gx[3]*u)/q), float((gx[10]-gx[3]*v)/q)
-        dy = float((gy[9]-gy[3]*u)/q), float((gy[10]-gy[3]*v)/q)
+        dx, dy = derivatives or self._derivatives(gx, gy, q, u, v)
         lod, taps = _aniso_kernel(dx, dy, (self.w, self.h), self.anisotropy, self.bias)
         if self.filter == "NEAREST_MIP":
             lod = float(floor(lod+.5))
@@ -228,7 +243,7 @@ class Cutout:
             self._last_planes, self._last_kernel = planes, (lod, taps)
         return lod, taps
 
-    def _alpha(self, planes, s, t):
+    def _alpha(self, planes, s, t, cache=None):
         # 最后两列是独立遮罩的 UV / W。每个位置都先除以自己的倒数深度。
         a, gx, gy = planes
         q = a[3]+s*gx[3]+t*gy[3]
@@ -236,16 +251,29 @@ class Cutout:
             raise QueryError("INVALID_RESULT", "遮罩采样位置的倒数深度无效")
         u = (a[9]+s*gx[9]+t*gy[9])/q
         v = (a[10]+s*gx[10]+t*gy[10])/q
-        if self.filter == "BASE":
-            lod, taps = 0., _CENTER
+        basic = self.filter == "BASE"
+        derivatives = None
+        if cache is not None:
+            # 同一子点、相同坐标与导数才复用抽头。透明系数与裁切阈值在复用后应用。
+            if not basic:
+                derivatives = self._derivatives(gx, gy, q, u, v)
+            key = (id(self.chain), self.mode, self.linear, self.filter, self.anisotropy, self.bias,
+                   float(u), float(v), derivatives)
+            if key in cache:
+                return cache[key]*self.opacity
+        lod, taps = (0., _CENTER) if basic else self._kernel(planes, q, u, v, derivatives)
+        if basic:
             alpha = _sample(self.alpha, self.w, self.h, float(u), float(v), self.mode, self.linear)
             if not 0 <= alpha <= 1:
                 raise QueryError("INVALID_RESULT", "裁切 Alpha 超出 0 至 1")
         else:
-            lod, taps = self._kernel(planes, q, u, v)
             alpha = _aniso_sample(self.chain, (self.w, self.h), float(u), float(v), self.mode, (lod, taps))
         count = len(taps)
+        if cache is not None:
+            cache[key] = alpha
         self.record["tap_count"] += count
+        if cache is not None:
+            return alpha*self.opacity
         for field, value in (("lod_range", lod), ("taps_range", count)):
             limits = self.record[field]
             if limits is None:

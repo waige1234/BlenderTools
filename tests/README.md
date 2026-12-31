@@ -892,6 +892,24 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十八轮维护
+
+```sh
+python -B -X utf8 tools/run_delivery_workflows.py --joint-coverage --blender blender.exe ./joint-coverage-evidence
+python -B -X utf8 tools/run_delivery_workflows.py --review ./joint-coverage-evidence
+```
+
+[联合覆盖实验](../docs/MAINTENANCE_18.md)在独立工厂后台渲染 12 张 Cycles 图。按 PNG 灰度、独立几何与遮罩解析，逐一比较中心、逐层 4 × 4 和联合 4 × 4 的贡献。检查同相与单层对照、错位遮挡反序和恢复。每次新采集使用不存在的输出目录。
+
+可选透视实验沿用第十六轮设备依赖和第十二轮双图集。采集和离线复核都要指定 `--joint-coverage`。
+
+```sh
+python -B -X utf8 tools/probe_atlas_devices.py ./lod-evidence/atlas_lod/result ./joint-device --joint-coverage
+python -B -X utf8 tools/probe_atlas_devices.py ./lod-evidence/atlas_lod/result ./joint-device --joint-coverage --review
+```
+
+两端 36 组画面分别绘制中心和四个子点。报告 `held_out` 只计预留的 32 个中心探针之外、中心和子点都在核心的验证位置。`projection` 则按工具库可见贡献层是否都有参考计数。前者用于对比误报与漏检，后者用于核对 Blender 的合成超限数。
+
 ## 第十七轮维护
 
 ```sh

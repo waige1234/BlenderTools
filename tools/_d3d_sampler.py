@@ -20,7 +20,7 @@ _FILTERS = {"BASE": (0x15, 1, 0), "NEAREST_MIP": (0x14, 1, 15),
 _SHADER = b"""
 cbuffer Params : register(b0) {
     float4 row0, row1, row2, row3;
-    float4 overlay, clipRule;
+    float4 overlay, clipRule, screen, second0, second1;
 };
 Texture2D<float4> atlas : register(t0);
 Texture2D<float4> maskTex : register(t1);
@@ -35,7 +35,8 @@ Vertex vs(uint id : SV_VertexID) {
     return v;
 }
 float4 ps(Vertex v) : SV_TARGET {
-    float3 p = float3(v.coord, 1);
+    float2 pointUV = v.coord + screen.xy;
+    float3 p = float3(pointUV / (1 + screen.z * pointUV.x), 1);
     float2 uv = float2(dot(p, row0.xyz), dot(p, row1.xyz));
     float4 value = atlas.Sample(atlasState, uv);
     if (overlay.w < 0) return value;
@@ -54,6 +55,12 @@ float4 ps(Vertex v) : SV_TARGET {
     } else {
         alpha = saturate(maskTex.Sample(maskState, maskUV).a * overlay.w);
         if (clipRule.x >= 0) alpha = alpha > clipRule.x ? 1 : 0;
+        if (screen.w > 0) {
+            float2 other = float2(dot(p, second0.xyz), dot(p, second1.xyz));
+            float nextAlpha = saturate(maskTex.Sample(maskState, other).a * overlay.w);
+            if (clipRule.x >= 0) nextAlpha = nextAlpha > clipRule.x ? 1 : 0;
+            alpha = alpha + (1 - alpha) * nextAlpha;
+        }
     }
     if (clipRule.y > 0) {
         float3 n = value.gba * 2 - 1;
@@ -174,6 +181,14 @@ def _matrix(rows):
     return values
 
 
+def _projection(offset, perspective):
+    if (type(offset) not in (tuple, list) or len(offset) != 2
+            or any(type(v) not in (int, float) or not -.5 <= v <= .5 for v in offset)
+            or type(perspective) not in (int, float) or not 0 <= perspective <= 1):
+        raise ValueError("位移限制在半像素内，透视系数须为 0 至 1")
+    return offset[0], offset[1], perspective
+
+
 def _texture(stack, device, w, h, levels=None, staging=False):
     # 依次为 D3D11_USAGE、BindFlags、CPUAccessFlags。只给暂存副本启用 CPU 读回。
     flags = (1, 8, 0) if levels else ((3, 0, 0x20000) if staging else (0, 0x20, 0))
@@ -238,17 +253,18 @@ class Sampler:
             _method(self._ctx, 110, None)()  # ClearState
             _method(self._ctx, 111, None)()  # Flush
 
-    def sample(self, levels, size, matrix, mode="TRILINEAR"):
-        """给定 MIP 链和 UV 仿射矩阵，输出行、列、通道顺序的 RGBA32F。"""
-        return self._draw(levels, size, matrix, mode, None)
+    def sample(self, levels, size, matrix, mode="TRILINEAR", *, offset=(0., 0.), perspective=0.):
+        """先按像素位移与透视系数投影，再经 UV 仿射变换采样。输出 RGBA32F。"""
+        return self._draw(levels, size, matrix, mode, None, projection=_projection(offset, perspective))
 
     def blend(self, levels, size, matrix, mask_levels, mask_matrix, opacity,
               mode="TRILINEAR", mask_mode="TRILINEAR", color=(0., 0., 0.), threshold=None, shade=False,
-              coverage_grid=1):
+              coverage_grid=1, *, offset=(0., 0.), perspective=0., second_matrix=None):
         """返回叠加后的 RGB 和遮挡系数 A。给出 threshold 时按严格大于规则硬裁切。
 
         shade=True 时输入 R 为 AO，GBA 为编码法线，先计算 AO、明暗和法线编码 X，再混合。
         coverage_grid=4 时保持图集中心采样，固定中心导数，对遮罩的 16 个子像素分别裁切后取平均。
+        second_matrix 在同一采样点按另一组 UV 叠加相同遮罩，逐层裁切后再合成遮挡。
         """
         if mask_levels is None or len(color) != 3 or not 0 <= opacity <= 1 or any(not 0 <= c <= 1 for c in color):
             raise ValueError("需要遮罩图、透明度及 RGB 颜色")
@@ -258,11 +274,15 @@ class Sampler:
             raise ValueError("shade 必须为布尔值")
         if type(coverage_grid) is not int or coverage_grid not in (1, 4) or (coverage_grid == 4 and threshold is None):
             raise ValueError("coverage_grid 仅支持 1 或硬裁切下的 4")
+        if coverage_grid != 1 and second_matrix is not None:
+            raise ValueError("双层遮罩请逐点采集，不使用单层 coverage_grid")
         return self._draw(levels, size, matrix, mode, mask_levels, mask_matrix, mask_mode,
-                          (*color, opacity), -1 if threshold is None else threshold, shade, coverage_grid)
+                          (*color, opacity), -1 if threshold is None else threshold, shade, coverage_grid,
+                          _projection(offset, perspective), second_matrix)
 
     def _draw(self, levels, size, matrix, mode, masks, mask_matrix=None,
-              mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1):
+              mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1,
+              projection=(0., 0., 0.), second_matrix=None):
         self._check_thread()
         if self.closed:
             raise RuntimeError("需要使用 with Sampler(...) 打开设备")
@@ -271,8 +291,11 @@ class Sampler:
         np, dev, ctx = self._np, self._dev, self._ctx
         atlas = _layers(np, levels)
         mask = _layers(np, masks) if masks is not None else atlas
-        params = (_F*24)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
-                         *overlay, cutoff, float(shade), float(coverage_grid), 0.)
+        dx, dy, warp = projection
+        params = (_F*36)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
+                         *overlay, cutoff, float(shade), float(coverage_grid), 0.,
+                         dx/size, dy/size, warp, float(second_matrix is not None),
+                         *_matrix(matrix if second_matrix is None else second_matrix))
         with ExitStack() as stack:
             def view(chain):
                 h, w = chain[0].shape[:2]

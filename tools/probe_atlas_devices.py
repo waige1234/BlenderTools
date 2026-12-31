@@ -265,10 +265,19 @@ def _digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def probe(source, output, review=False, *, coverage=False):
+def probe(source, output, review=False, *, coverage=False, joint_coverage=False):
     """只在采集时创建全新目录。复查时重算全部统计，不初始化图形设备。"""
     import numpy as np
-    if coverage:
+    if joint_coverage and coverage:
+        raise ValueError("每次只运行一组")
+    if joint_coverage:
+        if __package__:
+            from ._joint_capture import _capture as capture, _MASK as matrix
+            from ._joint_analysis import evaluate
+        else:
+            from _joint_capture import _capture as capture, _MASK as matrix
+            from _joint_analysis import evaluate
+    elif coverage:
         if __package__:
             from ._coverage_capture import _capture as capture, _MASK as matrix
             from ._coverage_analysis import evaluate
@@ -304,7 +313,7 @@ def probe(source, output, review=False, *, coverage=False):
                  and all(devices[k]["released"] is True and devices[k]["driver"] == k for k in _DEVICES),
                  "适配器类型、着色器或释放证据不匹配")
     with np.load(raw, allow_pickle=False) as data:
-        atlas._check(len(data.files) == (222 if coverage else 126), "采样数量错误")
+        atlas._check(len(data.files) == (330 if joint_coverage else 222 if coverage else 126), "采样数量错误")
         if not review:
             atlas._check(all(np.array_equal(data[k], a) for k, a in arrays.items()), "保存的浮点采样不一致")
         analysis = evaluate(np, source, data, core, masks)
@@ -325,7 +334,9 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--review", action="store_true")
-    parser.add_argument("--coverage", action="store_true", help="斜向遮罩、子像素裁切和自适应层级")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--joint-coverage", action="store_true", help="透视双遮罩、共同子点与局部校准")
+    group.add_argument("--coverage", action="store_true", help="斜向遮罩、子像素裁切和自适应层级")
     args = parser.parse_args()
-    result = probe(args.source, args.output, args.review, coverage=args.coverage)
+    result = probe(args.source, args.output, args.review, coverage=args.coverage, joint_coverage=args.joint_coverage)
     print([d["name"] for d in result["devices"].values()], len(result["rows"]), args.output/"report.json")

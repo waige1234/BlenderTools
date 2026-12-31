@@ -15,6 +15,7 @@
 | 这个场景有哪些网格？哪些数据被复用？ | [场景、分页对象与共享网格](docs/PHASE_ONE.md) · `scene`、`objects`、`mesh` |
 | 模型有没有重复点、非流形边、跨块 UV？ | [拓扑](docs/PHASE_TWO.md)与 [UV 岛](docs/PHASE_TWO_UV.md) · `topology`、`uv_islands`、`plan_weld` |
 | 怎样保留锐边、避免 UV 岛误叠、从高模烘焙到低模？ | [选边倒角](docs/EDGE_BEVEL.md) · [UV 重叠检查](docs/UV_OVERLAPS.md) · [切线法线与 AO 烘焙](docs/BAKE_PROJECTION.md) |
+| 两层网孔重合时透光多少，斜面上哪些位置还会串色？ | [联合遮罩、几何轮廓和透视选层](docs/MAINTENANCE_18.md) · 在共同子点比较遮挡和透光，按屏幕近邻复核图集风险 |
 | 斜向遮罩的裁切边缘还透多少光，怎样减少选层误报？ | [各向异性遮罩、覆盖率和自适应复核](docs/MAINTENANCE_17.md) · 对比像素中心和多点裁切，按同设备探针校准图集层级 |
 | 远处的遮罩会漏掉多少串色，换设备选层后有多大差异？ | [遮罩缩小过滤、透明混合与设备对照](docs/MAINTENANCE_16.md) · 按可见贡献检查 AO 和法线，对齐同一批屏幕探针，统计漏检与误报 |
 | 透过栅栏看动画贴图，哪些实例和子帧有串色风险？ | [透明裁切、实例和动态坐标](docs/MAINTENANCE_15.md) · 按遮罩和实例深度筛选可见像素，对照当前帧自动选层与额外风险点 |
@@ -144,7 +145,7 @@ if active["ok"] and active["data"]["active"]:
 ## 适用范围与反馈
 
 - 已验证的对象类型、模式与限制见[调用手册](BlenderTools/README.md)。其他 Blender 构建、操作系统和项目资产需要单独验证。交换预检不保证跨软件无损，也不包含外部 DCC、引擎或其插件。
-- 查看[项目验收](docs/PROJECT_ACCEPTANCE.md)、[首轮维护](docs/MAINTENANCE_01.md)、[第二轮维护](docs/MAINTENANCE_02.md)、[第三轮维护](docs/MAINTENANCE_03.md)、[第四轮维护](docs/MAINTENANCE_04.md)、[第五轮维护](docs/MAINTENANCE_05.md)、[第六轮维护](docs/MAINTENANCE_06.md)、[第七轮维护](docs/MAINTENANCE_07.md)、[第八轮维护](docs/MAINTENANCE_08.md)、[第九轮维护](docs/MAINTENANCE_09.md)、[第十轮维护](docs/MAINTENANCE_10.md)、[第十一轮维护](docs/MAINTENANCE_11.md)、[第十二轮维护](docs/MAINTENANCE_12.md)、[第十三轮维护](docs/MAINTENANCE_13.md)、[第十四轮维护](docs/MAINTENANCE_14.md)、[第十五轮维护](docs/MAINTENANCE_15.md)、[第十六轮维护](docs/MAINTENANCE_16.md)、[第十七轮维护](docs/MAINTENANCE_17.md)和[复测步骤](tests/README.md)。历史文档中的版本、许可及发布状态记录的是当时的环境，以当前首页和许可证为准。
+- 查看[项目验收](docs/PROJECT_ACCEPTANCE.md)、[首轮维护](docs/MAINTENANCE_01.md)、[第二轮维护](docs/MAINTENANCE_02.md)、[第三轮维护](docs/MAINTENANCE_03.md)、[第四轮维护](docs/MAINTENANCE_04.md)、[第五轮维护](docs/MAINTENANCE_05.md)、[第六轮维护](docs/MAINTENANCE_06.md)、[第七轮维护](docs/MAINTENANCE_07.md)、[第八轮维护](docs/MAINTENANCE_08.md)、[第九轮维护](docs/MAINTENANCE_09.md)、[第十轮维护](docs/MAINTENANCE_10.md)、[第十一轮维护](docs/MAINTENANCE_11.md)、[第十二轮维护](docs/MAINTENANCE_12.md)、[第十三轮维护](docs/MAINTENANCE_13.md)、[第十四轮维护](docs/MAINTENANCE_14.md)、[第十五轮维护](docs/MAINTENANCE_15.md)、[第十六轮维护](docs/MAINTENANCE_16.md)、[第十七轮维护](docs/MAINTENANCE_17.md)、[第十八轮维护](docs/MAINTENANCE_18.md)和[复测步骤](tests/README.md)。历史文档中的版本、许可及发布状态记录的是当时的环境，以当前首页和许可证为准。
 - [报告问题](https://github.com/waige1234/BlenderTools/issues)时请附 Blender 版本、操作系统、模式、最小复现代码、预期和实际结果。先去掉作品、真实路径和敏感信息。
 
 ## 许可

@@ -9,6 +9,7 @@ from ._atlas_address import OffsetReview, address, prepare_maps, ScreenCheck
 from ._atlas_blend import Composite, Layers
 from ._atlas_cutouts import bind_cutouts, validate_cutouts
 from ._atlas_device_readings import compare_devices, validate_devices
+from ._atlas_joint_coverage import JointCoverage
 from ._atlas_instances import collect_instances, validate_instancers
 from ._atlas_mapping import trace_texture, validate_texture
 from ._atlas_projection import _axes, _lod, footprint, interpolate, project, spans
@@ -23,7 +24,7 @@ _MAX_PIXELS = 8_388_608
 _MAX_TRIANGLES = 100_000
 
 
-def _pixels(triangles, size, blockers=(), layers=None):
+def _pixels(triangles, size, blockers=(), layers=None, joint=None):
     w, h = size
     owners = array("i", [-1])*(w*h)
     depths = array("d", [float("inf")])*(w*h) if layers is None else None
@@ -46,6 +47,8 @@ def _pixels(triangles, size, blockers=(), layers=None):
         if result is None:
             continue
         poly, planes = result
+        if joint:
+            joint.add(index, poly, planes, cut)
         surface = tuple(row[:9] for row in planes) if cut else planes
         a, gx, gy = planes
         for y, start, end in checked(spans(poly, size)):
@@ -77,9 +80,11 @@ def _pixels(triangles, size, blockers=(), layers=None):
 
 
 def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), uids=(),
-             extension="EXTEND", checker=None, instances=(), blend=False, weights=False, calibration=None):
+             extension="EXTEND", checker=None, instances=(), blend=False, weights=False, calibration=None,
+             joint_grid=1):
     layers = Layers(size[0]*size[1]) if blend else None
-    lookup, owners, visits = _pixels(triangles, size, blockers, layers)
+    joint = JointCoverage(size, joint_grid) if joint_grid > 1 else None
+    lookup, owners, visits = _pixels(triangles, size, blockers, layers, joint)
     composite = Composite(checker) if checker is not None else None
     adaptive = None
     if calibration:
@@ -207,7 +212,10 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
     visibility = dict(effective_pixels=effective, partial_pixels=partial, multilayer_pixels=multiple,
                       unoccluded_effective_pixels=unobstructed if blend else count+sum(hidden),
                       all_layers_lod_range=bounds)
-    return dict(target_pixels=count+sum(hidden), occluded_pixels=sum(hidden), visibility=visibility,
+    extras = {}
+    if joint:
+        extras["joint"] = joint.summarize(probes, image_size, anisotropy, composite, adaptive)
+    return dict(**extras, target_pixels=count+sum(hidden), occluded_pixels=sum(hidden), visibility=visibility,
                 occluders=[dict(info, pixels=n) for info, n in zip(rows, hidden)],
                 bleed=bleed,
                 covered_pixels=count, coverage=count/len(owners), raster_visits=visits,
@@ -289,7 +297,7 @@ def _pair(key, pair, minimum):
 def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, probes=(), lod_padding=0.,
                      occluder_uids=(), texture=None, extension=None, maps=None, tolerance=0,
                      normal_tolerance_degrees=1., instancer_uids=(), cutouts=(), bleed_offsets=(), device_samples=(),
-                     adaptive_lod=None):
+                     adaptive_lod=None, joint_grid=1):
     """按相机距离、屏幕覆盖与 UV 导数估算纹理 LOD，检查多对象遮挡、材质坐标与可见图集串色。
 
     默认取场景相机。左下角像素为 [0,0]。distance 为眼空间直线距离，depth 为轴向深度。
@@ -304,6 +312,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     ANISOTROPIC 按遮罩导数长轴取样，规则内 anisotropy 可选 2、4、8、16，默认 4。
     CLIP 的 coverage_grid 可选 1、2、4、8。大于 1 时在 coverage_width 宽的像素区域内
     对遮罩分别裁切再平均。各层覆盖率独立合成，几何、深度和目标纹理仍取像素中心。
+    joint_grid 可选 1、2、4、8。大于 1 时另列 joint，各遮罩和几何共用子点，规则内
+    coverage_grid 必须为 1。joint.edge_pixels 仅计几何轮廓，partial_pixels 包括遮罩。
     visibility 给出有效像素和多层范围。bleed.composite 对 AO 按贡献合成、法线逐层取峰值。
     texture 或裁切节点显式给 dynamic=True
     读取当前帧的求值 Mapping，不切帧。
@@ -316,6 +326,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     device_samples 最多 8 组，每组给 name 和 samples。读数按 pixel 匹配 probes，提供图集
     lod 和目标 weight。使用 maps 时可附 failed 与合成判定对照。设备读数由调用方提供。
     adaptive_lod 可选一个设备名，按共同可见探针的图集层级偏差局部校准。
+    透视画面可传 {device, radius, lod_radius}，按屏幕距离和层差局部校准。
     至少 3 个有效探针，覆盖不足单列。bleed.composite.adaptive_review 保留原判定与复核并集。
     """
     _validate_uid("uid", uid)
@@ -342,6 +353,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     if uid in parents:
         _invalid("instancer_uids", "不能包含目标自身")
     rules = validate_cutouts(cutouts)
+    if type(joint_grid) is not int or joint_grid not in (1, 2, 4, 8):
+        _invalid("joint_grid", "联合覆盖网格须为 1、2、4、8")
+    if joint_grid > 1 and any(r.grid > 1 for slots in rules.values() for r in slots.values()):
+        _invalid("joint_grid", "联合采样不能和独立遮罩子采样同时启用")
     spec = validate_texture(texture) if texture is not None else None
     if extension is not None and (type(extension) is not str or extension not in ("REPEAT", "MIRROR", "EXTEND", "CLIP")):
         _invalid("extension", "请选择 REPEAT、MIRROR、EXTEND 或 CLIP")
@@ -414,7 +429,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
                                  anisotropy, probes, blockers=blockers, uids=uids,
                                  extension=mode, checker=checker, instances=[i for _, _, i in instances],
                                  weights=bool(cuts or devices),
-                                 calibration=calibration,
+                                 calibration=calibration, joint_grid=joint_grid,
                                  blend=any(c.requires_layers for slots in cuts.values() for c in slots.values()))
             except ArithmeticError as exc:
                 raise QueryError("INVALID_RESULT", "无法稳定计算投影") from exc

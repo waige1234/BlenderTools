@@ -1,0 +1,225 @@
+"""同步投影所有表面。只保留正在扫描的子行和当前像素的图集读数。"""
+
+from copy import copy
+from fractions import Fraction
+from heapq import merge
+from itertools import groupby
+from math import fsum
+
+from ._atlas_blend import Composite
+from ._atlas_calibration import LocalProfile
+from ._atlas_projection import _axes, _lod, interpolate, spans
+from ._core import QueryError, check_time, checked
+
+
+_VISITS = 67_108_864
+
+
+def _scan(poly, size, grid, index):
+    scaled = [(x*grid, y*grid) for x, y, *_ in poly]
+    for row, start, end in spans(scaled, size):
+        yield row//grid, index, row % grid, start, end
+
+
+class _Risk:
+    """每层、每个子点分别取图集与隔离参考。按完整像素归并有符号颜色误差。"""
+
+    def __init__(self, composite, adaptive):
+        self.primary = Composite(composite.base)
+        self.variants = {bias: Composite(composite.base) for bias in composite.variants}
+        self.fixed_extra = self.calibrated_extra = self.unsupported = 0
+        self.device = adaptive.name if adaptive else None
+        self.profile = adaptive.profile if adaptive else None
+        if isinstance(self.profile, LocalProfile):
+            self.profile = self.profile.fresh()
+        self.adjusted = Composite(composite.base) if adaptive else None
+        self.last = max(composite.base.size).bit_length()-1
+        self.lookups = 0
+
+    def _read(self, x, y, samples, offset):
+        readings = []
+        for weight, uv, lod, sx, sy in samples:
+            bias = offset if offset is not None else self.profile.offset_at(sx, sy, lod)
+            if bias is None:
+                return None
+            level = min(self.last, max(0., lod+bias))
+            readings.append((weight, self.primary.other.measure(x, y, uv, level)))
+            self.lookups += 1
+            if readings[-1][1]["status"] not in ("PASS", "FAIL"):
+                # 任一正贡献层没有核心参照时，完整像素无从比较。
+                break
+        return readings
+
+    def measure(self, x, y, samples):
+        row = self.primary.measure(x, y, self._read(x, y, samples, 0.))
+        if row["status"] == "NO_REFERENCE":
+            return row
+        passed = row["status"] == "PASS"
+        if self.variants:
+            failed = []
+            for bias, check in self.variants.items():
+                if check.measure(x, y, self._read(x, y, samples, bias))["status"] == "FAIL":
+                    failed.append(bias)
+            self.fixed_extra += passed and bool(failed)
+            row["failed_offsets"] = failed
+        if self.adjusted:
+            data = self._read(x, y, samples, None)
+            if data is None:
+                self.unsupported += 1
+                row["adaptive"] = dict(status="NO_CALIBRATION")
+            else:
+                row["adaptive"] = self.adjusted.measure(x, y, data)
+                self.calibrated_extra += passed and row["adaptive"]["status"] == "FAIL"
+        return row
+
+    def result(self):
+        out = self.primary.result()
+        out["lookups"] = self.lookups
+        if self.variants:
+            out["offset_review"] = dict(extra_failed_pixels=self.fixed_extra,
+                                        any_failed_pixels=self.primary.failed+self.fixed_extra,
+                                        samples=[dict(offset=k, **v.result()) for k, v in self.variants.items()])
+        if self.adjusted:
+            details = dict(local=self.profile.summary()) if isinstance(self.profile, LocalProfile) else {}
+            out["adaptive_review"] = dict(self.adjusted.result(), **details, device=self.device,
+                                          extra_failed_pixels=self.calibrated_extra,
+                                          any_failed_pixels=self.primary.failed+self.calibrated_extra,
+                                          uncalibrated_pixels=self.unsupported)
+        return out
+
+
+class JointCoverage:
+    """先在共同的样点上排序和合成，再对像素积分。保留原屏幕坐标系中的 UV 导数。"""
+
+    def __init__(self, size, grid, *, optimize=True):
+        self.grid = grid
+        self.size = tuple(n*grid for n in size)
+        self.faces, self.scans, self.copies = [], [], {}
+        self.visits = self.skipped = self.reused = self.samples = self.taps = 0
+        self.optimize = optimize
+
+    def add(self, index, poly, planes, cut):
+        if cut:
+            if cut not in self.copies:
+                other = copy(cut)
+                other.record = dict(cut.record, lod_range=None, taps_range=None, tap_count=0)
+                self.copies[cut] = other
+            cut = self.copies[cut]
+        target = tuple(row[:9] for row in planes) if index >= 0 else None
+        self.scans.append(_scan(poly, self.size, self.grid, len(self.faces)))
+        self.faces.append((index, planes, target, cut))
+
+    def _columns(self, entries):
+        # 一条横跨画面的边只需一对事件。每个子行独立维护半开区间。
+        events = []
+        for _, order, strip, start, end in checked(entries):
+            self.visits += end-start
+            if self.visits > _VISITS:
+                raise QueryError("LIMIT_EXCEEDED", "联合覆盖的子样本访问超过预算", visits=self.visits)
+            events.append((start, strip, order, True))
+            events.append((end, strip, order, False))
+        active = [{} for _ in range(self.grid)]
+        left = targets = 0
+        for right, strip, order, enter in checked(sorted(events)):
+            if targets:
+                for i in range(left, right):
+                    if not i % 512:
+                        check_time()
+                    yield i, active
+            left = right
+            face = self.faces[order]
+            if enter:
+                active[strip][order] = face
+                targets += face[0] >= 0
+            else:
+                del active[strip][order]
+                targets -= face[0] >= 0
+
+    def _shade(self, active, x, y, readings, image_size, anisotropy, last):
+        if not active or not any(f[0] >= 0 for f in active.values()):
+            return None
+        if len(active) > 64:
+            raise QueryError("LIMIT_EXCEEDED", "单个联合子样本超过 64 层")
+        ordered = []
+        for order, (index, planes, target, cut) in active.items():
+            a, gx, gy = planes
+            if isinstance(a[0], Fraction):
+                s, t = Fraction(x)-a[0], Fraction(y)-a[1]
+            else:
+                s, t = x-a[0], y-a[1]
+            depth = float(a[2]+gx[2]*s+gy[2]*t)
+            ordered.append((depth, order, index, s, t, planes, target, cut))
+        ordered.sort()
+        weight, through = 0., 1.
+        cache = {} if self.shared_mask and len(ordered) > 1 else None
+        for i, (_, _, index, s, t, planes, target, cut) in enumerate(ordered):
+            alpha = 1.
+            if cut:
+                alpha = cut.opacity
+                if cut.trace:
+                    before = cut.record["tap_count"]
+                    alpha = cut._alpha(planes, s, t, cache)
+                    taps = cut.record["tap_count"]-before
+                    self.samples += 1
+                    self.taps += taps
+                    self.reused += taps == 0
+                if not cut.blend:
+                    alpha = float(alpha > cut.threshold)
+            if index >= 0 and through and alpha:
+                w = through*alpha
+                weight += w
+                if readings is not None:
+                    pos = interpolate(target, x, y)
+                    major, minor, _, _ = _axes(pos["dx"], pos["dy"], image_size)
+                    level = _lod(max(minor, major/anisotropy), last)
+                    readings.append((w/(self.grid**2), pos["uv"], level, x-.5, y-.5))
+            through *= 1.-alpha
+            if self.optimize and not through:
+                self.skipped += len(ordered)-i-1
+                break
+        return min(weight, 1.)
+
+    def summarize(self, probes, image_size, anisotropy, composite, adaptive):
+        # 不同图像或不同节点变换很少命中。仅在有相同配置的规则时建立子点缓存。
+        # 真正复用仍逐项比较该子点的 UV、导数和过滤参数。
+        keys = [(id(c.chain), c.filter, c.mode, c.anisotropy, c.bias,
+                 tuple(map(tuple, c.trace.get("matrix", ())))) for c in self.copies.values() if c.trace]
+        self.shared_mask = self.optimize and len(set(keys)) < len(keys)
+        grid = self.grid
+        area = grid**2
+        last = max(image_size).bit_length()-1
+        risk = _Risk(composite, adaptive) if composite else None
+        samples = {p: dict(pixel=list(p), hit=False, weight=0., geometry=0.) for p in probes}
+        covered = partial = edges = geometry = geometric_samples = 0
+        effective = 0.
+        for y, entries in groupby(merge(*self.scans), key=lambda e: e[0]):
+            check_time()
+            for x, columns in groupby(self._columns(entries), key=lambda e: e[0]//grid):
+                weights = []
+                readings = [] if risk else None
+                for sx, lines in columns:
+                    for j, active in enumerate(lines):
+                        weight = self._shade(active, (sx+.5)/grid, y+(j+.5)/grid, readings,
+                                             image_size, anisotropy, last)
+                        if weight is not None:
+                            weights.append(weight)
+                if not weights:
+                    continue
+                geometry += 1
+                geometric_samples += len(weights)
+                edges += len(weights) < area
+                value = fsum(weights)/area
+                effective += value
+                covered += value > 0
+                partial += 0 < value < 1.-1e-12
+                data = risk.measure(x, y, readings) if value and risk else None
+                if (x, y) in samples:
+                    item = samples[x, y]
+                    item.update(hit=value > 0, weight=value, geometry=len(weights)/area)
+                    if data:
+                        item["bleed"] = data
+        return dict(grid=grid, geometry_pixels=geometry, edge_pixels=edges,
+                    geometry_effective_pixels=geometric_samples/area, covered_pixels=covered,
+                    effective_pixels=effective, partial_pixels=partial, raster_visits=self.visits,
+                    skipped_fragments=self.skipped, mask_samples=self.samples, reused_samples=self.reused,
+                    tap_count=self.taps, samples=[samples[p] for p in probes], bleed=risk.result() if risk else None)
