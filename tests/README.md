@@ -892,6 +892,37 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第三十轮维护
+
+[透视表面、纹素权重与临界复核](../docs/MAINTENANCE_30.md)依赖 Windows、NumPy、D3D11 硬件和 WARP、Blender 5.1.2，以及第十二轮 128² 图集。使用同一设备与驱动，在仓库根目录运行，保留空的新目录。
+
+```powershell
+$folder = New-Item -ItemType Directory ./taps-evidence -ErrorAction Stop
+$frames = New-Item -ItemType Directory ./taps-frames -ErrorAction Stop
+$maps = $env:BLENDERTOOLS_EDGE_MAPS
+$lod = $env:BLENDERTOOLS_EDGE_LOD
+$taps = $env:BLENDERTOOLS_EDGE_TAPS
+try {
+    $env:BLENDERTOOLS_EDGE_MAPS = (Resolve-Path ./lod-evidence/atlas_lod/result -ErrorAction Stop).Path
+    $env:BLENDERTOOLS_EDGE_LOD = Join-Path $folder.FullName 'training.json'
+    python -B -X utf8 tools/probe_atlas_footprints.py $env:BLENDERTOOLS_EDGE_LOD
+    if ($LASTEXITCODE) { throw 'LOD probe failed' }
+    $env:BLENDERTOOLS_EDGE_TAPS = Join-Path $folder.FullName 'taps.json.gz'
+    python -B -X utf8 tools/probe_atlas_taps.py $env:BLENDERTOOLS_EDGE_TAPS
+    if ($LASTEXITCODE) { throw 'Response probe failed' }
+    blender.exe --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_atlas_taps.py -- $frames.FullName
+    if ($LASTEXITCODE) { throw 'Blender failed' }
+    python -B -X utf8 tools/review_atlas_taps.py $frames.FullName $env:BLENDERTOOLS_EDGE_MAPS $env:BLENDERTOOLS_EDGE_LOD $env:BLENDERTOOLS_EDGE_TAPS
+    if ($LASTEXITCODE) { throw 'Review failed' }
+} finally {
+    $env:BLENDERTOOLS_EDGE_MAPS = $maps
+    $env:BLENDERTOOLS_EDGE_LOD = $lod
+    $env:BLENDERTOOLS_EDGE_TAPS = $taps
+}
+```
+
+先用独立标定板，再用合成脉冲读权重。14 帧分两段，各 7 帧，按设备和 AF 比较 `models` 下的 `baseline`、`sparse`、`corrected`。聚合 `joint` 的 `actual`、`missed` 和 `false_positives`，检查两端 `released` 及回执 `restored`。输出保留在新建目录。
+
 ## 第二十九轮维护
 
 [方向足迹与连续变焦](../docs/MAINTENANCE_29.md)使用上一轮同样的 Windows、NumPy、D3D11、Blender 5.1.2 和第十二轮图集。在仓库根目录执行，每次使用新目录。标定板不读取验收图集或动画。

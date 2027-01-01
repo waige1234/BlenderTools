@@ -8,6 +8,8 @@ Tested on Windows with Blender 5.1.2 and, for offline discovery, Python 3.12.3. 
 
 For asset delivery, use `delivery_check` to compare original and evaluated triangle counts across an explicit object list. You can also [bevel specific edges](EDGE_BEVEL.md), [check UV island overlaps](UV_OVERLAPS.md) and [bake tangent normals or AO from high to low](BAKE_PROJECTION.md). The [worked example](MAINTENANCE_02.md) includes FBX and GLB reimport checks. These detailed guides are in Chinese.
 
+For [local perspective and measured texel weights](MAINTENANCE_30.md), a `FOOTPRINT` group accepts `derivatives="QUAD"`. With a single center sample, set `receiver_margin` and a group `request_limit` to list threshold candidates. Supply a matching `response` for measured positions. The D3D11 fixture measures combined texel weights for a specific view and sampler. Unmeasured positions retain the model's uncertainty.
+
 For [animated UVs and continuous zoom](MAINTENANCE_29.md), set a receiver's `method` to `FOOTPRINT` and `max_anisotropy` to 2, 4, 8 or 16. Inspect coverage of the optional calibration table. The model approximates directional sampling and can miss isolated threshold crossings.
 
 For [fast motion and optical cuts](MAINTENANCE_28.md), inspect `motion_causes` and pass the previous projection scale when tracking zoom. Use `receiver_kernel={"GPU": "FIXED8_XY"}` only for a tested trilinear sampler. Recheck calibration for each UV orientation and filter mode.

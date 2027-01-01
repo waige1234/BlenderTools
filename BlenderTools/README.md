@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+[透视方向与设备响应](../docs/MAINTENANCE_30.md)在 `FOOTPRINT` 组内支持 `derivatives="QUAD"` 和中心子点的实测纹素权重 `response`。配合 `receiver_margin` 和 `request_limit` 先取临界位置，复测后检查 `measured` 和 `local_axes`。
+
 [连续变焦与各向异性足迹](../docs/MAINTENANCE_29.md)可通过 `receiver_lod` 的 `FOOTPRINT` 组指定 AF 上限。逐帧读取 Mapping 和投影，检查 `axis_degrees`、`line_samples`、`calibrated` 和 `fallback`。设备标定为可选项。
 
 [设备插值与镜头变化](../docs/MAINTENANCE_28.md)可通过 `receiver_kernel` 对已核验的设备组启用 `FIXED8_XY`。用 `motion_causes` 区分平移、旋转与变焦，跨过滤模式须重新验证。

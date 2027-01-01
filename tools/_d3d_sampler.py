@@ -325,7 +325,7 @@ class Sampler:
                           _projection(offset, perspective), second_matrix, mask_warp)
 
     def surface(self, levels, size, matrix, offset, planes, mask=None, mask_matrix=None, threshold=.24,
-                layer=(0., 0.), gradient=False, stack_masks=False, opacity=(1., 1.)):
+                layer=(0., 0.), gradient=False, stack_masks=False, opacity=(1., 1.), mode="TRILINEAR"):
         """单独投影目标和遮罩，几何边界在着色器内裁切。mask 为空时读取未裁切图集。"""
         rows = []
         if len(planes) != 2:
@@ -336,7 +336,7 @@ class Sampler:
             values = _matrix(transform)
             values[3], values[7] = warp, 1.
             rows.extend(values)
-        return self._draw(levels, size, matrix, "TRILINEAR", mask, mask_matrix,
+        return self._draw(levels, size, matrix, mode, mask, mask_matrix,
                           overlay=(0., 0., 0., opacity[0] if mask is not None else -1.),
                           cutoff=threshold, shade=True, projection=_projection(offset, 0.), planes=rows, layer=layer, gradient=gradient,
                           stack_masks=stack_masks, strength=opacity[1])

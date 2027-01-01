@@ -57,6 +57,9 @@ def _bins(pairs, field):
 
 def controls(options, out):
     groups = out.get("receiver_points", {})
+    if "receiver_margin" not in options and any(getattr(p, "request_limit", 0)
+                                                 for p in out.get("receiver_lod", {}).values()):
+        _invalid("edge_sampling.receiver_margin", "请求临界响应需要 receiver_margin")
     if "receiver_kernel" in options:
         kernels = options["receiver_kernel"]
         if (type(kernels) is not dict or not kernels or kernels.keys()-groups.keys()
@@ -174,6 +177,8 @@ def validate(profiles, groups):
     count = 0
     for name, row in profiles.items():
         if type(row) is dict and row.get("method") == "FOOTPRINT":
+            if ("response" in row or "request_limit" in row) and groups[name] != [[.5, .5]]:
+                _invalid("edge_sampling.receiver_lod", "纹素响应需要单个像素中心")
             result[name] = Footprint(name, row)
             continue
         if type(row) is dict and row.get("method") == "HISTORY":
@@ -215,12 +220,12 @@ def quad(target, size, last, x, y, uv):
 
 
 class Receiver:
-    def __init__(self, surface, profile, n, info):
+    def __init__(self, surface, profile, n, info, probes=()):
         self.profile, self.n, self.info = profile, n, info
         self.total = self.peak = self.bias = 0.
         info["method"] = "MEASURED" if isinstance(profile, dict) else profile or "ANALYTIC"
         if isinstance(profile, Footprint):
-            self.predict = profile.predictor(tuple(surface.size), surface.last, info)
+            self.predict = profile.predictor(tuple(surface.size), surface.last, info, probes)
         if isinstance(profile, Calibration):
             info.update(method="BASELINE", device=profile.device, supported_bins=len(profile.bias),
                         predicted=0, uncalibrated=0)
@@ -257,6 +262,8 @@ class Receiver:
         return weight, uv, level, u, v
 
     def finish(self):
+        if self.info.get("measured") != self.info.get("response_samples"):
+            _invalid("edge_sampling.receiver_lod", "响应含目标外或当前不可见的位置")
         n = self.info["shade_points"]
         if self.profile and n:
             self.info.update(mean_abs_shift=self.total/n, peak_shift=self.peak, mean_shift=self.bias/n)

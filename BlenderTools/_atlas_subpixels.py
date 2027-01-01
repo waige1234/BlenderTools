@@ -399,7 +399,7 @@ class EdgeStudy(_Rows):
                                                               self.options.get("receiver_normal"),
                                                               self.options.get("receiver_margin"),
                                                               self.options.get("receiver_kernel"),
-                                                              self.options.get("receiver_bands")):
+                                                              self.options.get("receiver_bands"), probes):
                     out["receivers"][name] = dict(**info, **_describe(rows, probes, composite is not None),
                                                   comparison=_compare(refined, rows, selected))
             else:

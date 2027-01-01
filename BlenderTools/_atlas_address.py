@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ._atlas_edges import _scan
 from ._atlas_footprint import Line
+from ._atlas_taps import Measured
 from ._atlas_measure import _angle
 from ._atlas_mipmaps import _coverage, _tile_reader, _validate_size
 from ._core import QueryError
@@ -191,7 +192,8 @@ class ScreenCheck:
     def contribution(self, x, y, uv, lod, kernel=None):
         """只向联合覆盖返回合成必需的 AO 与方向读数，省去各子点的独立峰值统计。"""
         line = uv if isinstance(uv, Line) else None
-        folded = address(line.center if line else uv, self.mode)
+        measured = uv if isinstance(uv, Measured) else None
+        folded = address(uv.center if line or measured else uv, self.mode)
         if folded is None:
             return dict(status="CLIPPED")
         w, h = self.size
@@ -202,7 +204,8 @@ class ScreenCheck:
             _validate_size(w, h, [lod])
             self.max_level = lod
         out = {}
-        taps = (tuple(_line_taps(line, self.size, lod, self.mode)) if line
+        taps = (measured.taps if measured else
+                tuple(_line_taps(line, self.size, lod, self.mode)) if line
                 else tuple(_fixed_taps(uv, self.size, lod, self.mode)) if kernel == "FIXED8_XY"
                 else tuple(_repeat_taps(uv, self.size, lod)) if self.mode == "REPEAT"
                 else tuple(_taps(uv, self.size, lod, self.mode)))

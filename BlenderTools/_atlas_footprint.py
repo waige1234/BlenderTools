@@ -2,10 +2,11 @@
 
 from bisect import bisect_right
 from functools import lru_cache
-from math import atan2, ceil, cos, degrees, log2, sin
+from math import atan2, ceil, cos, degrees, floor, fsum, log2, sin
 from typing import NamedTuple
 
 from ._atlas_projection import _axes
+from ._atlas_taps import Response, distribution, quad_gradients
 from ._queries import _invalid
 
 
@@ -42,9 +43,16 @@ def _bracket(values, x, circular=False):
 class Footprint:
     def __init__(self, name, row):
         limit = row.get("max_anisotropy")
-        if (set(row)-{"method", "max_anisotropy", "calibration"} or type(limit) is not int
+        if (set(row)-{"method", "max_anisotropy", "calibration", "response", "derivatives", "request_limit"} or type(limit) is not int
                 or limit not in (2, 4, 8, 16)):
             _invalid(_FIELD, "FOOTPRINT 需要 max_anisotropy 为 2、4、8 或 16")
+        self.derivatives = row.get("derivatives", "ANALYTIC")
+        if self.derivatives not in ("ANALYTIC", "QUAD"):
+            _invalid(_FIELD, "导数需为 ANALYTIC 或 QUAD")
+        self.response = Response(row["response"], name, limit) if "response" in row else None
+        self.request_limit = row.get("request_limit", 0)
+        if "request_limit" in row and (type(self.request_limit) is not int or not 1 <= self.request_limit <= 1024):
+            _invalid(_FIELD, "request_limit 需要 1 至 1024 的整数")
         self.limit = limit
         self.device = name
         self.table = {}
@@ -92,7 +100,7 @@ class Footprint:
                                  for i, wa in directions for k, wq in widths)
         return correction
 
-    def predictor(self, size, last, info):
+    def predictor(self, size, last, info, probes=()):
         # 仿射三角形整片共用导数。透视变化时仍按原始浮点导数逐点求值。
         @lru_cache(maxsize=256)
         def solve(dx, dy):
@@ -110,20 +118,47 @@ class Footprint:
         info.update(method="FOOTPRINT", device=self.device, max_anisotropy=self.limit,
                     calibration_samples=len(self.table), calibrated=0, fallback=0, line_samples=0)
 
+        local = set(probes)
+        if self.response:
+            if size != self.response.size:
+                _invalid(_FIELD, "响应与实际图集尺寸不符")
+            info.update(response_samples=len(self.response.rows), measured=0, texel_contributions=0)
+        info.update(derivatives=self.derivatives, local_axes=[])
+
         def predict(target, x, y, uv):
             a, gx, gy = target
             q = a[3]+gx[3]*(x-a[0])+gy[3]*(y-a[1])
-            dx = (gx[4]-uv[0]*gx[3])/q, (gx[5]-uv[1]*gx[3])/q
-            dy = (gy[4]-uv[0]*gy[3])/q, (gy[5]-uv[1]*gy[3])/q
+            measured = None
+            if self.derivatives == "QUAD" or self.response:
+                dx, dy = quad_gradients(q, gx, gy, x, y, uv)
+                if self.response:
+                    measured = self.response.match(x, y, uv, dx, dy)
+            if self.derivatives == "ANALYTIC":
+                dx = (gx[4]-uv[0]*gx[3])/q, (gx[5]-uv[1]*gx[3])/q
+                dy = (gy[4]-uv[0]*gy[3])/q, (gy[5]-uv[1]*gy[3])/q
             level, angle, step, count, matched = solve(dx, dy)
+            pixel = floor(x), floor(y)
+            if pixel in local:
+                detail = dict(pixel=list(pixel), position=[x, y], axis_degrees=angle, predicted_lod=level)
+                if measured:
+                    detail["distribution"] = distribution(measured, size)
+                info["local_axes"].append(detail)
+            bounds = info.get("axis_degrees")
+            if bounds is None:
+                info["axis_degrees"] = [angle, angle]
+            else:
+                bounds[0], bounds[1] = min(bounds[0], angle), max(bounds[1], angle)
+            if measured:
+                info["measured"] += 1
+                info["texel_contributions"] += len(measured.taps)
+                return fsum(k*w for k, _, _, w, _ in measured.taps), measured
             info["line_samples"] += count
             info["calibrated" if matched else "fallback"] += 1
-            for key, value in (("axis_degrees", angle), ("line_count", count)):
-                bounds = info.get(key)
-                if bounds is None:
-                    info[key] = [value, value]
-                else:
-                    bounds[0], bounds[1] = min(bounds[0], value), max(bounds[1], value)
+            bounds = info.get("line_count")
+            if bounds is None:
+                info["line_count"] = [count, count]
+            else:
+                bounds[0], bounds[1] = min(bounds[0], count), max(bounds[1], count)
             return level, Line(tuple(uv), step, count)
 
         return predict

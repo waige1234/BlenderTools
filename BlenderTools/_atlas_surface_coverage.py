@@ -10,6 +10,7 @@ from ._atlas_joint_coverage import _Risk
 from ._atlas_perspective import _edges, Projection
 from ._atlas_projection import _axes, _lod
 from ._atlas_receiver import Receiver
+from ._atlas_taps import requests
 from ._core import QueryError, checked
 
 
@@ -203,7 +204,7 @@ class Surface:
     def _inside(self, x, y):
         return _inside(self.edges, x, y)
 
-    def receivers(self, patterns, composite, profiles=None, normal=None, margin=None, kernels=None, bands=None):
+    def receivers(self, patterns, composite, profiles=None, normal=None, margin=None, kernels=None, bands=None, probes=()):
         x0, x1, y0, y1 = self.bounds
         pixels = (x1-x0)*(y1-y0)
         if pixels > 262144 or pixels*sum(map(len, patterns.values())) > 4194304:
@@ -230,7 +231,7 @@ class Surface:
                 info.update(normal_rule=normal, raw_peak=0., raw_failed=0, review_pixels=0)
             if margin and risk:
                 info.update(critical_pixels=0, critical_demotions=0)
-            receiver = Receiver(self, (profiles or {}).get(name), n, info)
+            receiver = Receiver(self, (profiles or {}).get(name), n, info, probes)
             width = margin
             if bands:
                 width = (bands.get(name) or {}).get(info["method"], margin)
@@ -276,5 +277,7 @@ class Surface:
             if save:
                 shared_count = info["shade_points"]
                 shared_limits = info["lod_range"]
+            if getattr(receiver.profile, "request_limit", 0):
+                requests(rows, receiver.profile, info, risk.primary.base.limits)
             receiver.finish()
             yield name, rows, info

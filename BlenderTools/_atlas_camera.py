@@ -340,6 +340,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     receiver_lod 的 method=FOOTPRINT 按当前导数沿主轴积分。max_anisotropy 为 2/4/8/16，
     可附 calibration={device, max_anisotropy, samples}。样本为方向角、轴比、长轴 log2
     宽度、有效 LOD。图集主查询仍用 anisotropy=1，独立接收组汇报方向、采样数和标定覆盖。
+    FOOTPRINT 可指定 derivatives=QUAD，按当前 2×2 片元组估计局部方向，默认 ANALYTIC。
+    local_axes 返回探针方向。response 可指定同设备与过滤上限的 REPEAT 中心纹素响应，
+    逐点核对 UV 和相邻差分。已测位置按实测权重积分，其他位置保留预测。
+    配合 receiver_margin 给 request_limit=1 至 1024，返回未测临界和超限位置 response_requests。
     receiver_bands 按组覆盖 BASELINE、HISTORY 的临界宽度，未命中时使用 receiver_margin。
     动态遮罩可指定根层 opacity_node，从图像 Alpha 直连的乘法节点读取第二输入。
     LAYERED 同样要求 2/8，支持 1 至 32 个互不重叠的共面连续目标三角形，以及
@@ -466,6 +470,9 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
             if trace and extension and trace["extension"] != extension:
                 _invalid("extension", "寻址方式与材质图像节点不符")
             mode = trace["extension"] if trace else extension or "EXTEND"
+            if mode != "REPEAT" and any(getattr(p, "response", None) for p in
+                                        (edge_sampling or {}).get("receiver_lod", {}).values()):
+                _invalid("edge_sampling.receiver_lod", "实测纹素响应仅支持 REPEAT")
             if sources and trace and trace["interpolation"] != "Linear":
                 _invalid("texture", "串色模型仅支持 Linear 图像节点")
             checker = (ScreenCheck(sources, image_size, mode, tolerance, normal_tolerance_degrees)
