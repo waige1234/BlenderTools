@@ -43,6 +43,7 @@ def capture(params, options):
     if TARGETS:
         support["geometry"] = [[x, y, g] for (x, y), (g, _, _) in sorted(state["rows"].items())]
         if "receiver_points" in options:
+            check("receivers" in state, report.get("receiver_status"))
             support["receivers"] = dict(zip(POINTS, state["receivers"], strict=True))
     elif TILTS and options["pattern"] == "AREA":
         support["priority"] = [[x, y, row["priority_channels"]] for (x, y), (_, _, row)
@@ -58,7 +59,7 @@ def capture(params, options):
 def measure(root, scene, cfg, side, spec, maps, step=None):
     label, angle, cross, threshold = spec
     name = f"{side}_{label}"
-    params, _ = blend.parameters(cfg, "clip", side, "BASE", 1., "CLIP")
+    params, _ = blend.parameters(cfg, "stack" if WIDTH else "clip", side, "BASE", 1., "CLIP")
     if step is not None:
         name += f"_{step}"
         scene.frame_set(1+step)
@@ -67,6 +68,8 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         cfg[1].rotation_euler.y = radians(TARGETS[label])
         cfg[1].scale = (.76, .76, 1.)
         cfg[2].scale = (.69, .69, 1.)
+    if WIDTH:
+        cfg[3].scale = (WIDTH[label], .31, 1.)
     if TILTS:
         cfg[2].rotation_euler.y = radians(TILTS[label])
     params["probes"] = [(64+i, 60+j) for i in range(8) for j in range(4)]
@@ -94,6 +97,8 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         modes = (("STRATIFIED", 4), ("AREA", 4), ("STRATIFIED", 12), ("AREA", 12))
     if TARGETS:
         modes = (("AREA", 4), ("SURFACE", 4), ("AREA", 12), ("SURFACE", 12))
+    if WIDTH:
+        modes = (("STRATIFIED", 4), ("LAYERED", 4), ("STRATIFIED", 12), ("LAYERED", 12))
     for mode, factor in modes:
         options = dict(grid=8, budget=factor*side**2, review_grid=2, band=.36, pattern=mode)
         if step is not None:
@@ -108,7 +113,12 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
               "independent holdout")
         runs[mode+str(factor)] = row
     if TARGETS:
-        receiver, reference = capture(params, dict(options, budget=0, receiver_points=POINTS))
+        extra = {}
+        if WIDTH:
+            key = f"{side}_{label}_{STEPS[step]}"
+            profiles = {k: data["frames"][key] for k, data in DEVICES.items()}
+            extra["receiver_lod"] = dict(quad="QUAD", **profiles)
+        receiver, reference = capture(params, dict(options, budget=0, receiver_points=POINTS, **extra))
         check(control == reference and before == snapshot(), "receiver restore")
     folder = root/name
     plan = success(bt.plan_render_still(scene_uid=scene.session_uid, output_dir=str(folder), timeout=600))
@@ -129,11 +139,14 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
                                            camera_x=cfg[0].location.x, label=label)
     if TARGETS:
         motion.update(target=cfg[1].rotation_euler.y, receiver=receiver)
-        check(runs["SURFACE12"]["data"]["area"]["surface"], "surface unsupported")
+        surface = runs["LAYERED12" if WIDTH else "SURFACE12"]["data"]["area"]
+        check(surface["surface"], "surface unsupported")
+        if WIDTH:
+            motion["width"] = cfg[3].scale.x
     if TILTS:
         motion["tilt"] = cfg[2].rotation_euler.y
         check(abs(motion["tilt"]-radians(TILTS[label])) < 1e-6, "panel angle")
-        print("area", runs["SURFACE12" if TARGETS else "AREA12"]["data"]["area"], flush=True)
+        print("area", runs["LAYERED12" if WIDTH else "SURFACE12" if TARGETS else "AREA12"]["data"]["area"], flush=True)
     return dict(**motion, side=side, name=name, distance=cfg[0].location.z, runs=runs, review=control,
                 sha256=digest(folder/"main.png"), restored=True)
 
@@ -155,22 +168,35 @@ def exercise(root, motion):
         bpy.context.window.scene = scene
         cfg = blend.setup(scene)
         fixture19.blend = blend
+        if WIDTH:
+            mesh = cfg[1].data
+            mesh.clear_geometry()
+            mesh.from_pydata([(-1, -1, 0), (1, -1, 0), (1, 0, 0), (.25, 0, 0),
+                              (.25, 1, 0), (-1, 1, 0)], [], [(0, 1, 2, 3, 4, 5)])
+            uv = mesh.uv_layers.get("Atlas") or mesh.uv_layers.new(name="Atlas")
+            for loop in mesh.loops:
+                x, y = mesh.vertices[loop.vertex_index].co[:2]
+                uv.uv[loop.index].vector = ((x+1)/2, (y+1)/2)
+            mesh.update()
         fixture19.prepare(scene, cfg)
         if motion:
             def transforms():
-                return [(tuple(o.rotation_euler), tuple(o.scale)) for o in cfg[1:3]]
+                return [(tuple(o.rotation_euler), tuple(o.scale), tuple(o.location)) for o in cfg[1:4]]
 
             original_poses = transforms()
             cam = cfg[0]
             initial = tuple(cam.location), scene.frame_current, scene.frame_subframe
             try:
                 cases = [measure(root, scene, cfg, side, spec, maps, i)
-                         for side in (64, 48, 32) for spec in CASES for i in range(len(STEPS))]
+                         for side in ((32, 48, 64) if WIDTH else (64, 48, 32))
+                         for spec in CASES for i in range(len(STEPS))]
+                if WIDTH:
+                    cases.sort(key=lambda item: -item["side"])
             finally:
                 scene.frame_set(initial[1], subframe=initial[2])
                 cam.location = initial[0]
-                for obj, (rotation, scale) in zip(cfg[1:3], original_poses):
-                    obj.rotation_euler, obj.scale = rotation, scale
+                for obj, (rotation, scale, location) in zip(cfg[1:4], original_poses):
+                    obj.rotation_euler, obj.scale, obj.location = rotation, scale, location
                 bpy.context.view_layer.update()
             check(transforms() == original_poses, "panel restore")
             check(initial == (tuple(cam.location), scene.frame_current, scene.frame_subframe), "camera restore")
@@ -183,13 +209,17 @@ def exercise(root, motion):
     check(bpy.context.scene == original and state.selection() == baseline and not bpy.data.filepath,
           "factory scene restore")
     check(all(digest(Path(source)/key) == value for key, value in hashes.items()), "map state")
-    return dict(pid=os.getpid(), version=bpy.app.version_string, build=bpy.app.build_hash.decode(),
+    calibration = {}
+    if WIDTH:
+        calibration = dict(lod_digest=digest(Path(os.environ["BLENDERTOOLS_EDGE_LOD"])))
+    return dict(**calibration, pid=os.getpid(), version=bpy.app.version_string, build=bpy.app.build_hash.decode(),
                 filter=scene.cycles.pixel_filter_type, samples=scene.cycles.samples, device=scene.cycles.device,
                 sources=hashes, peak_bytes=peak_bytes(), cases=cases, restored=True)
 
 
-def main(script, motion=False, tilted=False, surface=False):
+def main(script, motion=False, tilted=False, surface=False, layered=False):
     global bpy, bt, edges, state, peak_bytes, check, digest, success, blend, fixture19, CASES, STEPS, TILTS, TARGETS, POINTS
+    global WIDTH, DEVICES
     import bpy
     sys.dont_write_bytecode = True
     folder = Path(__file__).resolve().parent
@@ -205,7 +235,14 @@ def main(script, motion=False, tilted=False, surface=False):
     import blender_atlas_blend as blend
     import blender_atlas_subpixels as fixture19
     TILTS, TARGETS = {}, {}
-    if surface:
+    WIDTH, DEVICES = {}, {}
+    if layered:
+        import json
+        from tools.review_atlas_layers import CASES, TILTS, STEPS, TARGETS, POINTS, WIDTH
+        DEVICES = json.loads(Path(os.environ["BLENDERTOOLS_EDGE_LOD"]).read_bytes())
+        check(set(DEVICES) == {"HARDWARE", "WARP"} and os.environ.get("BLENDERTOOLS_EDGE_MAPS"), "sources")
+        motion = True
+    elif surface:
         from tools.review_atlas_surface import CASES, TILTS, STEPS, TARGETS, POINTS
         motion = True
     elif tilted:

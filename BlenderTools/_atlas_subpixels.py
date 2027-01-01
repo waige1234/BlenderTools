@@ -6,6 +6,7 @@ from math import ceil, floor, fsum, hypot
 from ._atlas_blend import Composite
 from ._atlas_joint_coverage import JointCoverage
 from ._atlas_projection import spans
+from . import _atlas_layers, _atlas_receiver
 from . import _atlas_area, _atlas_surface_coverage, _atlas_strata as strata
 from ._core import QueryError, checked
 from ._queries import _invalid
@@ -20,7 +21,7 @@ def validate_edges(options, base):
     if options is None:
         return None
     fields = {"budget", "grid", "review_grid", "band", "pattern", "visibility_band", "receiver_samples",
-              "receiver_points"}
+              "receiver_points", "receiver_lod"}
     if type(options) is not dict or options.keys()-fields:
         _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
     grid = options.get("grid", 8)
@@ -36,8 +37,8 @@ def validate_edges(options, base):
     if type(band) not in (float, int) or not 0 <= band <= 1:
         _invalid("edge_sampling.band", "阈值邻域须在 0 至 1 内")
     pattern = options.get("pattern", "GRID")
-    if type(pattern) is not str or pattern not in ("GRID", "STRATIFIED", "AREA", "SURFACE"):
-        _invalid("edge_sampling.pattern", "请选择 GRID、STRATIFIED、AREA 或 SURFACE")
+    if type(pattern) is not str or pattern not in ("GRID", "STRATIFIED", "AREA", "SURFACE", "LAYERED"):
+        _invalid("edge_sampling.pattern", "请选择 GRID、STRATIFIED、AREA、SURFACE 或 LAYERED")
     if pattern != "GRID" and (grid != 8 or base != 2):
         _invalid("edge_sampling.pattern", "分层采样要求 joint_grid=2，grid=8")
     out = dict(grid=grid, review_grid=review, budget=budget, band=band)
@@ -45,13 +46,13 @@ def validate_edges(options, base):
         out["pattern"] = pattern
     if "receiver_samples" in options:
         n = options["receiver_samples"]
-        if pattern not in ("AREA", "SURFACE") or type(n) is not int or not 1 <= n <= 16777216:
-            _invalid("edge_sampling.receiver_samples", "AREA 或 SURFACE 接受每像素 1 至 16777216 个接收样本")
+        if pattern not in ("AREA", "SURFACE", "LAYERED") or type(n) is not int or not 1 <= n <= 16777216:
+            _invalid("edge_sampling.receiver_samples", "AREA、SURFACE 或 LAYERED 接受每像素 1 至 16777216 个接收样本")
         out["receiver_samples"] = n
     if "receiver_points" in options:
         groups = options["receiver_points"]
-        if pattern != "SURFACE" or type(groups) is not dict or not 1 <= len(groups) <= 4:
-            _invalid("edge_sampling.receiver_points", "SURFACE 接受 1 至 4 组命名的像素内坐标")
+        if pattern not in ("SURFACE", "LAYERED") or type(groups) is not dict or not 1 <= len(groups) <= 4:
+            _invalid("edge_sampling.receiver_points", "SURFACE 或 LAYERED 接受 1 至 4 组命名的像素内坐标")
         out["receiver_points"] = {}
         for name, points in groups.items():
             if (type(name) is not str or not name.strip() or len(name) > 64
@@ -61,6 +62,8 @@ def validate_edges(options, base):
                     or len(set(map(tuple, points))) != len(points)):
                 _invalid("edge_sampling.receiver_points", "每组需要 1 至 64 个不重复的 [0,1) 坐标对")
             out["receiver_points"][name] = list(map(list, points))
+    if "receiver_lod" in options:
+        out["receiver_lod"] = _atlas_receiver.validate(options["receiver_lod"], out.get("receiver_points", {}))
     if "visibility_band" in options:
         pair = options["visibility_band"]
         if (type(pair) not in (tuple, list) or len(pair) != 2 or any(type(t) not in (int, float) for t in pair)
@@ -191,7 +194,7 @@ class EdgeStudy(_Rows):
         self.size, self.options = size, options
         self.polys, self.thin, self.boundary = [], [], {}
         self.priority = {}
-        self.hints = {} if options.get("pattern") in ("STRATIFIED", "AREA", "SURFACE") else None
+        self.hints = {} if options.get("pattern") in ("STRATIFIED", "AREA", "SURFACE", "LAYERED") else None
         self.area = None
         self.footprints = 0
         self.bounds = [size[0], 0, size[1], 0]
@@ -240,7 +243,7 @@ class EdgeStudy(_Rows):
     def _select(self):
         visits = 0
         gap = .5/(64 if self.hints is not None else self.options["grid"])
-        if self.options.get("pattern") == "SURFACE":
+        if self.options.get("pattern") in ("SURFACE", "LAYERED"):
             gap = 0.
         for (_, a, b), thin in checked(self.boundary.items()):
             # 整条边都贴近同一条像素线时，加密网格也没有点落在这条缝中。
@@ -286,8 +289,10 @@ class EdgeStudy(_Rows):
             stats = scan.summarize(probes, image_size, anisotropy, raw, None)
             return scan.observer.rows, stats
 
-        if self.options.get("pattern") in ("AREA", "SURFACE"):
-            if self.options["pattern"] == "SURFACE":
+        if self.options.get("pattern") in ("AREA", "SURFACE", "LAYERED"):
+            if self.options["pattern"] == "LAYERED":
+                self.area = _atlas_layers.prepare(base.faces, self.polys, image_size, anisotropy)
+            elif self.options["pattern"] == "SURFACE":
                 self.area = _atlas_surface_coverage.prepare(base.faces, self.polys, image_size, anisotropy)
             else:
                 self.area = _atlas_area.prepare(base.faces, self.polys)
@@ -327,14 +332,14 @@ class EdgeStudy(_Rows):
             out["footprint_candidates"] = self.footprints
             out["allocation"] = [dict(points=n, pixels=sum(k == n for k in plans.values()))
                                  for n in ((4, 8, 16, 32, 48, 64) if self.area else (16, 32, 48, 64))]
-            if self.options.get("pattern") in ("AREA", "SURFACE"):
+            if self.options.get("pattern") in ("AREA", "SURFACE", "LAYERED"):
                 stats = self.area.stats if self.area else dict(pixels=0, cells=0, mixed_cells=0, shade_points=0,
                                                             confirmed=0, disputed=0)
                 if not self.area and "receiver_samples" in self.options:
                     stats.update(priority=0, review=0)
                 out["area"] = dict(**stats, projective=bool(self.area and self.area.projection),
                                    fallback_pixels=len(selected)-stats["pixels"])
-                if self.options["pattern"] == "SURFACE":
+                if self.options["pattern"] in ("SURFACE", "LAYERED"):
                     out["area"]["surface"] = bool(self.area)
             for sample in primary["samples"]:
                 sample["points"] = plans.get(tuple(sample["pixel"]), 0)
@@ -353,10 +358,11 @@ class EdgeStudy(_Rows):
             for sample in primary["samples"]:
                 sample["visibility"] = classify(sample["weight"])
         if "receiver_points" in self.options:
+            profiles = out.pop("receiver_lod", None)
             out["receivers"] = {}
             if self.area:
                 raw = Composite(composite.base) if composite else None
-                for name, rows, info in self.area.receivers(self.options["receiver_points"], raw):
+                for name, rows, info in self.area.receivers(self.options["receiver_points"], raw, profiles):
                     out["receivers"][name] = dict(**info, **_describe(rows, probes, composite is not None),
                                                   comparison=_compare(refined, rows, selected))
             else:

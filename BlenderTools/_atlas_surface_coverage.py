@@ -7,7 +7,8 @@ from . import _atlas_area as area
 from ._atlas_cutouts import _sample
 from ._atlas_joint_coverage import _Risk
 from ._atlas_perspective import _edges, Projection
-from ._atlas_projection import _axes, _lod, interpolate
+from ._atlas_projection import _axes, _lod
+from ._atlas_receiver import Receiver
 from ._core import QueryError, checked
 
 
@@ -107,6 +108,7 @@ class Surface:
                           disputed=0, target_edges=0, mask_edges=0, lod_range=None)
         self.receiver_samples = None
         self.eligible = {}
+        self.pending = {}
 
     def _parts(self, x, y):
         poly = _split(_PIXEL, self.edges, x, y)
@@ -129,30 +131,41 @@ class Surface:
     def contains(self, x, y):
         p = x, y
         if p not in self.eligible:
-            self.eligible[p] = self._parts(x, y) is not None
+            parts = self._parts(x, y)
+            self.eligible[p] = parts is not None
+            if parts and len(self.pending) < 2048:
+                self.pending[p] = parts
         return self.eligible[p]
 
     def _read(self, x, y, weight, stats):
-        point = interpolate(self.target, x, y)
-        major, minor, _, _ = _axes(point["dx"], point["dy"], self.size)
-        level = _lod(max(minor, major/self.anisotropy), self.last)
+        a, gx, gy = self.target
+        s, t = x-a[0], y-a[1]
+        q = a[3]+gx[3]*s+gy[3]*t
+        if q <= 0:
+            raise ArithmeticError("投影倒数深度无效")
+        u = (a[4]+gx[4]*s+gy[4]*t)/q
+        v = (a[5]+gx[5]*s+gy[5]*t)/q
+        if not gx[3] and not gy[3] and stats["lod_range"]:
+            level = stats["lod_range"][0]
+        else:
+            dx = (gx[4]-gx[3]*u)/q, (gx[5]-gx[3]*v)/q
+            dy = (gy[4]-gy[3]*u)/q, (gy[5]-gy[3]*v)/q
+            major, minor, _, _ = _axes(dx, dy, self.size)
+            level = _lod(max(minor, major/self.anisotropy), self.last)
         limits = stats["lod_range"]
         if limits is None:
             stats["lod_range"] = [level, level]
         else:
             limits[0], limits[1] = min(limits[0], level), max(limits[1], level)
         stats["shade_points"] += 1
-        return weight, point["uv"], level, x-.5, y-.5
+        return weight, [u, v], level, x-.5, y-.5
 
     def measure(self, x, y, count, risk, level):
-        geometry, tris, footprint = self._parts(x, y)
+        geometry, tris, footprint = self.pending.pop((x, y), None) or self._parts(x, y)
         stats = self.stats
         stats["pixels"] += 1
         stats["target_edges"] += geometry < 1.-1e-9
-        if footprint:
-            stats["mask_edges"] += bool(tris)
-            corners, u, v, inverse = footprint
-            tris.extend(area._footprint(self.projection.cut, corners, stats, u, v, inverse))
+        self._integrate(tris, footprint, stats)
         total = fsum(t[0] for t in tris)
         weight = min(geometry, total)
         data = None
@@ -161,6 +174,12 @@ class Surface:
             readings = [self._read(x+s, y+t, weight/n, stats) for s, t in area._samples(tris, total, n)]
             data = area._measure_risk(self, x, y, weight, risk, readings)
         return geometry, weight, data
+
+    def _integrate(self, tris, footprint, stats):
+        if footprint:
+            stats["mask_edges"] += bool(tris)
+            corners, u, v, inverse = footprint
+            tris.extend(area._footprint(self.projection.cut, corners, stats, u, v, inverse))
 
     def _visible(self, x, y):
         if not self.mask or not _inside(self.mask, x, y):
@@ -172,7 +191,10 @@ class Surface:
         v = (a[10]+(s*self.projection.vx+t*self.projection.vy)/cut.h)/q
         return _sample(cut.alpha, cut.w, cut.h, u, v, "REPEAT", True)*cut.opacity <= cut.threshold
 
-    def receivers(self, patterns, composite):
+    def _inside(self, x, y):
+        return _inside(self.edges, x, y)
+
+    def receivers(self, patterns, composite, profiles=None):
         x0, x1, y0, y1 = self.bounds
         pixels = (x1-x0)*(y1-y0)
         if pixels > 262144 or pixels*sum(map(len, patterns.values())) > 4194304:
@@ -182,19 +204,25 @@ class Surface:
             n = len(points)
             rows = {}
             info = dict(positions=pixels*n, shade_points=0, lod_range=None)
+            receiver = Receiver(self, (profiles or {}).get(name), n, info)
             for y in range(y0, y1):
                 for x in checked(range(x0, x1)):
                     geometry = hits = 0
                     readings = []
-                    for u, v in points:
+                    for k, (u, v) in enumerate(points):
                         sx, sy = x+u, y+v
-                        if _inside(self.edges, sx, sy):
+                        if self._inside(sx, sy):
                             geometry += 1
-                            if self._visible(sx, sy):
-                                hits += 1
+                            through = self._visible(sx, sy)
+                            if through:
+                                hits += through
                                 if risk:
-                                    readings.append(self._read(sx, sy, 1./n, info))
+                                    sample = self._read(sx, sy, through/n, info)
+                                    if receiver.profile:
+                                        sample = receiver.adjust(self, k, sample)
+                                    readings.append(sample)
                     if geometry:
                         data = risk.measure(x, y, readings) if hits and risk else None
                         rows[x, y] = geometry/n, hits/n, data
+            receiver.finish()
             yield name, rows, info

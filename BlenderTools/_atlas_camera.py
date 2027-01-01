@@ -325,6 +325,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     joint_grid 大于 1 且小于 grid。budget 只计补采子点，整像素替换。grid 可选 4、8、16。
     review_grid 可选 0、2、4、8，独立错位复核另计，0 关闭。band 为裁切阈值邻域 [0,1]。
     pattern 默认 GRID。STRATIFIED 要求 joint_grid=2、grid=8，按每轮 16 点分配至多 64 点。
+    LAYERED 同样要求 2/8，支持 1 至 32 个互不重叠的共面连续目标三角形，以及
+    最多四个前景四边形，其中至多一个为 BASE 线性重复裁切，其余为常量透明度。
+    SURFACE 和 LAYERED 的 receiver_lod 按 receiver_points 组名指定 QUAD 相邻差分，
+    或 origin、size、points、levels 实测层级，行从下到上，子点为最快变化维。
     SURFACE 要求 joint_grid=2、grid=8。支持连续凸四边形目标与可选前景平面，轮廓按屏幕
     面积裁剪，目标 UV 与 LOD 逐子点计算。前景仍限 BASE 线性重复硬裁切。
     receiver_points={名称: [[x,y],...]} 可按像素左下角起算的坐标单独复核，等权分布，
@@ -337,7 +341,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     双线性混合项用分片近似。其余像素回退分层。area 单列处理像素、单元、图集点数和回退量。
     可选 visibility_band=[low, high]。按目标贡献将有几何的像素和指定探针分为 LOW、
     BORDERLINE、HIGH。临界区 [low, high) 可供跨帧复核，查询不保存上一帧或改动权重。
-    joint.edge_sampling 单列细面候选、加密和复核。串色只比较原始 LOD。错位差异只作预警。
+    joint.edge_sampling 单列细面候选、加密和复核。主结果按原始 LOD 比较串色。错位差异只作预警。
     visibility 给出有效像素和多层范围。bleed.composite 对 AO 按贡献合成、法线逐层取峰值。
     texture 或裁切节点显式给 dynamic=True
     读取当前帧的求值 Mapping，不切帧。
@@ -380,6 +384,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     if type(joint_grid) is not int or joint_grid not in (1, 2, 4, 8):
         _invalid("joint_grid", "联合覆盖网格须为 1、2、4、8")
     edge_sampling = validate_edges(edge_sampling, joint_grid)
+    if edge_sampling and "receiver_lod" in edge_sampling and not maps:
+        _invalid("edge_sampling.receiver_lod", "接收端选层复核需要图集")
     if joint_grid > 1 and any(r.grid > 1 for slots in rules.values() for r in slots.values()):
         _invalid("joint_grid", "联合采样不能和独立遮罩子采样同时启用")
     spec = validate_texture(texture) if texture is not None else None

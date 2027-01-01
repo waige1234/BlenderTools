@@ -21,7 +21,7 @@ _SHADER = b"""
 cbuffer Params : register(b0) {
     float4 row0, row1, row2, row3;
     float4 overlay, clipRule, screen, second0, second1;
-    float4 back0, back1, front0, front1;
+    float4 back0, back1, front0, front1, layer;
 };
 Texture2D<float4> atlas : register(t0);
 Texture2D<float4> maskTex : register(t1);
@@ -71,6 +71,11 @@ float4 ps(Vertex v) : SV_TARGET {
     }
     if (back1.w > 0) {
         if (any(panel.xy < 0) || any(panel.xy >= 1)) alpha = 0;
+        if (layer.x > 0) {
+            float2 local = pointUV - .5 + float2(layer.y, 0);
+            if (abs(local.x) < layer.x && abs(local.y) < .31) alpha += (1-alpha)*.375;
+            if (base.x >= .625 && base.y >= .5) alpha = 1;
+        }
         if (any(base.xy < 0) || any(base.xy >= 1)) alpha = 1;
     }
     if (clipRule.y > 0) {
@@ -80,6 +85,13 @@ float4 ps(Vertex v) : SV_TARGET {
         value.rgb = float3(value.r, value.r * saturate(dot(normal, light)), value.g);
     }
     return float4(lerp(value.rgb, overlay.rgb, alpha), alpha);
+}
+"""
+
+
+# 复用与实际着色相同的 UV 计算，独立回读像素着色器的两列导数。
+_GRADIENT = _SHADER.split(b"    float4 value = atlas.Sample", 1)[0]+b"""
+    return float4(ddx(uv), ddy(uv));
 }
 """
 
@@ -147,13 +159,13 @@ def _describe(device, kind, level):
                     feature_level=f"0x{level:04x}", api="D3D11", shader_sha256=sha256(_SHADER).hexdigest())
 
 
-def _shader(stack, compiler, device, entry, slot):
+def _shader(stack, compiler, device, entry, slot, source=_SHADER):
     blob, log = _P(), _P()
     compile_ = compiler.D3DCompile
     compile_.restype = _HR
     compile_.argtypes = [_P, _N, _P, _P, _P, ct.c_char_p, ct.c_char_p, _U, _U, _P, _P]
     try:
-        status = compile_(_SHADER, len(_SHADER), None, None, None, entry, entry+b"_5_0",
+        status = compile_(source, len(source), None, None, None, entry, entry+b"_5_0",
                           0, 0, ct.byref(blob), ct.byref(log))
         if status < 0 and log:
             error = ct.string_at(_method(log, 3, _P)(), _method(log, 4, _N)())
@@ -248,6 +260,7 @@ class Sampler:
             self.info = _describe(dev, self.kind, level.value)
             self._vs = _shader(stack, compiler, dev, b"vs", 12)
             self._ps = _shader(stack, compiler, dev, b"ps", 15)
+            self._gradient = _shader(stack, compiler, dev, b"ps", 15, _GRADIENT)
             self._samplers = {}
             for name, (mode, aniso, high) in _FILTERS.items():
                 desc = _SamplerDesc(mode, (_U*3)(1, 1, 1), 0., aniso, 1, (_F*4)(), 0., high)
@@ -293,7 +306,8 @@ class Sampler:
                           (*color, opacity), -1 if threshold is None else threshold, shade, coverage_grid,
                           _projection(offset, perspective), second_matrix, mask_warp)
 
-    def surface(self, levels, size, matrix, offset, planes, mask=None, mask_matrix=None, threshold=.24):
+    def surface(self, levels, size, matrix, offset, planes, mask=None, mask_matrix=None, threshold=.24,
+                layer=(0., 0.), gradient=False):
         """单独投影目标和遮罩，几何边界在着色器内裁切。mask 为空时读取未裁切图集。"""
         rows = []
         if len(planes) != 2:
@@ -306,11 +320,11 @@ class Sampler:
             rows.extend(values)
         return self._draw(levels, size, matrix, "TRILINEAR", mask, mask_matrix,
                           overlay=(0., 0., 0., 1. if mask is not None else -1.),
-                          cutoff=threshold, shade=True, projection=_projection(offset, 0.), planes=rows)
+                          cutoff=threshold, shade=True, projection=_projection(offset, 0.), planes=rows, layer=layer, gradient=gradient)
 
     def _draw(self, levels, size, matrix, mode, masks, mask_matrix=None,
               mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1,
-              projection=(0., 0., 0.), second_matrix=None, mask_warp=0., planes=None):
+              projection=(0., 0., 0.), second_matrix=None, mask_warp=0., planes=None, layer=(0., 0.), gradient=False):
         self._check_thread()
         if self.closed:
             raise RuntimeError("需要使用 with Sampler(...) 打开设备")
@@ -320,11 +334,11 @@ class Sampler:
         atlas = _layers(np, levels)
         mask = _layers(np, masks) if masks is not None else atlas
         dx, dy, warp = projection
-        params = (_F*52)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
+        params = (_F*56)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
                          *overlay, cutoff, float(shade), float(coverage_grid), mask_warp,
                          dx/size, dy/size, warp, float(second_matrix is not None),
                          *_matrix(matrix if second_matrix is None else second_matrix),
-                         *(planes or [0.]*16))
+                         *(planes or [0.]*16), *layer, 0., 0.)
         with ExitStack() as stack:
             def view(chain):
                 h, w = chain[0].shape[:2]
@@ -346,7 +360,7 @@ class Sampler:
             _method(ctx, 24, None, _U)(4)                                   # TRIANGLELIST
             _method(ctx, 44, None, _U, _P)(1, viewport)                     # RSSetViewports
             _method(ctx, 11, None, _P, _P, _U)(self._vs, None, 0)           # VSSetShader
-            _method(ctx, 9, None, _P, _P, _U)(self._ps, None, 0)             # PSSetShader
+            _method(ctx, 9, None, _P, _P, _U)(self._gradient if gradient else self._ps, None, 0)
             _method(ctx, 16, None, _U, _U, _P)(0, 1, ct.byref(buf))         # PSSetConstantBuffers
             _method(ctx, 8, None, _U, _U, _P)(0, 2, srvs)                   # PSSetShaderResources
             _method(ctx, 10, None, _U, _U, _P)(0, 2, states)                 # PSSetSamplers
