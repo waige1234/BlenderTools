@@ -1,8 +1,9 @@
 """接收端离散子点，解析导数、2×2 邻点差分或同位置实测层级。"""
 
-from math import acos, degrees, dist, floor, hypot, isfinite
+from math import acos, degrees, dist, floor, hypot, isfinite, log2
 
 from ._atlas_projection import _lod
+from ._atlas_footprint import Footprint
 from ._core import QueryError, checked
 from ._queries import _invalid
 
@@ -61,6 +62,8 @@ def controls(options, out):
         if (type(kernels) is not dict or not kernels or kernels.keys()-groups.keys()
                 or any(v != "FIXED8_XY" for v in kernels.values())):
             _invalid("edge_sampling.receiver_kernel", "按接收组指定已验证的 FIXED8_XY")
+        if any(isinstance(out.get("receiver_lod", {}).get(k), Footprint) for k in kernels):
+            _invalid("edge_sampling.receiver_kernel", "FOOTPRINT 不能与三线性定点模型叠加")
         out["receiver_kernel"] = dict(kernels)
     if "receiver_baseline" in options:
         values = options["receiver_baseline"]
@@ -115,6 +118,8 @@ def movement(rule, pose, scale=None):
     if extra:
         previous = rule["previous_scale"]
         extra["motion_zoom"] = max(previous/scale, scale/previous)
+        extra["zoom_lod_delta"] = log2(previous/scale)
+        extra["zoom_direction"] = "IN" if scale > previous else "OUT" if scale < previous else "HOLD"
         if extra["motion_zoom"] >= rule["zoom_ratio"]:
             causes.append("ZOOM")
     return dict(camera_pose=pose, motion_status="JUMP" if causes else "TRACK", motion_causes=causes,
@@ -168,6 +173,9 @@ def validate(profiles, groups):
     result = {}
     count = 0
     for name, row in profiles.items():
+        if type(row) is dict and row.get("method") == "FOOTPRINT":
+            result[name] = Footprint(name, row)
+            continue
         if type(row) is dict and row.get("method") == "HISTORY":
             result[name] = History(name, row, groups[name])
             continue
@@ -211,6 +219,8 @@ class Receiver:
         self.profile, self.n, self.info = profile, n, info
         self.total = self.peak = self.bias = 0.
         info["method"] = "MEASURED" if isinstance(profile, dict) else profile or "ANALYTIC"
+        if isinstance(profile, Footprint):
+            self.predict = profile.predictor(tuple(surface.size), surface.last, info)
         if isinstance(profile, Calibration):
             info.update(method="BASELINE", device=profile.device, supported_bins=len(profile.bias),
                         predicted=0, uncalibrated=0)
@@ -228,7 +238,9 @@ class Receiver:
     def adjust(self, surface, k, reading):
         weight, uv, lod, u, v = reading
         x, y = u+.5, v+.5
-        if self.profile == "QUAD" or isinstance(self.profile, Calibration):
+        if isinstance(self.profile, Footprint):
+            level, uv = self.predict(surface.target, x, y, uv)
+        elif self.profile == "QUAD" or isinstance(self.profile, Calibration):
             level = quad(surface.target, surface.size, surface.last, x, y, uv)
             if isinstance(self.profile, Calibration):
                 level, matched = self.profile.predict(level, surface.last)

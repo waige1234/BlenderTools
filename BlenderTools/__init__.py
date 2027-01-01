@@ -533,7 +533,7 @@ def help(tool):
             "edge_sampling": dict(grid=[4, 8, 16], review_grid=[0, 2, 4, 8], max_budget=16777216,
                                   pattern=["GRID", "STRATIFIED", "AREA", "SURFACE", "LAYERED", "STACK"], visibility_band="0 < low < high <= 1",
                                   receiver_samples="AREA、SURFACE、LAYERED 或 STACK 每像素 1 至 16777216 点",
-                                  receiver_lod="按组指定 QUAD、HISTORY 或实测 origin/size/points/levels",
+                                  receiver_lod="按组指定 QUAD、HISTORY、FOOTPRINT（max_anisotropy，选填 calibration）或实测 origin/size/points/levels",
                                   history_shot="镜头段标识。将 history_context 放入 HISTORY.context，不匹配时重置",
                                   history_motion="distance、degrees、可选 previous 位姿，变焦阈值 zoom_ratio 需配对回传 previous_scale",
                                   receiver_kernel="已验证的三线性接收组可指定 FIXED8_XY，1/256 权重先横后纵",

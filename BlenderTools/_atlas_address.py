@@ -6,6 +6,7 @@ from math import floor
 from pathlib import Path
 
 from ._atlas_edges import _scan
+from ._atlas_footprint import Line
 from ._atlas_measure import _angle
 from ._atlas_mipmaps import _coverage, _tile_reader, _validate_size
 from ._core import QueryError
@@ -119,6 +120,14 @@ def _repeat_taps(uv, size, lod):
                     yield level, i % w, (y+1) % h, weight*a*fy, False
 
 
+def _line_taps(line, size, lod, mode):
+    # 以中心归属作隔离参照。先累加所有抽头，最后才做供体归一化和法线解码。
+    for point in line.points():
+        taps = _repeat_taps(point, size, lod) if mode == "REPEAT" else _taps(point, size, lod, mode)
+        for level, i, j, weight, across in taps:
+            yield level, i, j, weight/line.count, across
+
+
 def _reader(pixels, tags, size):
     @lru_cache(maxsize=24)
     def layer(level):
@@ -181,7 +190,8 @@ class ScreenCheck:
 
     def contribution(self, x, y, uv, lod, kernel=None):
         """只向联合覆盖返回合成必需的 AO 与方向读数，省去各子点的独立峰值统计。"""
-        folded = address(uv, self.mode)
+        line = uv if isinstance(uv, Line) else None
+        folded = address(line.center if line else uv, self.mode)
         if folded is None:
             return dict(status="CLIPPED")
         w, h = self.size
@@ -192,7 +202,8 @@ class ScreenCheck:
             _validate_size(w, h, [lod])
             self.max_level = lod
         out = {}
-        taps = (tuple(_fixed_taps(uv, self.size, lod, self.mode)) if kernel == "FIXED8_XY"
+        taps = (tuple(_line_taps(line, self.size, lod, self.mode)) if line
+                else tuple(_fixed_taps(uv, self.size, lod, self.mode)) if kernel == "FIXED8_XY"
                 else tuple(_repeat_taps(uv, self.size, lod)) if self.mode == "REPEAT"
                 else tuple(_taps(uv, self.size, lod, self.mode)))
         for name, reader in self.readers.items():

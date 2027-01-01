@@ -336,6 +336,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     作为 previous_scale。motion_causes 区分平移、旋转和变焦，投影变化仍重置历史。
     receiver_margin 为临界复核相对宽度。receiver_kernel 可对实测匹配的接收组指定
     FIXED8_XY 三线性权重，按 1/256 先横后纵分配。不代表各向异性过滤。
+    连续变焦返回 zoom_direction 与 zoom_lod_delta，后者仅按水平投影比例估算。
+    receiver_lod 的 method=FOOTPRINT 按当前导数沿主轴积分。max_anisotropy 为 2/4/8/16，
+    可附 calibration={device, max_anisotropy, samples}。样本为方向角、轴比、长轴 log2
+    宽度、有效 LOD。图集主查询仍用 anisotropy=1，独立接收组汇报方向、采样数和标定覆盖。
     receiver_bands 按组覆盖 BASELINE、HISTORY 的临界宽度，未命中时使用 receiver_margin。
     动态遮罩可指定根层 opacity_node，从图像 Alpha 直连的乘法节点读取第二输入。
     LAYERED 同样要求 2/8，支持 1 至 32 个互不重叠的共面连续目标三角形，以及
