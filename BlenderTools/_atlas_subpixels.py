@@ -6,6 +6,7 @@ from math import ceil, floor, fsum, hypot
 from ._atlas_blend import Composite
 from ._atlas_joint_coverage import JointCoverage
 from ._atlas_projection import spans
+from . import _atlas_strata as strata
 from ._core import QueryError, checked
 from ._queries import _invalid
 
@@ -18,7 +19,7 @@ _EMPTY = (0., 0., None)
 def validate_edges(options, base):
     if options is None:
         return None
-    if type(options) is not dict or options.keys()-{"budget", "grid", "review_grid", "band"}:
+    if type(options) is not dict or options.keys()-{"budget", "grid", "review_grid", "band", "pattern"}:
         _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
     grid = options.get("grid", 8)
     review = options.get("review_grid", 2)
@@ -32,7 +33,15 @@ def validate_edges(options, base):
         _invalid("edge_sampling.budget", "补采子点预算须为 0 至 16777216 的整数")
     if type(band) not in (float, int) or not 0 <= band <= 1:
         _invalid("edge_sampling.band", "阈值邻域须在 0 至 1 内")
-    return dict(grid=grid, review_grid=review, budget=budget, band=band)
+    pattern = options.get("pattern", "GRID")
+    if type(pattern) is not str or pattern not in ("GRID", "STRATIFIED"):
+        _invalid("edge_sampling.pattern", "请选择 GRID 或 STRATIFIED")
+    if pattern == "STRATIFIED" and (grid != 8 or base != 2):
+        _invalid("edge_sampling.pattern", "分层采样要求 joint_grid=2，grid=8")
+    out = dict(grid=grid, review_grid=review, budget=budget, band=band)
+    if pattern == "STRATIFIED":
+        out["pattern"] = pattern
+    return out
 
 
 def _width(poly):
@@ -156,6 +165,8 @@ class EdgeStudy(_Rows):
         self.size, self.options = size, options
         self.polys, self.thin, self.boundary = [], [], {}
         self.priority = {}
+        self.hints = {} if options.get("pattern") == "STRATIFIED" else None
+        self.footprints = 0
         self.bounds = [size[0], 0, size[1], 0]
         self.thin_target = self.thin_other = 0
 
@@ -195,10 +206,13 @@ class EdgeStudy(_Rows):
             self._offer(pixel, 1)
         elif self.margin <= self.options["band"]:
             self._offer(pixel, 2+self.margin)
+        elif self.hints and any(strata.crosses(cut, planes, *pixel) for cut, planes in self.hints.values()):
+            self._offer(pixel, 4)
+            self.footprints += 1
 
     def _select(self):
         visits = 0
-        gap = .5/self.options["grid"]
+        gap = .5/(64 if self.hints is not None else self.options["grid"])
         for (_, a, b), thin in checked(self.boundary.items()):
             # 整条边都贴近同一条像素线时，加密网格也没有点落在这条缝中。
             # 细面仍保留提示。遮罩变化和粗网格命中差异可独立触发补采。
@@ -216,8 +230,12 @@ class EdgeStudy(_Rows):
         def rank(p):
             return self.priority[p], ((p[0]*73856093 ^ p[1]*19349663)*2654435761) & 0xffffffff, p
 
-        count = self.options["budget"]//self.options["grid"]**2
-        return set(sorted(self.priority, key=rank)[:count])
+        order = sorted(self.priority, key=rank)
+        budget = self.options["budget"]
+        if self.hints is not None:
+            return strata.allocate(order, budget)
+        cost = self.options["grid"]**2
+        return dict.fromkeys(order[:budget//cost], cost)
 
     def finish(self, base, probes, image_size, anisotropy, composite):
         def run(grid, cols):
@@ -237,15 +255,20 @@ class EdgeStudy(_Rows):
             stats = scan.summarize(probes, image_size, anisotropy, raw, None)
             return scan.observer.rows, stats
 
-        selected = self._select()
+        plans = self._select()
+        selected = set(plans)
         refined = self.rows.copy()
         grid = self.options["grid"]
         taps = visits = recovered = lost = 0
         if selected:
-            cols = {}
-            for x, y in sorted(selected):
-                cols.setdefault(y, []).append(x)
-            dense, info = run(grid, cols)
+            if self.hints is not None:
+                raw = Composite(composite.base) if composite else None
+                dense, info = strata.sample(base, self.polys, self.size, plans, image_size, anisotropy, raw)
+            else:
+                cols = {}
+                for x, y in sorted(selected):
+                    cols.setdefault(y, []).append(x)
+                dense, info = run(grid, cols)
             taps, visits = info["tap_count"], info["raster_visits"]
             for p in checked(sorted(selected)):
                 recovered += p in dense and p not in self.rows
@@ -259,8 +282,14 @@ class EdgeStudy(_Rows):
             sample.update(candidate=p in self.priority, refined=p in selected)
         out = dict(**self.options, thin_targets=self.thin_target, thin_others=self.thin_other,
                    thin_faces=self.thin, candidates=len(self.priority), refined_pixels=len(selected),
-                   used=len(selected)*grid**2, extra_taps=taps, extra_visits=visits,
+                   used=sum(plans.values()), extra_taps=taps, extra_visits=visits,
                    recovered_geometry=recovered, lost_geometry=lost, refined=primary)
+        if self.hints is not None:
+            out["footprint_candidates"] = self.footprints
+            out["allocation"] = [dict(points=n, pixels=sum(k == n for k in plans.values()))
+                                 for n in (16, 32, 48, 64)]
+            for sample in primary["samples"]:
+                sample["points"] = plans.get(tuple(sample["pixel"]), 0)
         review = self.options["review_grid"]
         if review:
             # 独立分支扫描全屏，不依赖预算或候选集，也不向选点或结果回填数据。

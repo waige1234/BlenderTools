@@ -142,6 +142,48 @@ class ScreenCheck:
         self.foreign = self.seam = self.background = self.failed = 0
         self.max_level = -1
 
+    def contribution(self, x, y, uv, lod):
+        """只向联合覆盖返回合成必需的 AO 与方向读数，省去各子点的独立峰值统计。"""
+        folded = address(uv, self.mode)
+        if folded is None:
+            return dict(status="CLIPPED")
+        w, h = self.size
+        tag = self.tags[min(h-1, floor(folded[1]*h))*w+min(w-1, floor(folded[0]*w))]
+        if not tag:
+            return dict(status="NON_CORE")
+        if lod > self.max_level:
+            _validate_size(w, h, [lod])
+            self.max_level = lod
+        out = {}
+        taps = tuple(_taps(uv, self.size, lod, self.mode))
+        for name, reader in self.readers.items():
+            own = red = green = blue = r = g = b = 0.
+            normal = name == "normal"
+            for level, i, j, weight, _ in taps:
+                if i is None or j is None:
+                    continue
+                read, area = reader(level)
+                scale = weight/area
+                for key, (count, cr, cg, cb) in read(i, j).items():
+                    red += cr*scale
+                    if normal:
+                        green += cg*scale
+                        blue += cb*scale
+                    if key == tag:
+                        own += count*scale
+                        r += cr*scale
+                        if normal:
+                            g += cg*scale
+                            b += cb*scale
+            if not own:
+                out[name] = dict(error=None)
+            elif normal:
+                out[name] = dict(error=_angle((red, green, blue), (r/own, g/own, b/own)))
+            else:
+                out[name] = dict(error=abs(red-r/own), actual=(red,), isolated=(r/own,))
+        return dict(out, status="FAIL" if any(val["error"] is None or val["error"] > self.limits[k]+1e-9
+                                              for k, val in out.items()) else "PASS")
+
     def measure(self, x, y, uv, lod):
         folded = address(uv, self.mode)
         if folded is None:

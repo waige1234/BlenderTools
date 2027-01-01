@@ -892,6 +892,25 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第二十轮维护
+
+[周期、斜向和交叉窄缝](../docs/MAINTENANCE_20.md)使用第十九轮相同的第十二轮双图集。以下 PowerShell 示例在新的空目录中采集，要求 Blender 5.1.2。设备绘制需要 Windows D3D11、NumPy 和可用的硬件及 WARP 路径。只复核成图与覆盖时可省去环境变量赋值和最后一条设备命令。
+
+```powershell
+$evidence = New-Item -ItemType Directory -Path ./strata-evidence -ErrorAction Stop
+$before = $env:BLENDERTOOLS_EDGE_MAPS
+try {
+    $env:BLENDERTOOLS_EDGE_MAPS = (Resolve-Path ./lod-evidence/atlas_lod/result -ErrorAction Stop).Path
+    blender.exe --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_atlas_strata.py -- $evidence.FullName
+    python -B -X utf8 tools/review_atlas_strata.py $evidence.FullName
+    python -B -X utf8 tools/review_atlas_strata.py $evidence.FullName --devices $env:BLENDERTOOLS_EDGE_MAPS
+} finally {
+    $env:BLENDERTOOLS_EDGE_MAPS = $before
+}
+```
+
+21 组独立场景设置，每组包含 5 次查询与一次 Cycles 成图。按固定子点表另算解析遮罩，阈值附近 0.0001 内的子点单列为 `ambiguous`。离线重读核对 PNG 散列、像素、预算、分配和错位复核。设备报告的 `risks` 按 GRID0、GRID4、STRATIFIED4、GRID12、STRATIFIED12、独立错位的顺序排列。数字对应标称像素数的补采预算倍数。
+
 ## 第十九轮维护
 
 [细面和透明窄孔](../docs/MAINTENANCE_19.md)使用独立工厂后台。以下为 PowerShell 示例。先确认 Blender 命令路径和空白输出目录。可选设备实验使用第十二轮图集、Windows D3D11 与 NumPy。只复核灰度时省去环境变量赋值和最后的 `--devices` 调用。

@@ -1,0 +1,150 @@
+"""独立工厂后台。对照周期窄孔、斜缝与交叉缝的真实 Cycles 成图。"""
+
+from math import radians
+import os
+from pathlib import Path
+import sys
+from time import perf_counter
+from unittest.mock import patch
+
+
+def capture(params, options):
+    # 仅验收进程记录逐像素样本。生产接口只返回汇总和指定探针。
+    describe, compare = edges._describe, edges._compare
+    original = edges.EdgeStudy._select
+    state = {}
+
+    def select(study):
+        plan = original(study)
+        state["plan"] = plan
+        return plan
+
+    def observe(rows, *args):
+        state["rows"] = rows
+        return describe(rows, *args)
+
+    def hold(rows, reference, selected):
+        state["hold"] = reference
+        return compare(rows, reference, selected)
+
+    with patch.object(edges.EdgeStudy, "_select", select), patch.object(edges, "_describe", observe), \
+            patch.object(edges, "_compare", hold):
+        start = perf_counter()
+        data = success(bt.atlas_projection(**params, joint_grid=2, edge_sampling=options))
+        elapsed = perf_counter()-start
+    joint = data["joint"]
+    report = joint["edge_sampling"]
+    plan = state["plan"]
+    check(report["used"] == sum(plan.values()) <= options["budget"], "budget")
+    return (dict(data=report, readings=fixture19._pack(state["rows"]), seconds=elapsed,
+                 taps=joint["tap_count"]+report["extra_taps"],
+                 plan=[[x, y, count] for (x, y), count in sorted(plan.items())]),
+            fixture19._pack(state["hold"]))
+
+
+def measure(root, scene, cfg, side, spec, maps):
+    label, angle, cross, threshold = spec
+    name = f"{side}_{label}"
+    params, _ = blend.parameters(cfg, "clip", side, "BASE", 1., "CLIP")
+    params["probes"] = [(64+i, 60+j) for i in range(8) for j in range(4)]
+    params["texture"] = dict(slot=0, node="Atlas")
+    if maps:
+        params.update(maps=maps, tolerance=8, normal_tolerance_degrees=5.)
+    node = cfg[4][0]
+    transform = node.inputs[0].links[0].from_node
+    transform.inputs["Rotation"].default_value = (0., 0., radians(angle))
+    transform.inputs["Location"].default_value = (-.65/128, -.29/128, 0.)
+    node.image.pixels.foreach_set([v for y in range(128) for x in range(128)
+                                   for v in (0., 0., 0., float(x % 16 != 0 and (not cross or y % 16 != 0)))])
+    node.image.update()
+    params["cutouts"][0]["threshold"] = threshold/100
+    cfg[5][-1].inputs[1].default_value = threshold/100
+    bpy.context.view_layer.update()
+    before = blend.snapshot(scene, cfg)
+    runs = {}
+    for mode, factor in (("GRID", 0), ("GRID", 4), ("STRATIFIED", 4), ("GRID", 12), ("STRATIFIED", 12)):
+        options = dict(grid=8, budget=factor*side**2, review_grid=2, band=.36, pattern=mode)
+        row, reference = capture(params, options)
+        check(before == blend.snapshot(scene, cfg), "projection restore")
+        if not factor:
+            control = reference
+        check(control == reference and (not factor or row["data"]["review"] == runs["GRID0"]["data"]["review"]),
+              "independent holdout")
+        runs[mode+str(factor)] = row
+    folder = root/name
+    plan = success(bt.plan_render_still(scene_uid=scene.session_uid, output_dir=str(folder), timeout=600))
+    check(plan["ready"] and before == blend.snapshot(scene, cfg), "preflight")
+    output = success(bt.render_still(plan=plan, timeout=600))
+    check(output["restored"] and before == blend.snapshot(scene, cfg), "render restore")
+    if side == 48 and label == "cross":
+        for change, code in ((dict(timeout=.0001), "TIMEOUT"), (dict(joint_grid=4), "INVALID_ARGUMENT"),
+                             (dict(edge_sampling=dict(options, pattern="BAD")), "INVALID_ARGUMENT")):
+            reply = bt.atlas_projection(**(params | dict(joint_grid=2, edge_sampling=options) | change))
+            check(not reply["ok"] and reply["error"]["code"] == code and before == blend.snapshot(scene, cfg),
+                  "guard restore")
+        again, repeat = capture(params, options)
+        check(again["data"] == row["data"] and again["readings"] == row["readings"] and control == repeat
+              and before == blend.snapshot(scene, cfg), "replay")
+    print(name, [round(t["seconds"], 3) for t in runs.values()], flush=True)
+    return dict(side=side, name=name, distance=cfg[0].location.z, runs=runs, review=control,
+                sha256=digest(folder/"main.png"), restored=True)
+
+
+def exercise(root):
+    import json
+    source = os.environ.get("BLENDERTOOLS_EDGE_MAPS")
+    maps, hashes = {}, {}
+    if source:
+        for k in ("ao", "normal"):
+            png = Path(source)/(k+"_4.png")
+            profile = png.with_suffix(".profile.json")
+            maps[k] = dict(path=str(png), profile=json.loads(profile.read_bytes()))
+            for file in (png, profile):
+                hashes[file.name] = digest(file)
+    original, baseline = bpy.context.scene, state.selection()
+    try:
+        scene = bpy.data.scenes.new("Thin geometry and apertures")
+        bpy.context.window.scene = scene
+        cfg = blend.setup(scene)
+        fixture19.blend = blend
+        fixture19.prepare(scene, cfg)
+        cases = [measure(root, scene, cfg, side, spec, maps)
+                 for side in (64, 48, 32) for spec in CASES]
+    finally:
+        bpy.context.window.scene = original
+        bpy.context.view_layer.update()
+    check(bpy.context.scene == original and state.selection() == baseline and not bpy.data.filepath,
+          "factory scene restore")
+    check(all(digest(Path(source)/key) == value for key, value in hashes.items()), "map state")
+    return dict(pid=os.getpid(), version=bpy.app.version_string, build=bpy.app.build_hash.decode(),
+                filter=scene.cycles.pixel_filter_type, samples=scene.cycles.samples, device=scene.cycles.device,
+                sources=hashes, peak_bytes=peak_bytes(), cases=cases, restored=True)
+
+
+if __name__ == "__main__":
+    import bpy
+    sys.dont_write_bytecode = True
+    folder = Path(__file__).resolve().parent
+    sys.path[:0] = [str(folder), str(folder.parent)]
+    import BlenderTools as bt
+    from BlenderTools import _atlas_subpixels as edges
+    from BlenderTools import _bake_state as state
+    from blender_atlas_large import peak_bytes
+    from blender_phase_one import check, destination, digest, success
+    import blender_atlas_camera as base
+    import blender_atlas_filter as fixture
+    import blender_atlas_visibility as vis
+    import blender_atlas_blend as blend
+    import blender_atlas_subpixels as fixture19
+    from tools.review_atlas_strata import CASES
+
+    root = destination(__file__)
+    check(bpy.context.mode == "OBJECT" and bpy.context.active_object.type == "MESH"
+          and bpy.context.active_object.data.users == 1 and len(bpy.context.selected_objects) == 1,
+          "fresh factory mesh")
+    base.bpy = fixture.bpy = vis.bpy = blend.bpy = bpy
+    blend.base, blend.vis = base, vis
+    blend.state, blend.check = state, check
+    receipt = exercise(root)
+    fixture.save(root/"receipt.json", receipt)
+    print(receipt["pid"], receipt["build"], receipt["restored"])

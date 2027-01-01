@@ -7,6 +7,7 @@ from itertools import groupby
 from math import fsum
 
 from ._atlas_blend import Composite
+from ._atlas_cutouts import _sample
 from ._atlas_calibration import LocalProfile
 from ._atlas_projection import _axes, _lod, interpolate, spans
 from ._core import QueryError, check_time, checked
@@ -35,6 +36,7 @@ class _Risk:
         self.adjusted = Composite(composite.base) if adaptive else None
         self.last = max(composite.base.size).bit_length()-1
         self.lookups = 0
+        self.read = getattr(self.primary.other, "contribution", self.primary.other.measure)
 
     def _read(self, x, y, samples, offset):
         readings = []
@@ -43,7 +45,7 @@ class _Risk:
             if bias is None:
                 return None
             level = min(self.last, max(0., lod+bias))
-            readings.append((weight, self.primary.other.measure(x, y, uv, level)))
+            readings.append((weight, self.read(x, y, uv, level)))
             self.lookups += 1
             if readings[-1][1]["status"] not in ("PASS", "FAIL"):
                 # 任一正贡献层没有核心参照时，完整像素无从比较。
@@ -92,6 +94,8 @@ class JointCoverage:
     """先在共同的样点上排序和合成，再对像素积分。保留原屏幕坐标系中的 UV 导数。"""
 
     observer = None
+    sample_count = None
+    hints = None
     phases = None
 
     def __init__(self, size, grid, *, optimize=True):
@@ -100,6 +104,8 @@ class JointCoverage:
         self.faces, self.scans, self.copies = [], [], {}
         self.visits = self.skipped = self.reused = self.samples = self.taps = 0
         self.optimize = optimize
+        self.affine = {}
+        self.pairs = {}
 
     def add(self, index, poly, planes, cut):
         if cut:
@@ -140,7 +146,69 @@ class JointCoverage:
                 del active[strip][order]
                 targets -= face[0] >= 0
 
+    @staticmethod
+    def _pair(active):
+        # 仅对前方单一 BASE 裁切与后方不透明目标、两者均为恒深的组合跳过逐点排序。
+        left, right = active.items()
+        if left[1][0] >= 0:
+            left, right = right, left
+        order, (index, planes, _, cut) = left
+        target = right[1][2]
+        if (index >= 0 or target is None or right[1][3] or not cut or not cut.trace or cut.blend
+                or cut.filter != "BASE" or planes[0][2] >= target[0][2]):
+            return None
+        for a, gx, gy in (planes, target):
+            if isinstance(a[0], Fraction) or gx[2] or gy[2] or gx[3] or gy[3] or a[3] <= 0:
+                return None
+        return order, planes, cut, target
+
+    def _flat(self, pair, x, y, readings, image_size, anisotropy, last):
+        order, planes, cut, target = pair
+        a, gx, gy = planes
+        s, t = x-a[0], y-a[1]
+        u = (a[9]+s*gx[9]+t*gy[9])/a[3]
+        v = (a[10]+s*gx[10]+t*gy[10])/a[3]
+        value = _sample(cut.alpha, cut.w, cut.h, u, v, cut.mode, cut.linear)
+        if not 0 <= value <= 1:
+            raise QueryError("INVALID_RESULT", "裁切 Alpha 超出 0 至 1")
+        self.samples += 1
+        self.taps += 1
+        alpha = value*cut.opacity
+        if self.hints is not None:
+            self.hints[order] = (cut, planes)
+        if self.observer and 0 < alpha < cut.opacity:
+            self.observer.margin = min(self.observer.margin, abs(alpha-cut.threshold))
+        if alpha > cut.threshold:
+            self.skipped += 1
+            return 0.
+        if readings is not None:
+            a, gx, gy = target
+            s, t = x-a[0], y-a[1]
+            level = self._level(target, image_size, anisotropy, last)
+            uv = [(a[j]+gx[j]*s+gy[j]*t)/a[3] for j in (4, 5)]
+            readings.append((1./(self.sample_count or self.grid**2), uv, level, x-.5, y-.5))
+        return 1.
+
+    def _level(self, target, image_size, anisotropy, last):
+        level = self.affine.get(id(target))
+        if level is None:
+            a, gx, gy = target
+            dx = gx[4]/a[3], gx[5]/a[3]
+            dy = gy[4]/a[3], gy[5]/a[3]
+            major, minor, _, _ = _axes(dx, dy, image_size)
+            level = self.affine[id(target)] = _lod(max(minor, major/anisotropy), last)
+        return level
+
     def _shade(self, active, x, y, readings, image_size, anisotropy, last):
+        if self.optimize and len(active) == 2:
+            key = tuple(active)
+            if key not in self.pairs:
+                if len(self.pairs) >= 4096:
+                    self.pairs.clear()
+                self.pairs[key] = self._pair(active)
+            pair = self.pairs[key]
+            if pair:
+                return self._flat(pair, x, y, readings, image_size, anisotropy, last)
         if not active or not any(f[0] >= 0 for f in active.values()):
             return None
         if len(active) > 64:
@@ -157,7 +225,7 @@ class JointCoverage:
         ordered.sort()
         weight, through = 0., 1.
         cache = {} if self.shared_mask and len(ordered) > 1 else None
-        for i, (_, _, index, s, t, planes, target, cut) in enumerate(ordered):
+        for i, (_, order, index, s, t, planes, target, cut) in enumerate(ordered):
             alpha = 1.
             if cut:
                 alpha = cut.opacity
@@ -169,6 +237,8 @@ class JointCoverage:
                     self.taps += taps
                     self.reused += taps == 0
                 if not cut.blend:
+                    if self.hints is not None and cut.trace:
+                        self.hints[order] = (cut, planes)
                     if self.observer and cut.trace and 0 < alpha < cut.opacity:
                         self.observer.margin = min(self.observer.margin, abs(alpha-cut.threshold))
                     alpha = float(alpha > cut.threshold)
@@ -176,10 +246,16 @@ class JointCoverage:
                 w = through*alpha
                 weight += w
                 if readings is not None:
-                    pos = interpolate(target, x, y)
-                    major, minor, _, _ = _axes(pos["dx"], pos["dy"], image_size)
-                    level = _lod(max(minor, major/anisotropy), last)
-                    readings.append((w/(self.grid**2), pos["uv"], level, x-.5, y-.5))
+                    a, gx, gy = target
+                    if self.optimize and gx[3] == gy[3] == 0 and not isinstance(a[0], Fraction) and a[3] > 0:
+                        # 平行于像面的仿射面具有恒定 UV 导数。只在当前查询内复用层级。
+                        level = self._level(target, image_size, anisotropy, last)
+                        uv = [(a[j]+gx[j]*s+gy[j]*t)/a[3] for j in (4, 5)]
+                    else:
+                        pos = interpolate(target, x, y)
+                        major, minor, _, _ = _axes(pos["dx"], pos["dy"], image_size)
+                        level, uv = _lod(max(minor, major/anisotropy), last), pos["uv"]
+                    readings.append((w/(self.sample_count or self.grid**2), uv, level, x-.5, y-.5))
             through *= 1.-alpha
             if self.optimize and not through:
                 self.skipped += len(ordered)-i-1
@@ -205,6 +281,8 @@ class JointCoverage:
             for x, columns in groupby(self._columns(entries), key=lambda e: e[0]//grid):
                 if self.observer:
                     self.observer.margin = 2.
+                    if self.hints is not None:
+                        self.hints.clear()
                 weights = []
                 readings = [] if risk else None
                 for sx, lines in columns:

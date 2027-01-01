@@ -87,6 +87,7 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
     joint = JointCoverage(size, joint_grid) if joint_grid > 1 else None
     if edge_sampling is not None:
         joint.observer = EdgeStudy(size, edge_sampling)
+        joint.hints = joint.observer.hints
     lookup, owners, visits = _pixels(triangles, size, blockers, layers, joint)
     composite = Composite(checker) if checker is not None else None
     adaptive = None
@@ -323,6 +324,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     edge_sampling={budget, grid=8, review_grid=2, band=0.25} 开启轮廓加密，要求
     joint_grid 大于 1 且小于 grid。budget 只计补采子点，整像素替换。grid 可选 4、8、16。
     review_grid 可选 0、2、4、8，独立错位复核另计，0 关闭。band 为裁切阈值邻域 [0,1]。
+    pattern 默认 GRID。STRATIFIED 要求 joint_grid=2、grid=8，按每轮 16 点分配至多 64 点。
     joint.edge_sampling 单列细面候选、加密和复核。串色只比较原始 LOD。错位差异只作预警。
     visibility 给出有效像素和多层范围。bleed.composite 对 AO 按贡献合成、法线逐层取峰值。
     texture 或裁切节点显式给 dynamic=True
