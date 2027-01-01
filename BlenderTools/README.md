@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+前景是[倾斜透视网片](../docs/MAINTENANCE_22.md)时同样可用 AREA。查看 `area.projective` 与 `fallback_pixels`。已知接收端每像素样本数时，在 `edge_sampling` 加 `receiver_samples`，查看 `area.priority`、`area.review` 和探针的 `bleed.priority_channels`。分级不改变原始报警。
+
 平面网片可用 [AREA 面积估算](../docs/MAINTENANCE_21.md)，传 `joint_grid=2, edge_sampling=dict(pattern="AREA", budget=32768, visibility_band=[14/255, 18/255])`。查看 `area.fallback_pixels`、`refined.visibility` 和探针贡献。仅查询当前帧。
 
 检查[周期或交叉细缝](../docs/MAINTENANCE_20.md)，可传 `joint_grid=2, edge_sampling=dict(pattern="STRATIFIED", budget=32768)`。按 16 点一批分配，查看 `allocation`、`refined` 和独立 `review`。

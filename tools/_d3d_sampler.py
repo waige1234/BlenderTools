@@ -41,6 +41,7 @@ float4 ps(Vertex v) : SV_TARGET {
     float4 value = atlas.Sample(atlasState, uv);
     if (overlay.w < 0) return value;
     float2 maskUV = float2(dot(p, row2.xyz), dot(p, row3.xyz));
+    maskUV /= 1 + clipRule.w * pointUV.x;
     float alpha;
     if (clipRule.z == 4) {
         float2 dx = ddx(maskUV), dy = ddy(maskUV);
@@ -259,13 +260,15 @@ class Sampler:
 
     def blend(self, levels, size, matrix, mask_levels, mask_matrix, opacity,
               mode="TRILINEAR", mask_mode="TRILINEAR", color=(0., 0., 0.), threshold=None, shade=False,
-              coverage_grid=1, *, offset=(0., 0.), perspective=0., second_matrix=None):
+              coverage_grid=1, *, offset=(0., 0.), perspective=0., second_matrix=None, mask_warp=0.):
         """返回叠加后的 RGB 和遮挡系数 A。给出 threshold 时按严格大于规则硬裁切。
 
         shade=True 时输入 R 为 AO，GBA 为编码法线，先计算 AO、明暗和法线编码 X，再混合。
         coverage_grid=4 时保持图集中心采样，固定中心导数，对遮罩的 16 个子像素分别裁切后取平均。
         second_matrix 在同一采样点按另一组 UV 叠加相同遮罩，逐层裁切后再合成遮挡。
         """
+        if type(mask_warp) not in (int, float) or not -.8 <= mask_warp <= .8:
+            raise ValueError("遮罩透视分母参数越界")
         if mask_levels is None or len(color) != 3 or not 0 <= opacity <= 1 or any(not 0 <= c <= 1 for c in color):
             raise ValueError("需要遮罩图、透明度及 RGB 颜色")
         if threshold is not None and not 0 <= threshold <= 1:
@@ -278,11 +281,11 @@ class Sampler:
             raise ValueError("双层遮罩请逐点采集，不使用单层 coverage_grid")
         return self._draw(levels, size, matrix, mode, mask_levels, mask_matrix, mask_mode,
                           (*color, opacity), -1 if threshold is None else threshold, shade, coverage_grid,
-                          _projection(offset, perspective), second_matrix)
+                          _projection(offset, perspective), second_matrix, mask_warp)
 
     def _draw(self, levels, size, matrix, mode, masks, mask_matrix=None,
               mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1,
-              projection=(0., 0., 0.), second_matrix=None):
+              projection=(0., 0., 0.), second_matrix=None, mask_warp=0.):
         self._check_thread()
         if self.closed:
             raise RuntimeError("需要使用 with Sampler(...) 打开设备")
@@ -293,7 +296,7 @@ class Sampler:
         mask = _layers(np, masks) if masks is not None else atlas
         dx, dy, warp = projection
         params = (_F*36)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
-                         *overlay, cutoff, float(shade), float(coverage_grid), 0.,
+                         *overlay, cutoff, float(shade), float(coverage_grid), mask_warp,
                          dx/size, dy/size, warp, float(second_matrix is not None),
                          *_matrix(matrix if second_matrix is None else second_matrix))
         with ExitStack() as stack:

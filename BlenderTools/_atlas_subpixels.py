@@ -19,7 +19,8 @@ _EMPTY = (0., 0., None)
 def validate_edges(options, base):
     if options is None:
         return None
-    if type(options) is not dict or options.keys()-{"budget", "grid", "review_grid", "band", "pattern", "visibility_band"}:
+    fields = {"budget", "grid", "review_grid", "band", "pattern", "visibility_band", "receiver_samples"}
+    if type(options) is not dict or options.keys()-fields:
         _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
     grid = options.get("grid", 8)
     review = options.get("review_grid", 2)
@@ -41,6 +42,11 @@ def validate_edges(options, base):
     out = dict(grid=grid, review_grid=review, budget=budget, band=band)
     if pattern != "GRID":
         out["pattern"] = pattern
+    if "receiver_samples" in options:
+        n = options["receiver_samples"]
+        if pattern != "AREA" or type(n) is not int or not 1 <= n <= 16777216:
+            _invalid("edge_sampling.receiver_samples", "仅 AREA 接受每像素 1 至 16777216 个接收样本")
+        out["receiver_samples"] = n
     if "visibility_band" in options:
         pair = options["visibility_band"]
         if (type(pair) not in (tuple, list) or len(pair) != 2 or any(type(t) not in (int, float) for t in pair)
@@ -266,6 +272,9 @@ class EdgeStudy(_Rows):
 
         if self.options.get("pattern") == "AREA":
             self.area = _atlas_area.prepare(base.faces, self.polys)
+            if self.area and "receiver_samples" in self.options:
+                self.area.receiver_samples = self.options["receiver_samples"]
+                self.area.stats.update(priority=0, review=0)
         plans = self._select()
         selected = set(plans)
         refined = self.rows.copy()
@@ -300,8 +309,12 @@ class EdgeStudy(_Rows):
             out["allocation"] = [dict(points=n, pixels=sum(k == n for k in plans.values()))
                                  for n in ((4, 8, 16, 32, 48, 64) if self.area else (16, 32, 48, 64))]
             if self.options.get("pattern") == "AREA":
-                stats = self.area.stats if self.area else dict(pixels=0, cells=0, mixed_cells=0, shade_points=0)
-                out["area"] = dict(**stats, fallback_pixels=len(selected)-stats["pixels"])
+                stats = self.area.stats if self.area else dict(pixels=0, cells=0, mixed_cells=0, shade_points=0,
+                                                            confirmed=0, disputed=0)
+                if not self.area and "receiver_samples" in self.options:
+                    stats.update(priority=0, review=0)
+                out["area"] = dict(**stats, projective=bool(self.area and self.area.projection),
+                                   fallback_pixels=len(selected)-stats["pixels"])
             for sample in primary["samples"]:
                 sample["points"] = plans.get(tuple(sample["pixel"]), 0)
                 if "area" in out:

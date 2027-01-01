@@ -70,16 +70,16 @@ def _budget(row, mode, side, control):
             and all(v == sum(t == k for t in plan.values()) for k, v in histogram.items()), "分配异常")
     if mode.startswith("AREA"):
         area = data["area"]
-        require(0 < area["pixels"] <= area["cells"] <= 64*area["pixels"]
+        require(0 < area["pixels"] <= area["cells"] <= (128 if area.get("projective") else 64)*area["pixels"]
                 and area["pixels"]+area["fallback_pixels"] == len(plan)
                 and 0 <= area["shade_points"] <= data["used"], "面积估算未生效")
 
 
-def review(folder, receipt):
+def review(folder, receipt, patterns=CASES, scope=None):
     require(receipt["restored"] is True and receipt["samples"] == 512 and receipt["filter"] == "BOX"
             and receipt["device"] == "CPU" and receipt["pid"] > 0 and receipt["build"], "环境或恢复异常")
     cases = []
-    specs = [(s, k, i) for s in (64, 48, 32) for k, *_ in CASES for i in range(len(STEPS))]
+    specs = [(s, k, i) for s in (64, 48, 32) for k, *_ in patterns for i in range(len(STEPS))]
     for (side, label, i), item in zip(specs, receipt["cases"], strict=True):
         name = f"{side}_{label}_{i}"
         require(item["side"] == side and item["label"] == label and item["name"] == name
@@ -91,6 +91,8 @@ def review(folder, receipt):
         start = 64-side//2
         # 两平面的视差使遮罩最多左移 3 像素。固定屏幕窗口，仅统计始终在两者内部的像素。
         roi = [(x, y) for y in range(start, start+side) for x in range(start, start+side-3)]
+        if scope:
+            roi = list(scope(side, label))
         gray = [rgb[3*(128*y+x)] for x, y in roi]
         require(0 < sum(gray) < 255*len(gray), "空白或全亮")
         control = item["runs"][MODES[0]]["data"]["review"]

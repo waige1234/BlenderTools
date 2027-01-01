@@ -82,6 +82,24 @@ def _taps(uv, size, lod, mode):
                     yield (level, _index(i, w, mode), _index(j, h, mode), weight*a*b, across)
 
 
+def _repeat_taps(uv, size, lod):
+    # 联合贡献不读跨块标记，直接按层折回，保持原有顺序与权重。
+    low = floor(lod)
+    blend = lod-low
+    for level, weight in ((low, 1-blend), (low+1, blend)):
+        if not weight:
+            continue
+        w, h = max(1, size[0] >> level), max(1, size[1] >> level)
+        u, v = uv[0]*w-.5, uv[1]*h-.5
+        x, y = floor(u), floor(v)
+        fx, fy = u-x, v-y
+        for i, a in ((x, 1-fx), (x+1, fx)):
+            if a:
+                yield level, i % w, y % h, weight*a*(1-fy), False
+                if fy:
+                    yield level, i % w, (y+1) % h, weight*a*fy, False
+
+
 def _reader(pixels, tags, size):
     @lru_cache(maxsize=24)
     def layer(level):
@@ -155,7 +173,8 @@ class ScreenCheck:
             _validate_size(w, h, [lod])
             self.max_level = lod
         out = {}
-        taps = tuple(_taps(uv, self.size, lod, self.mode))
+        taps = (tuple(_repeat_taps(uv, self.size, lod)) if self.mode == "REPEAT"
+                else tuple(_taps(uv, self.size, lod, self.mode)))
         for name, reader in self.readers.items():
             own = red = green = blue = r = g = b = 0.
             normal = name == "normal"

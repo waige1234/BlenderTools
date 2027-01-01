@@ -147,8 +147,8 @@ class JointCoverage:
                 targets -= face[0] >= 0
 
     @staticmethod
-    def _pair(active):
-        # 仅对前方单一 BASE 裁切与后方不透明目标、两者均为恒深的组合跳过逐点排序。
+    def _pair(active, varying=False):
+        # 目标恒深，前方仅一层 BASE 裁切。倾斜遮罩仍须逐点比较深度。
         left, right = active.items()
         if left[1][0] >= 0:
             left, right = right, left
@@ -157,7 +157,9 @@ class JointCoverage:
         if (index >= 0 or target is None or right[1][3] or not cut or not cut.trace or cut.blend
                 or cut.filter != "BASE" or planes[0][2] >= target[0][2]):
             return None
-        for a, gx, gy in (planes, target):
+        if isinstance(planes[0][0], Fraction) or planes[0][3] <= 0:
+            return None
+        for a, gx, gy in ((target,) if varying else (planes, target)):
             if isinstance(a[0], Fraction) or gx[2] or gy[2] or gx[3] or gy[3] or a[3] <= 0:
                 return None
         return order, planes, cut, target
@@ -166,8 +168,11 @@ class JointCoverage:
         order, planes, cut, target = pair
         a, gx, gy = planes
         s, t = x-a[0], y-a[1]
-        u = (a[9]+s*gx[9]+t*gy[9])/a[3]
-        v = (a[10]+s*gx[10]+t*gy[10])/a[3]
+        q = a[3]+s*gx[3]+t*gy[3]
+        if q <= 0:
+            raise QueryError("INVALID_RESULT", "遮罩采样位置的倒数深度无效")
+        u = (a[9]+s*gx[9]+t*gy[9])/q
+        v = (a[10]+s*gx[10]+t*gy[10])/q
         value = _sample(cut.alpha, cut.w, cut.h, u, v, cut.mode, cut.linear)
         if not 0 <= value <= 1:
             raise QueryError("INVALID_RESULT", "裁切 Alpha 超出 0 至 1")
@@ -205,10 +210,12 @@ class JointCoverage:
             if key not in self.pairs:
                 if len(self.pairs) >= 4096:
                     self.pairs.clear()
-                self.pairs[key] = self._pair(active)
+                self.pairs[key] = self._pair(active, varying=True)
             pair = self.pairs[key]
             if pair:
-                return self._flat(pair, x, y, readings, image_size, anisotropy, last)
+                a, gx, gy = pair[1]
+                if not (gx[2] or gy[2]) or a[2]+(x-a[0])*gx[2]+(y-a[1])*gy[2] < pair[3][0][2]:
+                    return self._flat(pair, x, y, readings, image_size, anisotropy, last)
         if not active or not any(f[0] >= 0 for f in active.values()):
             return None
         if len(active) > 64:

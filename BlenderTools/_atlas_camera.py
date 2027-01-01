@@ -325,7 +325,11 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     joint_grid 大于 1 且小于 grid。budget 只计补采子点，整像素替换。grid 可选 4、8、16。
     review_grid 可选 0、2、4、8，独立错位复核另计，0 关闭。band 为裁切阈值邻域 [0,1]。
     pattern 默认 GRID。STRATIFIED 要求 joint_grid=2、grid=8，按每轮 16 点分配至多 64 点。
-    AREA 同样要求 2/8。恒深双矩形 BASE 线性重复裁切的内部像素按可见面积分配 4 至 64 点。
+    AREA 同样要求 2/8。恒深矩形目标与前方平面四边形遮罩，BASE 线性重复裁切。
+    完整内部像素按屏幕透光面积分配 4 至 64 点。area.projective 标记透视分支。
+    已积分报警按面积分位点奇偶复核，confirmed_channels 列出两组确认的通道。
+    可选 receiver_samples 给每像素接收样本数，AO 需同向确认，法线峰值需预计至少
+    一次可见命中，按 priority 和 review 单列，保留原始报警与未积分像素。
     双线性混合项用分片近似。其余像素回退分层。area 单列处理像素、单元、图集点数和回退量。
     可选 visibility_band=[low, high]。按目标贡献将有几何的像素和指定探针分为 LOW、
     BORDERLINE、HIGH。临界区 [low, high) 可供跨帧复核，查询不保存上一帧或改动权重。
