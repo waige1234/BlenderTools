@@ -5,10 +5,10 @@ from math import cos, radians, sin
 from time import perf_counter
 
 if __package__:
-    from .probe_atlas_stack import geometry, spec
+    from .probe_atlas_stack import geometry, spec, calibration
     from ._surface_device import Sampler, ref, _projection, _intersect, _compare
 else:
-    from probe_atlas_stack import geometry, spec
+    from probe_atlas_stack import geometry, spec, calibration
     from _surface_device import Sampler, ref, _projection, _intersect, _compare
 
 
@@ -106,7 +106,7 @@ def _with_raw(item):
     return dict(item, receiver=dict(receiver, receivers=groups))
 
 
-def devices(source, receipt, profiles, signals=None):
+def devices(source, receipt, profiles, signals=None, guarded=False):
     import numpy as np
     files = {k+"_4"+ext for k in ("ao", "normal") for ext in (".png", ".profile.json")}
     if receipt["sources"] != {k: sha256((source/k).read_bytes()).hexdigest() for k in files}:
@@ -122,6 +122,12 @@ def devices(source, receipt, profiles, signals=None):
             start = perf_counter()
             if device.info != profiles[driver]["info"] or not profiles[driver]["released"]:
                 raise ValueError("校准设备变化")
+            baseline = None
+            if guarded:
+                ramp = [np.full((128 >> i, 128 >> i, 4), i, np.float32) for i in range(8)]
+                baseline = calibration(np, device, ramp)
+                if profiles[driver]["baseline"] != baseline:
+                    raise ValueError("设备独立标定无法复现")
             for item in receipt["cases"]:
                 config = specs[item["label"]]
                 mask = np.zeros((128, 128, 4), np.float32)
@@ -129,10 +135,11 @@ def devices(source, receipt, profiles, signals=None):
                 mask[..., 3] = (x % 16 != 0) & ((y % 16 != 0) if config[2] else True)
                 mask[..., 0] = y % 4 == 1
                 step = item["step"]
-                if not step % 3 or (signals and item["label"] == "wide" and step % 3 == 1):
+                reset = (signals and item["label"] == "wide") or (guarded and item["label"] == "forward")
+                if not step % 3 or (reset and step % 3 == 1):
                     previous = None
-                data, stats, pairs, raw_peak = _draw(np, device, item, levels, core, config, mask, previous,
-                                           signals(step) if signals else None)
+                data, stats, pairs, raw_peak = _draw(np, device, item, levels, core, config, mask, previous or baseline,
+                                                     signals(step) if signals else None)
                 sample = _with_raw(item) if signals else item
                 readings = {"rotated": data}
                 if signals:

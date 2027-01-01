@@ -331,6 +331,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     提供 previous_frame、device、points、pairs（上一帧的差分与实测层级对）。
     传回上一帧 history_context 到 HISTORY 的 context，并指定 history_shot 防止跨镜头复用。
     receiver_normal=TRANSMITTANCE 额外按各子点透射率折算法线风险，保留原角度。
+    receiver_baseline 按组给独立设备标定。history_motion 按 distance、degrees 和
+    previous（上一帧 camera_pose）检测跳切。receiver_margin 为临界复核相对宽度。
     动态遮罩可指定根层 opacity_node，从图像 Alpha 直连的乘法节点读取第二输入。
     LAYERED 同样要求 2/8，支持 1 至 32 个互不重叠的共面连续目标三角形，以及
     最多四个前景四边形，其中至多一个为 BASE 线性重复裁切，其余为常量透明度。
@@ -391,6 +393,8 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     if type(joint_grid) is not int or joint_grid not in (1, 2, 4, 8):
         _invalid("joint_grid", "联合覆盖网格须为 1、2、4、8")
     edge_sampling = validate_edges(edge_sampling, joint_grid)
+    if edge_sampling and "receiver_margin" in edge_sampling and not maps:
+        _invalid("edge_sampling.receiver_margin", "临界风险复核需要图集")
     if edge_sampling and "receiver_normal" in edge_sampling and (type(maps) is not dict or "normal" not in maps):
         _invalid("edge_sampling.receiver_normal", "透射率折算需要法线图集")
     if edge_sampling and "receiver_lod" in edge_sampling and not maps:
@@ -466,7 +470,9 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
             sampling, history = guard(edge_sampling, (
                 scene.session_uid, current.name, camera.session_uid, camera.data.session_uid,
                 cam.data.type, tuple(tuple(row) for row in projection), size, uid, layer, image_size,
-                mode, anisotropy, trace["image"] if trace else None))
+                mode, anisotropy, trace["image"] if trace else None),
+                [*cam.matrix_world.translation, *cam.matrix_world.to_quaternion()] if edge_sampling
+                and "history_motion" in edge_sampling else None)
             blockers = _blockers(bpy, current, objects, inverse, projection, count, instances, cuts)
             try:
                 stats = _summary(_triangles(data, uv, view, projection, trace, cuts=cuts.get(uid)),

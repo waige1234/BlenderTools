@@ -1,13 +1,31 @@
 """接收端离散子点，解析导数、2×2 邻点差分或同位置实测层级。"""
 
-from math import floor, hypot
+from math import acos, degrees, dist, floor, hypot, isfinite
 
 from ._atlas_projection import _lod
 from ._core import QueryError, checked
 from ._queries import _invalid
 
 
-class History:
+class Calibration:
+    """独立标定与历史配对共享相同的局部偏差模型。"""
+
+    def __init__(self, name, row, field="edge_sampling.receiver_baseline"):
+        if (type(row) is not dict or set(row) != {"device", "pairs"} or row["device"] != name
+                or type(row["pairs"]) not in (tuple, list) or not 1 <= len(row["pairs"]) <= 65536):
+            _invalid(field, "需要同名设备和 1 至 65536 对层级")
+        self.device = name
+        self.bias = _bins(row["pairs"], field)
+
+    def predict(self, q, last):
+        key = round(q*64)
+        for k in (key, key-1, key+1):
+            if k in self.bias:
+                return min(float(last), max(0., q+self.bias[k])), True
+        return q, False
+
+
+class History(Calibration):
     """只存上一帧同一设备、同一子点分布的局部选层偏差。"""
 
     def __init__(self, name, row, points):
@@ -21,23 +39,59 @@ class History:
                 or not 1 <= len(row["pairs"]) <= 65536):
             _invalid(field, "HISTORY 需要同名设备、上一整数帧、相同点位和 1 至 65536 对层级")
         self.frame = row["previous_frame"]
-        self.device = name
-        bins = {}
-        for pair in row["pairs"]:
-            if (type(pair) not in (list, tuple) or len(pair) != 2
-                    or any(type(z) not in (int, float) or not 0 <= z <= 31 for z in pair)):
-                _invalid(field, "每个历史样本需要差分层级和同位置实测层级")
-            q, measured = pair
-            if abs(measured-q) <= .5:
-                bins.setdefault(round(q*64), []).append(measured-q)
-        self.bias = {k: sum(v)/len(v) for k, v in bins.items() if len(v) >= 4}
+        super().__init__(name, dict(device=name, pairs=row["pairs"]), field)
 
-    def predict(self, q, last):
-        key = round(q*64)
-        for k in (key, key-1, key+1):
-            if k in self.bias:
-                return min(float(last), max(0., q+self.bias[k])), True
-        return q, False
+
+def _bins(pairs, field):
+    bins = {}
+    for pair in pairs:
+        if (type(pair) not in (list, tuple) or len(pair) != 2
+                or any(type(z) not in (int, float) or not 0 <= z <= 31 for z in pair)):
+            _invalid(field, "每个样本需要差分层级和同位置实测层级")
+        q, measured = pair
+        if abs(measured-q) <= .5:
+            bins.setdefault(round(q*64), []).append(measured-q)
+    return {k: sum(v)/len(v) for k, v in bins.items() if len(v) >= 4}
+
+
+def controls(options, out):
+    groups = out.get("receiver_points", {})
+    if "receiver_baseline" in options:
+        values = options["receiver_baseline"]
+        if (type(values) is not dict or not values or values.keys()-groups.keys()
+                or any(not isinstance(out.get("receiver_lod", {}).get(k), History)
+                       and out.get("receiver_lod", {}).get(k) != "QUAD" for k in values)):
+            _invalid("edge_sampling.receiver_baseline", "独立标定只适用于 QUAD 或 HISTORY 接收组")
+        out["receiver_baseline"] = {k: Calibration(k, v) for k, v in values.items()}
+    if "history_motion" in options:
+        rule = options["history_motion"]
+        field = "edge_sampling.history_motion"
+        if (not groups or type(rule) is not dict or set(rule)-{"distance", "degrees", "previous"}
+                or any(type(rule.get(k)) not in (int, float) or not 0 < rule[k] <= limit
+                       for k, limit in (("distance", 1e15), ("degrees", 180)))):
+            _invalid(field, "需要正的距离阈值和 (0,180] 度角度阈值")
+        out["history_motion"] = dict(rule)
+        if "previous" in rule:
+            pose = rule["previous"]
+            if (type(pose) not in (list, tuple) or len(pose) != 7
+                    or any(type(v) not in (int, float) or not -1e30 <= v <= 1e30 for v in pose)
+                    or abs(hypot(*pose[3:])-1.) > 1e-5):
+                _invalid(field, "请传回上一帧的 camera_pose")
+            out["history_motion"]["previous"] = tuple(pose)
+
+
+def movement(rule, pose):
+    if not pose or not all(map(isfinite, pose)):
+        raise QueryError("INVALID_RESULT", "无法读取相机位姿")
+    before = rule.get("previous")
+    if before is None:
+        return dict(camera_pose=pose, motion_status="NO_PREVIOUS")
+    length = dist(before[:3], pose[:3])
+    dot = abs(sum(a*b for a, b in zip(pose[3:], before[3:])))
+    angle = degrees(2*acos(min(1., dot/(hypot(*pose[3:])*hypot(*before[3:])))))
+    jump = length >= rule["distance"] or angle >= rule["degrees"]
+    return dict(camera_pose=pose, motion_status="JUMP" if jump else "TRACK",
+                motion_distance=length, motion_degrees=angle)
 
 
 def check_frame(options, frame, subframe):
@@ -46,7 +100,7 @@ def check_frame(options, frame, subframe):
             _invalid("edge_sampling.receiver_lod", "历史读数必须来自上一整数帧")
 
 
-def guard(options, identity):
+def guard(options, identity, pose=None):
     """显式镜头段允许同一相机跳切。相机平移、旋转不改变标识。"""
     if not options or "receiver_points" not in options:
         return options, {}
@@ -54,18 +108,29 @@ def guard(options, identity):
     shot = options.get("history_shot")
     token = hashlib.sha256(repr((shot, identity)).encode("utf8")).hexdigest()
     states = {}
+    motion = movement(options["history_motion"], pose) if "history_motion" in options else {}
+    baselines = options.get("receiver_baseline", {})
     profiles = dict(options.get("receiver_lod", {}))
     for name, value in profiles.items():
         if isinstance(value, History):
-            if value.context is None and shot is None:
+            if motion and (motion["motion_status"] != "TRACK" or value.context is None):
+                profiles[name] = "QUAD"
+                states[name] = "RESET"
+            elif value.context is None and shot is None:
                 states[name] = "UNGUARDED"
             elif value.context == token:
                 states[name] = "MATCHED"
             else:
                 profiles[name] = "QUAD"
                 states[name] = "RESET"
-    effective = dict(options, receiver_lod=profiles) if profiles else options
-    return effective, dict(history_context=token, history_states=states)
+        if name in baselines and profiles[name] == "QUAD":
+            profiles[name] = baselines[name]
+    effective = dict(options)
+    effective.pop("receiver_baseline", None)
+    effective.pop("history_motion", None)
+    if profiles:
+        effective["receiver_lod"] = profiles
+    return effective, dict(history_context=token, history_states=states, **motion)
 
 
 def validate(profiles, groups):
@@ -117,9 +182,11 @@ class Receiver:
         self.profile, self.n, self.info = profile, n, info
         self.total = self.peak = self.bias = 0.
         info["method"] = "MEASURED" if isinstance(profile, dict) else profile or "ANALYTIC"
-        if isinstance(profile, History):
-            info.update(method="HISTORY", previous_frame=profile.frame, device=profile.device,
-                        supported_bins=len(profile.bias), predicted=0, uncalibrated=0)
+        if isinstance(profile, Calibration):
+            info.update(method="BASELINE", device=profile.device, supported_bins=len(profile.bias),
+                        predicted=0, uncalibrated=0)
+            if isinstance(profile, History):
+                info.update(method="HISTORY", previous_frame=profile.frame)
         if isinstance(profile, dict):
             x, y = self.origin = profile["origin"]
             w, h = profile["size"]
@@ -132,9 +199,9 @@ class Receiver:
     def adjust(self, surface, k, reading):
         weight, uv, lod, u, v = reading
         x, y = u+.5, v+.5
-        if self.profile == "QUAD" or isinstance(self.profile, History):
+        if self.profile == "QUAD" or isinstance(self.profile, Calibration):
             level = quad(surface.target, surface.size, surface.last, x, y, uv)
-            if isinstance(self.profile, History):
+            if isinstance(self.profile, Calibration):
                 level, matched = self.profile.predict(level, surface.last)
                 self.info["predicted" if matched else "uncalibrated"] += 1
         else:

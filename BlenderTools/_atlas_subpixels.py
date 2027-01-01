@@ -21,7 +21,8 @@ def validate_edges(options, base):
     if options is None:
         return None
     fields = {"budget", "grid", "review_grid", "band", "pattern", "visibility_band", "receiver_samples",
-              "receiver_points", "receiver_lod", "history_shot", "receiver_normal"}
+              "receiver_points", "receiver_lod", "history_shot", "receiver_normal",
+              "receiver_baseline", "history_motion", "receiver_margin"}
     if type(options) is not dict or options.keys()-fields:
         _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
     grid = options.get("grid", 8)
@@ -73,6 +74,12 @@ def validate_edges(options, base):
         out["receiver_normal"] = "TRANSMITTANCE"
     if "receiver_lod" in options:
         out["receiver_lod"] = _atlas_receiver.validate(options["receiver_lod"], out.get("receiver_points", {}))
+    _atlas_receiver.controls(options, out)
+    if "receiver_margin" in options:
+        margin = options["receiver_margin"]
+        if "receiver_points" not in out or type(margin) not in (float, int) or not 0 < margin < 1:
+            _invalid("edge_sampling.receiver_margin", "需要接收点及 (0,1) 的临界宽度比例")
+        out["receiver_margin"] = margin
     if "visibility_band" in options:
         pair = options["visibility_band"]
         if (type(pair) not in (tuple, list) or len(pair) != 2 or any(type(t) not in (int, float) for t in pair)
@@ -380,7 +387,8 @@ class EdgeStudy(_Rows):
             if self.area:
                 raw = Composite(composite.base) if composite else None
                 for name, rows, info in self.area.receivers(self.options["receiver_points"], raw, profiles,
-                                                              self.options.get("receiver_normal")):
+                                                              self.options.get("receiver_normal"),
+                                                              self.options.get("receiver_margin")):
                     out["receivers"][name] = dict(**info, **_describe(rows, probes, composite is not None),
                                                   comparison=_compare(refined, rows, selected))
             else:

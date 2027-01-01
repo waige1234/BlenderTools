@@ -22,6 +22,9 @@ def capture(params, options):
     def observe(rows, *args):
         if "rows" in state:
             state.setdefault("receivers", []).append(fixture19._pack(rows))
+            if "receiver_margin" in options:
+                state.setdefault("critical", []).append(
+                    [[x, y] for (x, y), (_, _, r) in sorted(rows.items()) if r and r.get("critical")])
             if "receiver_normal" in options:
                 state.setdefault("raw", []).append(
                     [[x, y, r["raw_normal"]] for (x, y), (_, _, r) in sorted(rows.items())
@@ -49,6 +52,8 @@ def capture(params, options):
         if "receiver_points" in options:
             check("receivers" in state, report.get("receiver_status"))
             support["receivers"] = dict(zip(POINTS, state["receivers"], strict=True))
+            if "critical" in state:
+                support["critical"] = dict(zip(POINTS, state["critical"], strict=True))
             if "raw" in state:
                 support["raw"] = dict(zip(POINTS, state["raw"], strict=True))
                 support["opacity"] = [c["opacity"] for c in data["cutouts"]]
@@ -71,7 +76,8 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
     if step is not None:
         name += f"_{step}"
         scene.frame_set(1+step)
-        cfg[0].location.x = 2*STEPS[step]/side
+        offset = STACK.offset(label, step) if hasattr(STACK, "offset") else STEPS[step]
+        cfg[0].location.x = 2*offset/side
     if TARGETS:
         cfg[1].rotation_euler.y = radians(TARGETS[label])
         cfg[1].scale = (.76, .76, 1.)
@@ -134,7 +140,10 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
             # 每段三帧。首帧没有历史，严格从差分基线起步。
             key = f"{side}_{label}_{step-1}"
             profiles = {k: data["frames"][key] if step % 3 else "QUAD" for k, data in DEVICES.items()}
-            extra = STACK.options(profiles, step) if dynamic else dict(receiver_lod=dict(quad="QUAD", **profiles))
+            if hasattr(STACK, "guarded"):
+                extra = STACK.guarded(profiles, step, DEVICES)
+            else:
+                extra = STACK.options(profiles, step) if dynamic else dict(receiver_lod=dict(quad="QUAD", **profiles))
         elif WIDTH:
             key = f"{side}_{label}_{STEPS[step]}"
             profiles = {k: data["frames"][key] for k, data in DEVICES.items()}
@@ -158,7 +167,7 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         check(again["data"] == row["data"] and again["readings"] == row["readings"] and control == repeat
               and before == snapshot(), "replay")
     print(name, [round(t["seconds"], 3) for t in runs.values()], flush=True)
-    motion = {} if step is None else dict(step=step, frame=scene.frame_current, offset=STEPS[step],
+    motion = {} if step is None else dict(step=step, frame=scene.frame_current, offset=offset,
                                            camera_x=cfg[0].location.x, label=label)
     if TARGETS:
         if STACK:

@@ -51,26 +51,49 @@ def frame(np, device, levels, side, label, shift, points):
     return pairs
 
 
+def calibration(np, device, levels):
+    # 与场景无关的恒定导数。纵轴短于横轴，使用斜向 UV 和 2×2 片元组。
+    c, s = cos(radians(15)), sin(radians(15))
+    pairs = []
+    for i in range(449):
+        q = i/64
+        a = 2**q*2/128
+        matrix = ((a*c, -a*s/4, 0.), (a*s, a*c/4, 0.))
+        values = device.sample(levels, 2, matrix)[..., 0]
+        pairs.extend([q, float(v)] for v in values.flat)
+    return dict(device=device.info["driver"], pairs=pairs)
+
+
+def shift_at(label, i):
+    return spec.STEPS[i]+(3. if label == "forward" and i % 3 else 0.)
+
+
 def main():
     import numpy as np
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--guarded", action="store_true", help="独立标定并加入同机跳切")
     args = parser.parse_args()
     levels = [np.full((128 >> k, 128 >> k, 4), k, np.float32) for k in range(8)]
     readings = {}
     for driver in ("HARDWARE", "WARP"):
         frames = {}
         with Sampler(driver) as device:
+            if args.guarded:
+                baseline = calibration(np, device, levels)
             for label, *_ in spec.CASES:
                 for side in (64, 48, 32):
                     for i in (0, 1, 3, 4):
                         points = spec.POINTS[driver]
-                        pairs = frame(np, device, levels, side, label, spec.STEPS[i], points)
+                        shift = shift_at(label, i) if args.guarded else spec.STEPS[i]
+                        pairs = frame(np, device, levels, side, label, shift, points)
                         frames[f"{side}_{label}_{i}"] = dict(method="HISTORY", previous_frame=i+1,
                                                              device=driver, points=points, pairs=pairs)
         if not device.closed or device.info["software"] != (driver == "WARP"):
             raise ValueError("设备验证失败")
         readings[driver] = dict(frames=frames, info=device.info, released=True)
+        if args.guarded:
+            readings[driver]["baseline"] = baseline
     with args.output.open("x", encoding="utf8") as f:
         json.dump(readings, f, allow_nan=False, separators=(",", ":"))
 

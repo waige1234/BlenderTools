@@ -78,16 +78,17 @@ def _budget(row, mode, side, control, allow_fallback=False):
                 and 0 <= area["shade_points"] <= data["used"], "面积估算未生效")
 
 
-def review(folder, receipt, patterns=CASES, scope=None, modes=MODES):
+def review(folder, receipt, patterns=CASES, scope=None, modes=MODES, shift_at=None):
     require(receipt["restored"] is True and receipt["samples"] == 512 and receipt["filter"] == "BOX"
             and receipt["device"] == "CPU" and receipt["pid"] > 0 and receipt["build"], "环境或恢复异常")
     cases = []
     specs = [(s, k, i) for s in (64, 48, 32) for k, *_ in patterns for i in range(len(STEPS))]
     for (side, label, i), item in zip(specs, receipt["cases"], strict=True):
         name = f"{side}_{label}_{i}"
+        offset = shift_at(label, i) if shift_at else STEPS[i]
         require(item["side"] == side and item["label"] == label and item["name"] == name
                 and item["restored"] is True and item["step"] == i and item["frame"] == i+1
-                and item["offset"] == STEPS[i] and abs(item["camera_x"]-2*STEPS[i]/side) < 1e-7
+                and item["offset"] == offset and abs(item["camera_x"]-2*offset/side) < 1e-7
                 and abs(item["distance"]-256/side) < 1e-5 and tuple(item["runs"]) == modes, "场景不符")
         rgb = _png(folder/name/"main.png", 128, item["sha256"])
         require(rgb[::3] == rgb[1::3] == rgb[2::3], "非灰度")

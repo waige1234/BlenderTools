@@ -136,7 +136,16 @@ def _compare(np, item, readings, modes=MODES):
                 available[p] = False
             else:
                 a[p], n[p] = ao, normal
-        models[name] = (a > 8+1e-9, n > 5+1e-9, values)
+        failed_ao, failed_normal = a > 8+1e-9, n > 5+1e-9
+        models[name] = (failed_ao, failed_normal, values)
+        receiver = item["receiver"]
+        if name in receiver.get("critical", {}):
+            factor = 1.-receiver["data"]["receiver_margin"]
+            flagged = np.zeros_like(valid)
+            for x, y in receiver["critical"][name]:
+                flagged[y-start, x-start] = True
+            models[name+"_review"] = (failed_ao | (flagged & (a >= 8*factor)),
+                                      failed_normal | (flagged & (n >= 5*factor)), values)
     out = {}
     for name, (_, ao, light, normal, weight) in readings.items():
         actual = abs(ao) > 8., normal > 5.

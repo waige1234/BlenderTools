@@ -202,7 +202,7 @@ class Surface:
     def _inside(self, x, y):
         return _inside(self.edges, x, y)
 
-    def receivers(self, patterns, composite, profiles=None, normal=None):
+    def receivers(self, patterns, composite, profiles=None, normal=None, margin=None):
         x0, x1, y0, y1 = self.bounds
         pixels = (x1-x0)*(y1-y0)
         if pixels > 262144 or pixels*sum(map(len, patterns.values())) > 4194304:
@@ -215,6 +215,8 @@ class Surface:
             if normal and risk:
                 risk.primary.transmission_samples = n
                 info.update(normal_rule=normal, raw_peak=0., raw_failed=0, review_pixels=0)
+            if margin and risk:
+                info.update(critical_pixels=0, critical_demotions=0)
             receiver = Receiver(self, (profiles or {}).get(name), n, info)
             for y in range(y0, y1):
                 for x in checked(range(x0, x1)):
@@ -238,6 +240,12 @@ class Surface:
                             info["raw_peak"] = max(info["raw_peak"], data["raw_normal"])
                             info["raw_failed"] += data["raw_status"] == "FAIL"
                             info["review_pixels"] += data["raw_status"] == "FAIL" and data["status"] == "PASS"
+                        if margin and data and data["status"] == "PASS":
+                            if any(data[key] >= limit*(1.-margin) for key, limit in risk.primary.base.limits.items()
+                                   if key in data and limit > 0):
+                                data["critical"] = True
+                                info["critical_pixels"] += 1
+                                info["critical_demotions"] += data.get("raw_status") == "FAIL"
                         rows[x, y] = geometry/n, hits/n, data
             receiver.finish()
             yield name, rows, info
