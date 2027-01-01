@@ -9,6 +9,7 @@ from ._atlas_address import OffsetReview, address, prepare_maps, ScreenCheck
 from ._atlas_blend import Composite, Layers
 from ._atlas_cutouts import bind_cutouts, validate_cutouts
 from ._atlas_device_readings import compare_devices, validate_devices
+from ._atlas_receiver import check_frame
 from ._atlas_subpixels import EdgeStudy, validate_edges
 from ._atlas_joint_coverage import JointCoverage
 from ._atlas_instances import collect_instances, validate_instancers
@@ -325,6 +326,9 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     joint_grid 大于 1 且小于 grid。budget 只计补采子点，整像素替换。grid 可选 4、8、16。
     review_grid 可选 0、2、4、8，独立错位复核另计，0 关闭。band 为裁切阈值邻域 [0,1]。
     pattern 默认 GRID。STRATIFIED 要求 joint_grid=2、grid=8，按每轮 16 点分配至多 64 点。
+    STACK 要求 joint_grid=2、grid=8。支持至多 16 个可自遮挡三角形，至多两张独立
+    BASE 线性重复裁切或透明纹理。receiver_lod 还可按设备名指定 method=HISTORY，
+    提供 previous_frame、device、points、pairs（上一帧的差分与实测层级对）。
     LAYERED 同样要求 2/8，支持 1 至 32 个互不重叠的共面连续目标三角形，以及
     最多四个前景四边形，其中至多一个为 BASE 线性重复裁切，其余为常量透明度。
     SURFACE 和 LAYERED 的 receiver_lod 按 receiver_points 组名指定 QUAD 相邻差分，
@@ -402,6 +406,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
 
     def read():
         bpy, scene, current = _host()
+        check_frame(edge_sampling, scene.frame_current, scene.frame_subframe)
         obj = resolve(current.objects, uid, "OBJECT")
         if obj.type != "MESH":
             raise QueryError("WRONG_TYPE", "目标必须是网格对象")

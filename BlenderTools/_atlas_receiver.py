@@ -7,12 +7,51 @@ from ._core import QueryError, checked
 from ._queries import _invalid
 
 
+class History:
+    """只存上一帧同一设备、同一子点分布的局部选层偏差。"""
+
+    def __init__(self, name, row, points):
+        field = "edge_sampling.receiver_lod"
+        if (set(row) != {"method", "previous_frame", "points", "pairs", "device"}
+                or row["device"] != name or row["points"] != points
+                or type(row["previous_frame"]) is not int or type(row["pairs"]) not in (tuple, list)
+                or not 1 <= len(row["pairs"]) <= 65536):
+            _invalid(field, "HISTORY 需要同名设备、上一整数帧、相同点位和 1 至 65536 对层级")
+        self.frame = row["previous_frame"]
+        self.device = name
+        bins = {}
+        for pair in row["pairs"]:
+            if (type(pair) not in (list, tuple) or len(pair) != 2
+                    or any(type(z) not in (int, float) or not 0 <= z <= 31 for z in pair)):
+                _invalid(field, "每个历史样本需要差分层级和同位置实测层级")
+            q, measured = pair
+            if abs(measured-q) <= .5:
+                bins.setdefault(round(q*64), []).append(measured-q)
+        self.bias = {k: sum(v)/len(v) for k, v in bins.items() if len(v) >= 4}
+
+    def predict(self, q, last):
+        key = round(q*64)
+        for k in (key, key-1, key+1):
+            if k in self.bias:
+                return min(float(last), max(0., q+self.bias[k])), True
+        return q, False
+
+
+def check_frame(options, frame, subframe):
+    for value in (options or {}).get("receiver_lod", {}).values():
+        if isinstance(value, History) and (subframe or frame != value.frame+1):
+            _invalid("edge_sampling.receiver_lod", "历史读数必须来自上一整数帧")
+
+
 def validate(profiles, groups):
     if type(profiles) is not dict or not profiles or profiles.keys()-groups.keys():
         _invalid("edge_sampling.receiver_lod", "请按 receiver_points 的组名提供层级")
     result = {}
     count = 0
     for name, row in profiles.items():
+        if type(row) is dict and row.get("method") == "HISTORY":
+            result[name] = History(name, row, groups[name])
+            continue
         if row == "QUAD":
             result[name] = row
             continue
@@ -53,6 +92,9 @@ class Receiver:
         self.profile, self.n, self.info = profile, n, info
         self.total = self.peak = self.bias = 0.
         info["method"] = "MEASURED" if isinstance(profile, dict) else profile or "ANALYTIC"
+        if isinstance(profile, History):
+            info.update(method="HISTORY", previous_frame=profile.frame, device=profile.device,
+                        supported_bins=len(profile.bias), predicted=0, uncalibrated=0)
         if isinstance(profile, dict):
             x, y = self.origin = profile["origin"]
             w, h = profile["size"]
@@ -65,8 +107,11 @@ class Receiver:
     def adjust(self, surface, k, reading):
         weight, uv, lod, u, v = reading
         x, y = u+.5, v+.5
-        if self.profile == "QUAD":
+        if self.profile == "QUAD" or isinstance(self.profile, History):
             level = quad(surface.target, surface.size, surface.last, x, y, uv)
+            if isinstance(self.profile, History):
+                level, matched = self.profile.predict(level, surface.last)
+                self.info["predicted" if matched else "uncalibrated"] += 1
         else:
             i = (floor(y)-self.origin[1])*self.width+floor(x)-self.origin[0]
             level = self.profile["levels"][i*self.n+k]

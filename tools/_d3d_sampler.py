@@ -45,6 +45,15 @@ float4 ps(Vertex v) : SV_TARGET {
     }
     float2 uv = float2(dot(base, row0.xyz), dot(base, row1.xyz));
     float4 value = atlas.Sample(atlasState, uv);
+    if (layer.z > 0) {
+        float2 patchUV = ((pointUV-.5)*.78 + float2(layer.y*.25-.21, 0))/.25+.5;
+        float2 patchAtlas = float2(dot(float3(patchUV,1), row0.xyz), dot(float3(patchUV,1), row1.xyz));
+        float4 nearValue = atlas.Sample(atlasState, patchAtlas);
+        if (all(patchUV >= 0) && all(patchUV < 1)) {
+            value = nearValue;
+            base.xy = patchUV;
+        }
+    }
     if (overlay.w < 0) return value;
     float2 maskUV = float2(dot(panel, row2.xyz), dot(panel, row3.xyz));
     maskUV /= 1 + clipRule.w * pointUV.x;
@@ -73,8 +82,16 @@ float4 ps(Vertex v) : SV_TARGET {
         if (any(panel.xy < 0) || any(panel.xy >= 1)) alpha = 0;
         if (layer.x > 0) {
             float2 local = pointUV - .5 + float2(layer.y, 0);
-            if (abs(local.x) < layer.x && abs(local.y) < .31) alpha += (1-alpha)*.375;
-            if (base.x >= .625 && base.y >= .5) alpha = 1;
+            bool hit = abs(local.x) < layer.x && abs(local.y) < .31;
+            if (layer.z > 0) {
+                // Second mask repeats every 16 texels in R, at base level.
+                float2 tex = (local / float2(2*layer.x, .62)+.5)/8;
+                float second = maskTex.SampleLevel(maskState, tex, 0).r;
+                if (hit && second > .45) alpha = 1;
+            } else {
+                if (hit) alpha += (1-alpha)*.375;
+                if (base.x >= .625 && base.y >= .5) alpha = 1;
+            }
         }
         if (any(base.xy < 0) || any(base.xy >= 1)) alpha = 1;
     }
@@ -307,7 +324,7 @@ class Sampler:
                           _projection(offset, perspective), second_matrix, mask_warp)
 
     def surface(self, levels, size, matrix, offset, planes, mask=None, mask_matrix=None, threshold=.24,
-                layer=(0., 0.), gradient=False):
+                layer=(0., 0.), gradient=False, stack_masks=False):
         """单独投影目标和遮罩，几何边界在着色器内裁切。mask 为空时读取未裁切图集。"""
         rows = []
         if len(planes) != 2:
@@ -320,11 +337,12 @@ class Sampler:
             rows.extend(values)
         return self._draw(levels, size, matrix, "TRILINEAR", mask, mask_matrix,
                           overlay=(0., 0., 0., 1. if mask is not None else -1.),
-                          cutoff=threshold, shade=True, projection=_projection(offset, 0.), planes=rows, layer=layer, gradient=gradient)
+                          cutoff=threshold, shade=True, projection=_projection(offset, 0.), planes=rows, layer=layer, gradient=gradient,
+                          stack_masks=stack_masks)
 
     def _draw(self, levels, size, matrix, mode, masks, mask_matrix=None,
               mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1,
-              projection=(0., 0., 0.), second_matrix=None, mask_warp=0., planes=None, layer=(0., 0.), gradient=False):
+              projection=(0., 0., 0.), second_matrix=None, mask_warp=0., planes=None, layer=(0., 0.), gradient=False, stack_masks=False):
         self._check_thread()
         if self.closed:
             raise RuntimeError("需要使用 with Sampler(...) 打开设备")
@@ -338,7 +356,7 @@ class Sampler:
                          *overlay, cutoff, float(shade), float(coverage_grid), mask_warp,
                          dx/size, dy/size, warp, float(second_matrix is not None),
                          *_matrix(matrix if second_matrix is None else second_matrix),
-                         *(planes or [0.]*16), *layer, 0., 0.)
+                         *(planes or [0.]*16), *layer, float(stack_masks), 0.)
         with ExitStack() as stack:
             def view(chain):
                 h, w = chain[0].shape[:2]

@@ -892,6 +892,31 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第二十五轮维护
+
+[双遮罩与跨帧预测](../docs/MAINTENANCE_25.md)使用 Windows D3D11 硬件与 WARP、NumPy、Blender 5.1.2 和第十二轮双图集。先在同一台机器采集历史层级，再调用 Blender 后台并复读。使用全新目录。以下命令在仓库根目录运行。
+
+```powershell
+$evidence = New-Item -ItemType Directory -Path ./stack-evidence -ErrorAction Stop
+$frames = New-Item -ItemType Directory -Path ./stack-frames -ErrorAction Stop
+$before = $env:BLENDERTOOLS_EDGE_MAPS
+$oldLod = $env:BLENDERTOOLS_EDGE_LOD
+try {
+    $env:BLENDERTOOLS_EDGE_MAPS = (Resolve-Path ./lod-evidence/atlas_lod/result -ErrorAction Stop).Path
+    $env:BLENDERTOOLS_EDGE_LOD = Join-Path $evidence.FullName 'lod.json'
+    python -B -X utf8 tools/probe_atlas_stack.py $env:BLENDERTOOLS_EDGE_LOD
+    if ($LASTEXITCODE) { throw 'LOD probe failed' }
+    blender.exe --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_atlas_stack.py -- $frames.FullName
+    if ($LASTEXITCODE) { throw 'Blender failed' }
+    python -B -X utf8 tools/review_atlas_stack.py $frames.FullName --devices $env:BLENDERTOOLS_EDGE_MAPS --lod $env:BLENDERTOOLS_EDGE_LOD
+} finally {
+    $env:BLENDERTOOLS_EDGE_MAPS = $before
+    $env:BLENDERTOOLS_EDGE_LOD = $oldLod
+}
+```
+
+检查 `groups[i].lod` 中 analytic、quad、history 的层级误差和 `results.rotated.models` 的同位置报警。按 warm 区分有历史和冷启动的帧。历史回执绑定本次投影和设备，修改样例后重新采集。已生成的帧仅复核几何与成图时可省去两个命令行选项。
+
 ## 第二十四轮维护
 
 [多层遮挡与实测 LOD](../docs/MAINTENANCE_24.md)使用 Windows D3D11 硬件与 WARP、NumPy、Blender 5.1.2 和第十二轮双图集。先在同一台机器生成实测层级，再调用 Blender 后台并复读。使用全新目录。以下命令在仓库根目录运行。

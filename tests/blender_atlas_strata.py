@@ -70,6 +70,8 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         cfg[2].scale = (.69, .69, 1.)
     if WIDTH:
         cfg[3].scale = (WIDTH[label], .31, 1.)
+    if STACK:
+        STACK.position(cfg, TARGETS[label], params)
     if TILTS:
         cfg[2].rotation_euler.y = radians(TILTS[label])
     params["probes"] = [(64+i, 60+j) for i in range(8) for j in range(4)]
@@ -99,6 +101,8 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         modes = (("AREA", 4), ("SURFACE", 4), ("AREA", 12), ("SURFACE", 12))
     if WIDTH:
         modes = (("STRATIFIED", 4), ("LAYERED", 4), ("STRATIFIED", 12), ("LAYERED", 12))
+    if STACK:
+        modes = (("STRATIFIED", 4), ("STACK", 4), ("STRATIFIED", 12), ("STACK", 12))
     for mode, factor in modes:
         options = dict(grid=8, budget=factor*side**2, review_grid=2, band=.36, pattern=mode)
         if step is not None:
@@ -114,7 +118,12 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         runs[mode+str(factor)] = row
     if TARGETS:
         extra = {}
-        if WIDTH:
+        if STACK:
+            # 每段三帧。首帧没有历史，严格从差分基线起步。
+            key = f"{side}_{label}_{step-1}"
+            profiles = {k: data["frames"][key] if step % 3 else "QUAD" for k, data in DEVICES.items()}
+            extra["receiver_lod"] = dict(quad="QUAD", **profiles)
+        elif WIDTH:
             key = f"{side}_{label}_{STEPS[step]}"
             profiles = {k: data["frames"][key] for k, data in DEVICES.items()}
             extra["receiver_lod"] = dict(quad="QUAD", **profiles)
@@ -138,15 +147,20 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
     motion = {} if step is None else dict(step=step, frame=scene.frame_current, offset=STEPS[step],
                                            camera_x=cfg[0].location.x, label=label)
     if TARGETS:
-        motion.update(target=cfg[1].rotation_euler.y, receiver=receiver)
-        surface = runs["LAYERED12" if WIDTH else "SURFACE12"]["data"]["area"]
+        if STACK:
+            from math import atan2
+            v = cfg[1].data.vertices[1].co
+            motion.update(target=atan2(-v.z, v.x), patch_z=cfg[1].data.vertices[4].co.z, receiver=receiver)
+        else:
+            motion.update(target=cfg[1].rotation_euler.y, receiver=receiver)
+        surface = runs["STACK12" if STACK else "LAYERED12" if WIDTH else "SURFACE12"]["data"]["area"]
         check(surface["surface"], "surface unsupported")
         if WIDTH:
             motion["width"] = cfg[3].scale.x
     if TILTS:
         motion["tilt"] = cfg[2].rotation_euler.y
         check(abs(motion["tilt"]-radians(TILTS[label])) < 1e-6, "panel angle")
-        print("area", runs["LAYERED12" if WIDTH else "SURFACE12" if TARGETS else "AREA12"]["data"]["area"], flush=True)
+        print("area", runs["STACK12" if STACK else "LAYERED12" if WIDTH else "SURFACE12" if TARGETS else "AREA12"]["data"]["area"], flush=True)
     return dict(**motion, side=side, name=name, distance=cfg[0].location.z, runs=runs, review=control,
                 sha256=digest(folder/"main.png"), restored=True)
 
@@ -168,7 +182,9 @@ def exercise(root, motion):
         bpy.context.window.scene = scene
         cfg = blend.setup(scene)
         fixture19.blend = blend
-        if WIDTH:
+        if STACK:
+            STACK.setup(bpy, cfg)
+        elif WIDTH:
             mesh = cfg[1].data
             mesh.clear_geometry()
             mesh.from_pydata([(-1, -1, 0), (1, -1, 0), (1, 0, 0), (.25, 0, 0),
@@ -183,6 +199,8 @@ def exercise(root, motion):
             def transforms():
                 return [(tuple(o.rotation_euler), tuple(o.scale), tuple(o.location)) for o in cfg[1:4]]
 
+            if STACK:
+                initial_mesh = [tuple(v.co) for v in cfg[1].data.vertices]
             original_poses = transforms()
             cam = cfg[0]
             initial = tuple(cam.location), scene.frame_current, scene.frame_subframe
@@ -193,11 +211,17 @@ def exercise(root, motion):
                 if WIDTH:
                     cases.sort(key=lambda item: -item["side"])
             finally:
+                if STACK:
+                    for vert, pos in zip(cfg[1].data.vertices, initial_mesh, strict=True):
+                        vert.co = pos
+                    cfg[1].data.update()
                 scene.frame_set(initial[1], subframe=initial[2])
                 cam.location = initial[0]
                 for obj, (rotation, scale, location) in zip(cfg[1:4], original_poses):
                     obj.rotation_euler, obj.scale, obj.location = rotation, scale, location
                 bpy.context.view_layer.update()
+            if STACK:
+                check(initial_mesh == [tuple(v.co) for v in cfg[1].data.vertices], "surface restore")
             check(transforms() == original_poses, "panel restore")
             check(initial == (tuple(cam.location), scene.frame_current, scene.frame_subframe), "camera restore")
         else:
@@ -217,9 +241,10 @@ def exercise(root, motion):
                 sources=hashes, peak_bytes=peak_bytes(), cases=cases, restored=True)
 
 
-def main(script, motion=False, tilted=False, surface=False, layered=False):
+def main(script, motion=False, tilted=False, surface=False, layered=False, stack=None):
     global bpy, bt, edges, state, peak_bytes, check, digest, success, blend, fixture19, CASES, STEPS, TILTS, TARGETS, POINTS
-    global WIDTH, DEVICES
+    global WIDTH, DEVICES, STACK
+    STACK = stack
     import bpy
     sys.dont_write_bytecode = True
     folder = Path(__file__).resolve().parent
@@ -236,9 +261,12 @@ def main(script, motion=False, tilted=False, surface=False, layered=False):
     import blender_atlas_subpixels as fixture19
     TILTS, TARGETS = {}, {}
     WIDTH, DEVICES = {}, {}
-    if layered:
+    if layered or stack:
         import json
-        from tools.review_atlas_layers import CASES, TILTS, STEPS, TARGETS, POINTS, WIDTH
+        if stack:
+            from tools.review_atlas_stack import CASES, TILTS, STEPS, TARGETS, POINTS, WIDTH
+        else:
+            from tools.review_atlas_layers import CASES, TILTS, STEPS, TARGETS, POINTS, WIDTH
         DEVICES = json.loads(Path(os.environ["BLENDERTOOLS_EDGE_LOD"]).read_bytes())
         check(set(DEVICES) == {"HARDWARE", "WARP"} and os.environ.get("BLENDERTOOLS_EDGE_MAPS"), "sources")
         motion = True

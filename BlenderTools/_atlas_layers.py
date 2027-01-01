@@ -84,8 +84,14 @@ def prepare(faces, polygons, image_size, anisotropy):
     obj = ([p[:2] for p in points], [e for e, _ in triangles])
     result = Layered(obj, target, mask, projection, image_size, anisotropy)
     result.layers = layers
+    result.boxes = [bounds(poly) for _, poly in triangles]
     result.stats.update(triangles=len(back), blend_planes=len(layers), attenuated_pixels=0)
     return result
+
+
+def bounds(poly):
+    xs, ys = zip(*(v[:2] for v in poly))
+    return min(xs), max(xs), min(ys), max(ys)
 
 
 def _partition(poly, edges, x, y, weight, through):
@@ -117,7 +123,9 @@ class Layered(Surface):
 
     def _parts(self, x, y):
         regions = []
-        for edges in self.edges:
+        for edges, (left, right, bottom, top) in zip(self.edges, self.boxes):
+            if x > right or x+1 < left or y > top or y+1 < bottom:
+                continue
             poly = _split(_PIXEL, edges, x, y)
             if poly:
                 regions.append((poly, 1.))

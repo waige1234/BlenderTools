@@ -23,6 +23,25 @@ def _clip(poly, a, b, c):
     return out
 
 
+def _unit(poly, axis, high):
+    """纹素单元的轴对齐半平面。保留顶点次序和原来交点的运算顺序。"""
+    if not poly:
+        return poly
+    out = []
+    prev = poly[-1]
+    s = prev[axis]-1 if high else -prev[axis]
+    for point in poly:
+        t = point[axis]-1 if high else -point[axis]
+        if (s > 0) != (t > 0):
+            k = s/(s-t)
+            u, v = prev
+            out.append((u+k*(point[0]-u), v+k*(point[1]-v)))
+        if t <= 0:
+            out.append(point)
+        prev, s = point, t
+    return out
+
+
 def _pieces(poly, a, b, c, d):
     # 单元内双线性阈值 a+bu+cv+duv <= 0。单轴和线性斜面直接裁剪。
     if d == 0:
@@ -80,10 +99,16 @@ def _footprint(cut, points, stats, u, v, inverse=None):
             if p > threshold and q > threshold and r > threshold and s > threshold:
                 continue
             poly = [(x-i, y-j) for x, y in points]
-            poly = _clip(_clip(poly, -1, 0, 0), 1, 0, -1)
+            if i > x0:
+                poly = _unit(poly, 0, False)
+            if i+1 < x1:
+                poly = _unit(poly, 0, True)
             if not poly:
                 continue
-            poly = _clip(_clip(poly, 0, -1, 0), 0, 1, -1)
+            if j > y0:
+                poly = _unit(poly, 1, False)
+            if j+1 < y1:
+                poly = _unit(poly, 1, True)
             if len(poly) < 3:
                 continue
             if max(p, q, r, s) <= threshold:
@@ -102,9 +127,10 @@ def _footprint(cut, points, stats, u, v, inverse=None):
                         yield area, (x+(i-u), y+(j-v), a, b, c, d)
 
 
-def _samples(tris, total, count):
+def _samples(tris, total, count, *, indexed=False):
     # 面积累计分位数确定三角形与第一重心坐标，第二维用固定无理步长。
     it = iter(tris)
+    index = 0
     size, tri = next(it)
     start = 0.
     for k in range(count):
@@ -112,10 +138,12 @@ def _samples(tris, total, count):
         while p >= start+size:
             start += size
             size, tri = next(it)
+            index += 1
         x, y, a, c, b, d = tri
         t = sqrt((p-start)/size)
         s = t*((.5+k*.6180339887498949) % 1)
-        yield x+a*(t-s)+b*s, y+c*(t-s)+d*s
+        point = x+a*(t-s)+b*s, y+c*(t-s)+d*s
+        yield (index, *point) if indexed else point
 
 
 def _rect(indices, polygons, faces, start):
@@ -272,6 +300,8 @@ def _priority(support, expected, data, limits):
 def allocate(order, budget, area):
     """内部像素先分配四个面积分位点。轮廓仍使用完整的分层子集。"""
     plans = {}
+    if budget < 4:
+        return plans
     for p in order:
         cost = 4 if area.contains(*p) else 16
         if budget >= cost:

@@ -97,6 +97,8 @@ def _inside(edges, x, y):
 
 
 class Surface:
+    multiple = False
+
     def __init__(self, obj, target, mask, projection, image_size, anisotropy):
         xs, ys = zip(*obj[0])
         self.bounds = floor(min(xs)), ceil(max(xs)), floor(min(ys)), ceil(max(ys))
@@ -145,7 +147,7 @@ class Surface:
             raise ArithmeticError("投影倒数深度无效")
         u = (a[4]+gx[4]*s+gy[4]*t)/q
         v = (a[5]+gx[5]*s+gy[5]*t)/q
-        if not gx[3] and not gy[3] and stats["lod_range"]:
+        if not self.multiple and not gx[3] and not gy[3] and stats["lod_range"]:
             level = stats["lod_range"][0]
         else:
             dx = (gx[4]-gx[3]*u)/q, (gx[5]-gx[3]*v)/q
@@ -171,7 +173,13 @@ class Surface:
         data = None
         if weight and risk:
             n = max(4, ceil(count*sqrt(weight)))
-            readings = [self._read(x+s, y+t, weight/n, stats) for s, t in area._samples(tris, total, n)]
+            if self.multiple:
+                readings = []
+                for i, s, t in area._samples(tris, total, n, indexed=True):
+                    self.target = self.owners[i]
+                    readings.append(self._read(x+s, y+t, weight/n, stats))
+            else:
+                readings = [self._read(x+s, y+t, weight/n, stats) for s, t in area._samples(tris, total, n)]
             data = area._measure_risk(self, x, y, weight, risk, readings)
         return geometry, weight, data
 
