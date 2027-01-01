@@ -8,6 +8,8 @@ Tested on Windows with Blender 5.1.2 and, for offline discovery, Python 3.12.3. 
 
 For asset delivery, use `delivery_check` to compare original and evaluated triangle counts across an explicit object list. You can also [bevel specific edges](EDGE_BEVEL.md), [check UV island overlaps](UV_OVERLAPS.md) and [bake tangent normals or AO from high to low](BAKE_PROJECTION.md). The [worked example](MAINTENANCE_02.md) includes FBX and GLB reimport checks. These detailed guides are in Chinese.
 
+For [moving cameras and narrow slits](MAINTENANCE_21.md), try `joint_grid=2, edge_sampling=dict(pattern="AREA", budget=32768, visibility_band=[14/255, 18/255])`. Check `area.fallback_pixels`. Only full interior pixels of two constant-depth screen rectangles with an affine BASE linear repeating clip mask qualify. Other pixels use stratified sampling.
+
 For [periodic patterns and intersecting slits](MAINTENANCE_20.md), try `joint_grid=2, edge_sampling=dict(pattern="STRATIFIED", budget=32768)`. Compare detections and false alarms against the default grid at the same budget.
 
 For [subpixel features and narrow openings](MAINTENANCE_19.md), use `joint_grid=2, edge_sampling=dict(budget=32768)` in `atlas_projection`. Compare `joint.edge_sampling.refined` with the independent shifted grid in `review`. The budget covers extra samples on selected pixels only.

@@ -6,7 +6,7 @@ from math import ceil, floor, fsum, hypot
 from ._atlas_blend import Composite
 from ._atlas_joint_coverage import JointCoverage
 from ._atlas_projection import spans
-from . import _atlas_strata as strata
+from . import _atlas_area, _atlas_strata as strata
 from ._core import QueryError, checked
 from ._queries import _invalid
 
@@ -19,7 +19,7 @@ _EMPTY = (0., 0., None)
 def validate_edges(options, base):
     if options is None:
         return None
-    if type(options) is not dict or options.keys()-{"budget", "grid", "review_grid", "band", "pattern"}:
+    if type(options) is not dict or options.keys()-{"budget", "grid", "review_grid", "band", "pattern", "visibility_band"}:
         _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
     grid = options.get("grid", 8)
     review = options.get("review_grid", 2)
@@ -34,13 +34,19 @@ def validate_edges(options, base):
     if type(band) not in (float, int) or not 0 <= band <= 1:
         _invalid("edge_sampling.band", "阈值邻域须在 0 至 1 内")
     pattern = options.get("pattern", "GRID")
-    if type(pattern) is not str or pattern not in ("GRID", "STRATIFIED"):
-        _invalid("edge_sampling.pattern", "请选择 GRID 或 STRATIFIED")
-    if pattern == "STRATIFIED" and (grid != 8 or base != 2):
+    if type(pattern) is not str or pattern not in ("GRID", "STRATIFIED", "AREA"):
+        _invalid("edge_sampling.pattern", "请选择 GRID、STRATIFIED 或 AREA")
+    if pattern != "GRID" and (grid != 8 or base != 2):
         _invalid("edge_sampling.pattern", "分层采样要求 joint_grid=2，grid=8")
     out = dict(grid=grid, review_grid=review, budget=budget, band=band)
-    if pattern == "STRATIFIED":
+    if pattern != "GRID":
         out["pattern"] = pattern
+    if "visibility_band" in options:
+        pair = options["visibility_band"]
+        if (type(pair) not in (tuple, list) or len(pair) != 2 or any(type(t) not in (int, float) for t in pair)
+                or not 0 < pair[0] < pair[1] <= 1):
+            _invalid("edge_sampling.visibility_band", "需要两个递增的 (0,1] 贡献阈值")
+        out["visibility_band"] = list(pair)
     return out
 
 
@@ -165,7 +171,8 @@ class EdgeStudy(_Rows):
         self.size, self.options = size, options
         self.polys, self.thin, self.boundary = [], [], {}
         self.priority = {}
-        self.hints = {} if options.get("pattern") == "STRATIFIED" else None
+        self.hints = {} if options.get("pattern") in ("STRATIFIED", "AREA") else None
+        self.area = None
         self.footprints = 0
         self.bounds = [size[0], 0, size[1], 0]
         self.thin_target = self.thin_other = 0
@@ -233,6 +240,8 @@ class EdgeStudy(_Rows):
         order = sorted(self.priority, key=rank)
         budget = self.options["budget"]
         if self.hints is not None:
+            if self.area:
+                return _atlas_area.allocate(order, budget, self.area)
             return strata.allocate(order, budget)
         cost = self.options["grid"]**2
         return dict.fromkeys(order[:budget//cost], cost)
@@ -255,6 +264,8 @@ class EdgeStudy(_Rows):
             stats = scan.summarize(probes, image_size, anisotropy, raw, None)
             return scan.observer.rows, stats
 
+        if self.options.get("pattern") == "AREA":
+            self.area = _atlas_area.prepare(base.faces, self.polys)
         plans = self._select()
         selected = set(plans)
         refined = self.rows.copy()
@@ -263,7 +274,7 @@ class EdgeStudy(_Rows):
         if selected:
             if self.hints is not None:
                 raw = Composite(composite.base) if composite else None
-                dense, info = strata.sample(base, self.polys, self.size, plans, image_size, anisotropy, raw)
+                dense, info = strata.sample(base, self.polys, self.size, plans, image_size, anisotropy, raw, self.area)
             else:
                 cols = {}
                 for x, y in sorted(selected):
@@ -287,9 +298,26 @@ class EdgeStudy(_Rows):
         if self.hints is not None:
             out["footprint_candidates"] = self.footprints
             out["allocation"] = [dict(points=n, pixels=sum(k == n for k in plans.values()))
-                                 for n in (16, 32, 48, 64)]
+                                 for n in ((4, 8, 16, 32, 48, 64) if self.area else (16, 32, 48, 64))]
+            if self.options.get("pattern") == "AREA":
+                stats = self.area.stats if self.area else dict(pixels=0, cells=0, mixed_cells=0, shade_points=0)
+                out["area"] = dict(**stats, fallback_pixels=len(selected)-stats["pixels"])
             for sample in primary["samples"]:
                 sample["points"] = plans.get(tuple(sample["pixel"]), 0)
+                if "area" in out:
+                    sample["integrated"] = bool(sample["points"] and self.area and self.area.contains(*sample["pixel"]))
+        if "visibility_band" in self.options:
+            low, high = self.options["visibility_band"]
+
+            def classify(weight):
+                return "LOW" if weight < low else "HIGH" if weight >= high else "BORDERLINE"
+
+            counts = dict(LOW=0, BORDERLINE=0, HIGH=0)
+            for _, weight, _ in checked(refined.values()):
+                counts[classify(weight)] += 1
+            primary["visibility"] = counts
+            for sample in primary["samples"]:
+                sample["visibility"] = classify(sample["weight"])
         review = self.options["review_grid"]
         if review:
             # 独立分支扫描全屏，不依赖预算或候选集，也不向选点或结果回填数据。

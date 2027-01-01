@@ -121,15 +121,23 @@ def _groups(entries, cols, n, faces, y):
     return full, boundary
 
 
-def sample(base, polygons, size, plans, image_size, anisotropy, composite):
+def sample(base, polygons, size, plans, image_size, anisotropy, composite, area=None):
+    rows = {}
+    scan = JointCoverage(size, 8)
+    risk = _Risk(composite, None) if composite else None
+    last = max(image_size).bit_length()-1
+    if area:
+        level = scan._level(area.target, image_size, anisotropy, last)
+        for (x, y), count in checked(plans.items()):
+            if area.contains(x, y):
+                rows[x, y] = area.measure(x, y, count, risk, level)
+        plans = {p: n for p, n in plans.items() if p not in rows}
+        if not plans:
+            return rows, dict(tap_count=0, raster_visits=0)
     groups = {}
     for (x, y), n in sorted(plans.items()):
         groups.setdefault(n, {}).setdefault(y, []).append(x)
-    scan = JointCoverage(size, 8)
     scan.shared_mask = base.shared_mask
-    risk = _Risk(composite, None) if composite else None
-    last = max(image_size).bit_length()-1
-    rows = {}
     for count, columns in groups.items():
         field = tuple(v*count for v in size)
         streams = [_sweep(poly, i, field, columns, count) for i, poly in checked(enumerate(polygons))]

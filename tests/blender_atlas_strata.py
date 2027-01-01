@@ -42,10 +42,14 @@ def capture(params, options):
             fixture19._pack(state["hold"]))
 
 
-def measure(root, scene, cfg, side, spec, maps):
+def measure(root, scene, cfg, side, spec, maps, step=None):
     label, angle, cross, threshold = spec
     name = f"{side}_{label}"
     params, _ = blend.parameters(cfg, "clip", side, "BASE", 1., "CLIP")
+    if step is not None:
+        name += f"_{step}"
+        scene.frame_set(1+step)
+        cfg[0].location.x = 2*STEPS[step]/side
     params["probes"] = [(64+i, 60+j) for i in range(8) for j in range(4)]
     params["texture"] = dict(slot=0, node="Atlas")
     if maps:
@@ -62,13 +66,18 @@ def measure(root, scene, cfg, side, spec, maps):
     bpy.context.view_layer.update()
     before = blend.snapshot(scene, cfg)
     runs = {}
-    for mode, factor in (("GRID", 0), ("GRID", 4), ("STRATIFIED", 4), ("GRID", 12), ("STRATIFIED", 12)):
+    modes = (("GRID", 0), ("GRID", 4), ("STRATIFIED", 4), ("GRID", 12), ("STRATIFIED", 12))
+    if step is not None:
+        modes = (("STRATIFIED", 4), ("AREA", 4), ("STRATIFIED", 12), ("AREA", 12))
+    for mode, factor in modes:
         options = dict(grid=8, budget=factor*side**2, review_grid=2, band=.36, pattern=mode)
+        if step is not None:
+            options["visibility_band"] = [14/255, 18/255]
         row, reference = capture(params, options)
         check(before == blend.snapshot(scene, cfg), "projection restore")
-        if not factor:
+        if not runs:
             control = reference
-        check(control == reference and (not factor or row["data"]["review"] == runs["GRID0"]["data"]["review"]),
+        check(control == reference and (not runs or row["data"]["review"] == next(iter(runs.values()))["data"]["review"]),
               "independent holdout")
         runs[mode+str(factor)] = row
     folder = root/name
@@ -86,11 +95,13 @@ def measure(root, scene, cfg, side, spec, maps):
         check(again["data"] == row["data"] and again["readings"] == row["readings"] and control == repeat
               and before == blend.snapshot(scene, cfg), "replay")
     print(name, [round(t["seconds"], 3) for t in runs.values()], flush=True)
-    return dict(side=side, name=name, distance=cfg[0].location.z, runs=runs, review=control,
+    motion = {} if step is None else dict(step=step, frame=scene.frame_current, offset=STEPS[step],
+                                           camera_x=cfg[0].location.x, label=label)
+    return dict(**motion, side=side, name=name, distance=cfg[0].location.z, runs=runs, review=control,
                 sha256=digest(folder/"main.png"), restored=True)
 
 
-def exercise(root):
+def exercise(root, motion):
     import json
     source = os.environ.get("BLENDERTOOLS_EDGE_MAPS")
     maps, hashes = {}, {}
@@ -108,8 +119,20 @@ def exercise(root):
         cfg = blend.setup(scene)
         fixture19.blend = blend
         fixture19.prepare(scene, cfg)
-        cases = [measure(root, scene, cfg, side, spec, maps)
-                 for side in (64, 48, 32) for spec in CASES]
+        if motion:
+            cam = cfg[0]
+            initial = tuple(cam.location), scene.frame_current, scene.frame_subframe
+            try:
+                cases = [measure(root, scene, cfg, side, spec, maps, i)
+                         for side in (64, 48, 32) for spec in CASES for i in range(len(STEPS))]
+            finally:
+                scene.frame_set(initial[1], subframe=initial[2])
+                cam.location = initial[0]
+                bpy.context.view_layer.update()
+            check(initial == (tuple(cam.location), scene.frame_current, scene.frame_subframe), "camera restore")
+        else:
+            cases = [measure(root, scene, cfg, side, spec, maps)
+                     for side in (64, 48, 32) for spec in CASES]
     finally:
         bpy.context.window.scene = original
         bpy.context.view_layer.update()
@@ -121,7 +144,8 @@ def exercise(root):
                 sources=hashes, peak_bytes=peak_bytes(), cases=cases, restored=True)
 
 
-if __name__ == "__main__":
+def main(script, motion=False):
+    global bpy, bt, edges, state, peak_bytes, check, digest, success, blend, fixture19, CASES, STEPS
     import bpy
     sys.dont_write_bytecode = True
     folder = Path(__file__).resolve().parent
@@ -136,15 +160,22 @@ if __name__ == "__main__":
     import blender_atlas_visibility as vis
     import blender_atlas_blend as blend
     import blender_atlas_subpixels as fixture19
-    from tools.review_atlas_strata import CASES
+    if motion:
+        from tools.review_atlas_motion import CASES, STEPS
+    else:
+        from tools.review_atlas_strata import CASES
 
-    root = destination(__file__)
+    root = destination(script)
     check(bpy.context.mode == "OBJECT" and bpy.context.active_object.type == "MESH"
           and bpy.context.active_object.data.users == 1 and len(bpy.context.selected_objects) == 1,
           "fresh factory mesh")
     base.bpy = fixture.bpy = vis.bpy = blend.bpy = bpy
     blend.base, blend.vis = base, vis
     blend.state, blend.check = state, check
-    receipt = exercise(root)
+    receipt = exercise(root, motion)
     fixture.save(root/"receipt.json", receipt)
     print(receipt["pid"], receipt["build"], receipt["restored"])
+
+
+if __name__ == "__main__":
+    main(__file__)

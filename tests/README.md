@@ -892,6 +892,25 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第二十一轮维护
+
+[运动相机与透光面积](../docs/MAINTENANCE_21.md)使用第十九轮相同的第十二轮双图集。以下 PowerShell 示例在新的空目录中采集，要求 Blender 5.1.2。设备绘制需要 Windows D3D11、NumPy 和可用的硬件及 WARP 路径。只复核成图与覆盖时可省去环境变量赋值和最后一条设备命令。
+
+```powershell
+$evidence = New-Item -ItemType Directory -Path ./motion-evidence -ErrorAction Stop
+$before = $env:BLENDERTOOLS_EDGE_MAPS
+try {
+    $env:BLENDERTOOLS_EDGE_MAPS = (Resolve-Path ./lod-evidence/atlas_lod/result -ErrorAction Stop).Path
+    blender.exe --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_atlas_motion.py -- $evidence.FullName
+    python -B -X utf8 tools/review_atlas_motion.py $evidence.FullName
+    python -B -X utf8 tools/review_atlas_motion.py $evidence.FullName --devices $env:BLENDERTOOLS_EDGE_MAPS
+} finally {
+    $env:BLENDERTOOLS_EDGE_MAPS = $before
+}
+```
+
+三种视距、五种遮罩、两档速度，每段三帧。回到起点时核对成图和各方案贡献，分别报告逐帧误差和帧间变化误差。设备结果的 `risks` 顺序为 STRATIFIED4、AREA4、STRATIFIED12、AREA12、独立错位复核。
+
 ## 第二十轮维护
 
 [周期、斜向和交叉窄缝](../docs/MAINTENANCE_20.md)使用第十九轮相同的第十二轮双图集。以下 PowerShell 示例在新的空目录中采集，要求 Blender 5.1.2。设备绘制需要 Windows D3D11、NumPy 和可用的硬件及 WARP 路径。只复核成图与覆盖时可省去环境变量赋值和最后一条设备命令。
