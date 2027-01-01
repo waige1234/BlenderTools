@@ -223,19 +223,24 @@ class Area:
                     py = y+(t*self.du[0]-s*self.dv[0])/self.det
                 uv = [(a[j]+gx[j]*(px-a[0])+gy[j]*(py-a[1]))/a[3] for j in (4, 5)]
                 readings.append((weight/count, uv, level, px-.5, py-.5))
-            samples = risk._read(x, y, readings, 0.)
-            data = risk.primary.measure(x, y, samples)
-            if data["status"] == "FAIL":
-                support = _support(samples, weight, risk.primary.base.limits, data)
-                data["confirmed_channels"] = support
-                if self.receiver_samples:
-                    expected = weight*self.receiver_samples
-                    data["expected_hits"] = expected
-                    channels = _priority(support, expected, data, risk.primary.base.limits)
-                    data["priority_channels"] = channels
-                    self.stats["priority" if channels else "review"] += 1
-                self.stats["confirmed" if support else "disputed"] += 1
+            data = _measure_risk(self, x, y, weight, risk, readings)
         return 1., weight, data
+
+
+def _measure_risk(study, x, y, weight, risk, readings):
+    samples = risk._read(x, y, readings, 0.)
+    data = risk.primary.measure(x, y, samples)
+    if data["status"] == "FAIL":
+        support = _support(samples, weight, risk.primary.base.limits, data)
+        data["confirmed_channels"] = support
+        if study.receiver_samples:
+            expected = weight*study.receiver_samples
+            data["expected_hits"] = expected
+            channels = _priority(support, expected, data, risk.primary.base.limits)
+            data["priority_channels"] = channels
+            study.stats["priority" if channels else "review"] += 1
+        study.stats["confirmed" if support else "disputed"] += 1
+    return data
 
 
 def _support(samples, weight, limits, data):

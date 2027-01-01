@@ -21,6 +21,7 @@ _SHADER = b"""
 cbuffer Params : register(b0) {
     float4 row0, row1, row2, row3;
     float4 overlay, clipRule, screen, second0, second1;
+    float4 back0, back1, front0, front1;
 };
 Texture2D<float4> atlas : register(t0);
 Texture2D<float4> maskTex : register(t1);
@@ -37,10 +38,15 @@ Vertex vs(uint id : SV_VertexID) {
 float4 ps(Vertex v) : SV_TARGET {
     float2 pointUV = v.coord + screen.xy;
     float3 p = float3(pointUV / (1 + screen.z * pointUV.x), 1);
-    float2 uv = float2(dot(p, row0.xyz), dot(p, row1.xyz));
+    float3 base = p, panel = p;
+    if (back1.w > 0) {
+        base.xy = float2(dot(p, back0.xyz), dot(p, back1.xyz)) / (1 + back0.w * pointUV.x);
+        panel.xy = float2(dot(p, front0.xyz), dot(p, front1.xyz)) / (1 + front0.w * pointUV.x);
+    }
+    float2 uv = float2(dot(base, row0.xyz), dot(base, row1.xyz));
     float4 value = atlas.Sample(atlasState, uv);
     if (overlay.w < 0) return value;
-    float2 maskUV = float2(dot(p, row2.xyz), dot(p, row3.xyz));
+    float2 maskUV = float2(dot(panel, row2.xyz), dot(panel, row3.xyz));
     maskUV /= 1 + clipRule.w * pointUV.x;
     float alpha;
     if (clipRule.z == 4) {
@@ -62,6 +68,10 @@ float4 ps(Vertex v) : SV_TARGET {
             if (clipRule.x >= 0) nextAlpha = nextAlpha > clipRule.x ? 1 : 0;
             alpha = alpha + (1 - alpha) * nextAlpha;
         }
+    }
+    if (back1.w > 0) {
+        if (any(panel.xy < 0) || any(panel.xy >= 1)) alpha = 0;
+        if (any(base.xy < 0) || any(base.xy >= 1)) alpha = 1;
     }
     if (clipRule.y > 0) {
         float3 n = value.gba * 2 - 1;
@@ -283,9 +293,24 @@ class Sampler:
                           (*color, opacity), -1 if threshold is None else threshold, shade, coverage_grid,
                           _projection(offset, perspective), second_matrix, mask_warp)
 
+    def surface(self, levels, size, matrix, offset, planes, mask=None, mask_matrix=None, threshold=.24):
+        """单独投影目标和遮罩，几何边界在着色器内裁切。mask 为空时读取未裁切图集。"""
+        rows = []
+        if len(planes) != 2:
+            raise ValueError("需要两个投影")
+        for transform, warp in planes:
+            if not -.8 <= warp <= .8:
+                raise ValueError("投影分母参数越界")
+            values = _matrix(transform)
+            values[3], values[7] = warp, 1.
+            rows.extend(values)
+        return self._draw(levels, size, matrix, "TRILINEAR", mask, mask_matrix,
+                          overlay=(0., 0., 0., 1. if mask is not None else -1.),
+                          cutoff=threshold, shade=True, projection=_projection(offset, 0.), planes=rows)
+
     def _draw(self, levels, size, matrix, mode, masks, mask_matrix=None,
               mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1,
-              projection=(0., 0., 0.), second_matrix=None, mask_warp=0.):
+              projection=(0., 0., 0.), second_matrix=None, mask_warp=0., planes=None):
         self._check_thread()
         if self.closed:
             raise RuntimeError("需要使用 with Sampler(...) 打开设备")
@@ -295,10 +320,11 @@ class Sampler:
         atlas = _layers(np, levels)
         mask = _layers(np, masks) if masks is not None else atlas
         dx, dy, warp = projection
-        params = (_F*36)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
+        params = (_F*52)(*_matrix(matrix), *_matrix(mask_matrix if masks is not None else matrix),
                          *overlay, cutoff, float(shade), float(coverage_grid), mask_warp,
                          dx/size, dy/size, warp, float(second_matrix is not None),
-                         *_matrix(matrix if second_matrix is None else second_matrix))
+                         *_matrix(matrix if second_matrix is None else second_matrix),
+                         *(planes or [0.]*16))
         with ExitStack() as stack:
             def view(chain):
                 h, w = chain[0].shape[:2]

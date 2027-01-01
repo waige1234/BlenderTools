@@ -127,7 +127,7 @@ def sample(base, polygons, size, plans, image_size, anisotropy, composite, area=
     risk = _Risk(composite, None) if composite else None
     last = max(image_size).bit_length()-1
     if area:
-        level = scan._level(area.target, image_size, anisotropy, last)
+        level = None if hasattr(area, "edges") else scan._level(area.target, image_size, anisotropy, last)
         for (x, y), count in checked(plans.items()):
             if area.contains(x, y):
                 rows[x, y] = area.measure(x, y, count, risk, level)

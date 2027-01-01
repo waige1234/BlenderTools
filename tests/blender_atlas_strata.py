@@ -20,7 +20,10 @@ def capture(params, options):
         return plan
 
     def observe(rows, *args):
-        state["rows"] = rows
+        if "rows" in state:
+            state.setdefault("receivers", []).append(fixture19._pack(rows))
+        else:
+            state["rows"] = rows
         return describe(rows, *args)
 
     def hold(rows, reference, selected):
@@ -37,7 +40,11 @@ def capture(params, options):
     plan = state["plan"]
     check(report["used"] == sum(plan.values()) <= options["budget"], "budget")
     support = {}
-    if TILTS and options["pattern"] == "AREA":
+    if TARGETS:
+        support["geometry"] = [[x, y, g] for (x, y), (g, _, _) in sorted(state["rows"].items())]
+        if "receiver_points" in options:
+            support["receivers"] = dict(zip(POINTS, state["receivers"], strict=True))
+    elif TILTS and options["pattern"] == "AREA":
         support["priority"] = [[x, y, row["priority_channels"]] for (x, y), (_, _, row)
                                in sorted(state["rows"].items()) if row and "priority_channels" in row]
         support["confirmation"] = [[x, y, row["confirmed_channels"]] for (x, y), (_, _, row)
@@ -56,6 +63,10 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         name += f"_{step}"
         scene.frame_set(1+step)
         cfg[0].location.x = 2*STEPS[step]/side
+    if TARGETS:
+        cfg[1].rotation_euler.y = radians(TARGETS[label])
+        cfg[1].scale = (.76, .76, 1.)
+        cfg[2].scale = (.69, .69, 1.)
     if TILTS:
         cfg[2].rotation_euler.y = radians(TILTS[label])
     params["probes"] = [(64+i, 60+j) for i in range(8) for j in range(4)]
@@ -74,18 +85,20 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
     bpy.context.view_layer.update()
 
     def snapshot():
-        return blend.snapshot(scene, cfg), tuple(cfg[2].rotation_euler)
+        return blend.snapshot(scene, cfg), tuple(cfg[2].rotation_euler), tuple(cfg[1].rotation_euler)
 
     before = snapshot()
     runs = {}
     modes = (("GRID", 0), ("GRID", 4), ("STRATIFIED", 4), ("GRID", 12), ("STRATIFIED", 12))
     if step is not None:
         modes = (("STRATIFIED", 4), ("AREA", 4), ("STRATIFIED", 12), ("AREA", 12))
+    if TARGETS:
+        modes = (("AREA", 4), ("SURFACE", 4), ("AREA", 12), ("SURFACE", 12))
     for mode, factor in modes:
         options = dict(grid=8, budget=factor*side**2, review_grid=2, band=.36, pattern=mode)
         if step is not None:
             options["visibility_band"] = [14/255, 18/255]
-        if TILTS and mode == "AREA":
+        if TILTS and not TARGETS and mode == "AREA":
             options["receiver_samples"] = 144
         row, reference = capture(params, options)
         check(before == snapshot(), "projection restore")
@@ -94,6 +107,9 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
         check(control == reference and (not runs or row["data"]["review"] == next(iter(runs.values()))["data"]["review"]),
               "independent holdout")
         runs[mode+str(factor)] = row
+    if TARGETS:
+        receiver, reference = capture(params, dict(options, budget=0, receiver_points=POINTS))
+        check(control == reference and before == snapshot(), "receiver restore")
     folder = root/name
     plan = success(bt.plan_render_still(scene_uid=scene.session_uid, output_dir=str(folder), timeout=600))
     check(plan["ready"] and before == snapshot(), "preflight")
@@ -111,10 +127,13 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
     print(name, [round(t["seconds"], 3) for t in runs.values()], flush=True)
     motion = {} if step is None else dict(step=step, frame=scene.frame_current, offset=STEPS[step],
                                            camera_x=cfg[0].location.x, label=label)
+    if TARGETS:
+        motion.update(target=cfg[1].rotation_euler.y, receiver=receiver)
+        check(runs["SURFACE12"]["data"]["area"]["surface"], "surface unsupported")
     if TILTS:
         motion["tilt"] = cfg[2].rotation_euler.y
         check(abs(motion["tilt"]-radians(TILTS[label])) < 1e-6, "panel angle")
-        print("area", runs["AREA12"]["data"]["area"], flush=True)
+        print("area", runs["SURFACE12" if TARGETS else "AREA12"]["data"]["area"], flush=True)
     return dict(**motion, side=side, name=name, distance=cfg[0].location.z, runs=runs, review=control,
                 sha256=digest(folder/"main.png"), restored=True)
 
@@ -138,7 +157,10 @@ def exercise(root, motion):
         fixture19.blend = blend
         fixture19.prepare(scene, cfg)
         if motion:
-            rotation = tuple(cfg[2].rotation_euler)
+            def transforms():
+                return [(tuple(o.rotation_euler), tuple(o.scale)) for o in cfg[1:3]]
+
+            original_poses = transforms()
             cam = cfg[0]
             initial = tuple(cam.location), scene.frame_current, scene.frame_subframe
             try:
@@ -147,9 +169,10 @@ def exercise(root, motion):
             finally:
                 scene.frame_set(initial[1], subframe=initial[2])
                 cam.location = initial[0]
-                cfg[2].rotation_euler = rotation
+                for obj, (rotation, scale) in zip(cfg[1:3], original_poses):
+                    obj.rotation_euler, obj.scale = rotation, scale
                 bpy.context.view_layer.update()
-            check(tuple(cfg[2].rotation_euler) == rotation, "panel restore")
+            check(transforms() == original_poses, "panel restore")
             check(initial == (tuple(cam.location), scene.frame_current, scene.frame_subframe), "camera restore")
         else:
             cases = [measure(root, scene, cfg, side, spec, maps)
@@ -165,8 +188,8 @@ def exercise(root, motion):
                 sources=hashes, peak_bytes=peak_bytes(), cases=cases, restored=True)
 
 
-def main(script, motion=False, tilted=False):
-    global bpy, bt, edges, state, peak_bytes, check, digest, success, blend, fixture19, CASES, STEPS, TILTS
+def main(script, motion=False, tilted=False, surface=False):
+    global bpy, bt, edges, state, peak_bytes, check, digest, success, blend, fixture19, CASES, STEPS, TILTS, TARGETS, POINTS
     import bpy
     sys.dont_write_bytecode = True
     folder = Path(__file__).resolve().parent
@@ -181,8 +204,11 @@ def main(script, motion=False, tilted=False):
     import blender_atlas_visibility as vis
     import blender_atlas_blend as blend
     import blender_atlas_subpixels as fixture19
-    TILTS = {}
-    if tilted:
+    TILTS, TARGETS = {}, {}
+    if surface:
+        from tools.review_atlas_surface import CASES, TILTS, STEPS, TARGETS, POINTS
+        motion = True
+    elif tilted:
         from tools.review_atlas_tilt import CASES, TILTS, STEPS
         motion = True
     elif motion:

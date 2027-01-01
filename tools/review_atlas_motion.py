@@ -49,7 +49,7 @@ def _errors(prediction, gray, previous=None):
     return result
 
 
-def _budget(row, mode, side, control):
+def _budget(row, mode, side, control, allow_fallback=False):
     data = row["data"]
     plan = {(x, y): n for x, y, n in row["plan"]}
     require(data["pattern"]+str(data["budget"]//side**2) == mode
@@ -70,12 +70,15 @@ def _budget(row, mode, side, control):
             and all(v == sum(t == k for t in plan.values()) for k, v in histogram.items()), "分配异常")
     if mode.startswith("AREA"):
         area = data["area"]
+        if allow_fallback and not area["pixels"]:
+            require(area["fallback_pixels"] == len(plan) and not area["shade_points"], "回退数不符")
+            return
         require(0 < area["pixels"] <= area["cells"] <= (128 if area.get("projective") else 64)*area["pixels"]
                 and area["pixels"]+area["fallback_pixels"] == len(plan)
                 and 0 <= area["shade_points"] <= data["used"], "面积估算未生效")
 
 
-def review(folder, receipt, patterns=CASES, scope=None):
+def review(folder, receipt, patterns=CASES, scope=None, modes=MODES):
     require(receipt["restored"] is True and receipt["samples"] == 512 and receipt["filter"] == "BOX"
             and receipt["device"] == "CPU" and receipt["pid"] > 0 and receipt["build"], "环境或恢复异常")
     cases = []
@@ -85,7 +88,7 @@ def review(folder, receipt, patterns=CASES, scope=None):
         require(item["side"] == side and item["label"] == label and item["name"] == name
                 and item["restored"] is True and item["step"] == i and item["frame"] == i+1
                 and item["offset"] == STEPS[i] and abs(item["camera_x"]-2*STEPS[i]/side) < 1e-7
-                and abs(item["distance"]-256/side) < 1e-5 and tuple(item["runs"]) == MODES, "场景不符")
+                and abs(item["distance"]-256/side) < 1e-5 and tuple(item["runs"]) == modes, "场景不符")
         rgb = _png(folder/name/"main.png", 128, item["sha256"])
         require(rgb[::3] == rgb[1::3] == rgb[2::3], "非灰度")
         start = 64-side//2
@@ -95,14 +98,14 @@ def review(folder, receipt, patterns=CASES, scope=None):
             roi = list(scope(side, label))
         gray = [rgb[3*(128*y+x)] for x, y in roi]
         require(0 < sum(gray) < 255*len(gray), "空白或全亮")
-        control = item["runs"][MODES[0]]["data"]["review"]
+        control = item["runs"][modes[0]]["data"]["review"]
         hold, total = _read(item["review"], roi, bool(receipt["sources"]))
         require(abs(total-control["effective_pixels"]) < 1e-7, "复核合计不符")
         if i % 3 == 0:
             previous = {}
         results, current = {}, {}
         for mode, row in item["runs"].items():
-            _budget(row, mode, side, control)
+            _budget(row, mode, side, control, allow_fallback="SURFACE4" in modes)
             data = row["data"]
             values, total = _read(row["readings"], roi, bool(receipt["sources"]))
             require(abs(total-data["refined"]["effective_pixels"]) < 1e-7, "加密合计不符")

@@ -57,7 +57,7 @@ class Projection:
         self.ux, self.uy = cut.w*gx[9], cut.w*gy[9]
         self.vx, self.vy = cut.h*gx[10], cut.h*gy[10]
 
-    def footprint(self, x, y):
+    def footprint(self, x, y, poly=None):
         if any(a*x+b*y+c < 0 for a, b, c in self.edges):
             return
         a = self.a
@@ -77,6 +77,9 @@ class Projection:
         u, v = u-.5, v-.5
         corners = [(u, v), (u+ax/(q+qx), v+bx/(q+qx)),
                    (u+(ax+ay)/(q+qx+qy), v+(bx+by)/(q+qx+qy)), (u+ay/(q+qy), v+by/(q+qy))]
+        if poly is not None:
+            corners = [(u+(ax*s+ay*t)/(q+qx*s+qy*t), v+(bx*s+by*t)/(q+qx*s+qy*t))
+                       for s, t in poly]
         xs, ys = zip(*corners)
         if (ceil(max(xs))-floor(min(xs)))*(ceil(max(ys))-floor(min(ys))) > 128:
             return

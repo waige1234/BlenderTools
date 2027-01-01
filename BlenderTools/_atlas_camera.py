@@ -325,6 +325,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     joint_grid 大于 1 且小于 grid。budget 只计补采子点，整像素替换。grid 可选 4、8、16。
     review_grid 可选 0、2、4、8，独立错位复核另计，0 关闭。band 为裁切阈值邻域 [0,1]。
     pattern 默认 GRID。STRATIFIED 要求 joint_grid=2、grid=8，按每轮 16 点分配至多 64 点。
+    SURFACE 要求 joint_grid=2、grid=8。支持连续凸四边形目标与可选前景平面，轮廓按屏幕
+    面积裁剪，目标 UV 与 LOD 逐子点计算。前景仍限 BASE 线性重复硬裁切。
+    receiver_points={名称: [[x,y],...]} 可按像素左下角起算的坐标单独复核，等权分布，
+    不占主补采预算。receivers 返回各组结果，几何不支持时单列 receiver_status。
     AREA 同样要求 2/8。恒深矩形目标与前方平面四边形遮罩，BASE 线性重复裁切。
     完整内部像素按屏幕透光面积分配 4 至 64 点。area.projective 标记透视分支。
     已积分报警按面积分位点奇偶复核，confirmed_channels 列出两组确认的通道。

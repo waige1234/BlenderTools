@@ -892,6 +892,25 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第二十三轮维护
+
+[倾斜目标与接收端点位](../docs/MAINTENANCE_23.md)复用第十二轮双图集。以下 PowerShell 示例在新的空目录中采集，要求 Blender 5.1.2。设备绘制需要 Windows D3D11、NumPy 和可用的硬件及 WARP 路径。只复核成图与覆盖时可省去环境变量赋值和最后一条设备命令。
+
+```powershell
+$evidence = New-Item -ItemType Directory -Path ./surface-evidence -ErrorAction Stop
+$before = $env:BLENDERTOOLS_EDGE_MAPS
+try {
+    $env:BLENDERTOOLS_EDGE_MAPS = (Resolve-Path ./lod-evidence/atlas_lod/result -ErrorAction Stop).Path
+    blender.exe --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_atlas_surface.py -- $evidence.FullName
+    python -B -X utf8 tools/review_atlas_surface.py $evidence.FullName
+    python -B -X utf8 tools/review_atlas_surface.py $evidence.FullName --devices $env:BLENDERTOOLS_EDGE_MAPS
+} finally {
+    $env:BLENDERTOOLS_EDGE_MAPS = $before
+}
+```
+
+比较 72 张成图、复位结果与解析轮廓。设备复核时，在 `devices` 下按设备、帧、实测分布和预测分布依次查 `groups[i].results[distribution].models[model]`。按同一有效范围核对 `ao`、`normal` 与 `joint`。
+
 ## 第二十二轮维护
 
 [倾斜遮罩与报警分级](../docs/MAINTENANCE_22.md)复用第十二轮双图集。以下 PowerShell 示例在新的空目录中采集，要求 Blender 5.1.2。设备绘制需要 Windows D3D11、NumPy 和可用的硬件及 WARP 路径。只复核成图与覆盖时可省去环境变量赋值和最后一条设备命令。
