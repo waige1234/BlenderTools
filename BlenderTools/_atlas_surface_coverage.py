@@ -202,7 +202,7 @@ class Surface:
     def _inside(self, x, y):
         return _inside(self.edges, x, y)
 
-    def receivers(self, patterns, composite, profiles=None):
+    def receivers(self, patterns, composite, profiles=None, normal=None):
         x0, x1, y0, y1 = self.bounds
         pixels = (x1-x0)*(y1-y0)
         if pixels > 262144 or pixels*sum(map(len, patterns.values())) > 4194304:
@@ -212,6 +212,9 @@ class Surface:
             n = len(points)
             rows = {}
             info = dict(positions=pixels*n, shade_points=0, lod_range=None)
+            if normal and risk:
+                risk.primary.transmission_samples = n
+                info.update(normal_rule=normal, raw_peak=0., raw_failed=0, review_pixels=0)
             receiver = Receiver(self, (profiles or {}).get(name), n, info)
             for y in range(y0, y1):
                 for x in checked(range(x0, x1)):
@@ -231,6 +234,10 @@ class Surface:
                                     readings.append(sample)
                     if geometry:
                         data = risk.measure(x, y, readings) if hits and risk else None
+                        if data and "raw_normal" in data:
+                            info["raw_peak"] = max(info["raw_peak"], data["raw_normal"])
+                            info["raw_failed"] += data["raw_status"] == "FAIL"
+                            info["review_pixels"] += data["raw_status"] == "FAIL" and data["status"] == "PASS"
                         rows[x, y] = geometry/n, hits/n, data
             receiver.finish()
             yield name, rows, info

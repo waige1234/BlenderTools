@@ -22,6 +22,10 @@ def capture(params, options):
     def observe(rows, *args):
         if "rows" in state:
             state.setdefault("receivers", []).append(fixture19._pack(rows))
+            if "receiver_normal" in options:
+                state.setdefault("raw", []).append(
+                    [[x, y, r["raw_normal"]] for (x, y), (_, _, r) in sorted(rows.items())
+                     if r and "raw_normal" in r])
         else:
             state["rows"] = rows
         return describe(rows, *args)
@@ -45,6 +49,10 @@ def capture(params, options):
         if "receiver_points" in options:
             check("receivers" in state, report.get("receiver_status"))
             support["receivers"] = dict(zip(POINTS, state["receivers"], strict=True))
+            if "raw" in state:
+                support["raw"] = dict(zip(POINTS, state["raw"], strict=True))
+                support["opacity"] = [c["opacity"] for c in data["cutouts"]]
+                check(all(c["texture"]["animation"] for c in data["cutouts"]), "动画未求值")
     elif TILTS and options["pattern"] == "AREA":
         support["priority"] = [[x, y, row["priority_channels"]] for (x, y), (_, _, row)
                                in sorted(state["rows"].items()) if row and "priority_channels" in row]
@@ -87,10 +95,14 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
     node.image.update()
     params["cutouts"][0]["threshold"] = threshold/100
     cfg[5][-1].inputs[1].default_value = threshold/100
+    dynamic = hasattr(STACK, "activate")
+    if dynamic:
+        STACK.activate(scene, cfg, params, label, step)
     bpy.context.view_layer.update()
 
     def snapshot():
-        return blend.snapshot(scene, cfg), tuple(cfg[2].rotation_euler), tuple(cfg[1].rotation_euler)
+        return (blend.snapshot(scene, cfg, STACK.material_state if dynamic else None),
+                tuple(cfg[2].rotation_euler), tuple(cfg[1].rotation_euler), tuple(scene.camera.location))
 
     before = snapshot()
     runs = {}
@@ -122,13 +134,15 @@ def measure(root, scene, cfg, side, spec, maps, step=None):
             # 每段三帧。首帧没有历史，严格从差分基线起步。
             key = f"{side}_{label}_{step-1}"
             profiles = {k: data["frames"][key] if step % 3 else "QUAD" for k, data in DEVICES.items()}
-            extra["receiver_lod"] = dict(quad="QUAD", **profiles)
+            extra = STACK.options(profiles, step) if dynamic else dict(receiver_lod=dict(quad="QUAD", **profiles))
         elif WIDTH:
             key = f"{side}_{label}_{STEPS[step]}"
             profiles = {k: data["frames"][key] for k, data in DEVICES.items()}
             extra["receiver_lod"] = dict(quad="QUAD", **profiles)
         receiver, reference = capture(params, dict(options, budget=0, receiver_points=POINTS, **extra))
         check(control == reference and before == snapshot(), "receiver restore")
+        if dynamic:
+            STACK.verify(receiver, scene, label, step)
     folder = root/name
     plan = success(bt.plan_render_still(scene_uid=scene.session_uid, output_dir=str(folder), timeout=600))
     check(plan["ready"] and before == snapshot(), "preflight")
@@ -217,12 +231,14 @@ def exercise(root, motion):
                     cfg[1].data.update()
                 scene.frame_set(initial[1], subframe=initial[2])
                 cam.location = initial[0]
+                if hasattr(STACK, "activate"):
+                    scene.camera = cam
                 for obj, (rotation, scale, location) in zip(cfg[1:4], original_poses):
                     obj.rotation_euler, obj.scale, obj.location = rotation, scale, location
                 bpy.context.view_layer.update()
             if STACK:
                 check(initial_mesh == [tuple(v.co) for v in cfg[1].data.vertices], "surface restore")
-            check(transforms() == original_poses, "panel restore")
+            check(transforms() == original_poses and scene.camera == cam, "panel restore")
             check(initial == (tuple(cam.location), scene.frame_current, scene.frame_subframe), "camera restore")
         else:
             cases = [measure(root, scene, cfg, side, spec, maps)
@@ -265,6 +281,8 @@ def main(script, motion=False, tilted=False, surface=False, layered=False, stack
         import json
         if stack:
             from tools.review_atlas_stack import CASES, TILTS, STEPS, TARGETS, POINTS, WIDTH
+            if hasattr(stack, "activate"):
+                from tools.review_atlas_dynamic import CASES
         else:
             from tools.review_atlas_layers import CASES, TILTS, STEPS, TARGETS, POINTS, WIDTH
         DEVICES = json.loads(Path(os.environ["BLENDERTOOLS_EDGE_LOD"]).read_bytes())

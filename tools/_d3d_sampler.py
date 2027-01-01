@@ -87,7 +87,8 @@ float4 ps(Vertex v) : SV_TARGET {
                 // Second mask repeats every 16 texels in R, at base level.
                 float2 tex = (local / float2(2*layer.x, .62)+.5)/8;
                 float second = maskTex.SampleLevel(maskState, tex, 0).r;
-                if (hit && second > .45) alpha = 1;
+                if (hit && clipRule.x < 0) alpha += (1-alpha)*second*layer.w;
+                else if (hit && second > .45) alpha = 1;
             } else {
                 if (hit) alpha += (1-alpha)*.375;
                 if (base.x >= .625 && base.y >= .5) alpha = 1;
@@ -324,7 +325,7 @@ class Sampler:
                           _projection(offset, perspective), second_matrix, mask_warp)
 
     def surface(self, levels, size, matrix, offset, planes, mask=None, mask_matrix=None, threshold=.24,
-                layer=(0., 0.), gradient=False, stack_masks=False):
+                layer=(0., 0.), gradient=False, stack_masks=False, opacity=(1., 1.)):
         """单独投影目标和遮罩，几何边界在着色器内裁切。mask 为空时读取未裁切图集。"""
         rows = []
         if len(planes) != 2:
@@ -336,13 +337,13 @@ class Sampler:
             values[3], values[7] = warp, 1.
             rows.extend(values)
         return self._draw(levels, size, matrix, "TRILINEAR", mask, mask_matrix,
-                          overlay=(0., 0., 0., 1. if mask is not None else -1.),
+                          overlay=(0., 0., 0., opacity[0] if mask is not None else -1.),
                           cutoff=threshold, shade=True, projection=_projection(offset, 0.), planes=rows, layer=layer, gradient=gradient,
-                          stack_masks=stack_masks)
+                          stack_masks=stack_masks, strength=opacity[1])
 
     def _draw(self, levels, size, matrix, mode, masks, mask_matrix=None,
               mask_mode="BASE", overlay=(0., 0., 0., -1.), cutoff=-1., shade=False, coverage_grid=1,
-              projection=(0., 0., 0.), second_matrix=None, mask_warp=0., planes=None, layer=(0., 0.), gradient=False, stack_masks=False):
+              projection=(0., 0., 0.), second_matrix=None, mask_warp=0., planes=None, layer=(0., 0.), gradient=False, stack_masks=False, strength=0.):
         self._check_thread()
         if self.closed:
             raise RuntimeError("需要使用 with Sampler(...) 打开设备")
@@ -356,7 +357,7 @@ class Sampler:
                          *overlay, cutoff, float(shade), float(coverage_grid), mask_warp,
                          dx/size, dy/size, warp, float(second_matrix is not None),
                          *_matrix(matrix if second_matrix is None else second_matrix),
-                         *(planes or [0.]*16), *layer, float(stack_masks), 0.)
+                         *(planes or [0.]*16), *layer, float(stack_masks), strength)
         with ExitStack() as stack:
             def view(chain):
                 h, w = chain[0].shape[:2]

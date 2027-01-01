@@ -28,7 +28,7 @@ def projection(side, angle, shift):
     return base.trapezoid(side, angle, shift)+h*h-overlap, overlap
 
 
-def validate(item, case):
+def validate(item, case, reset=False):
     label, side = item["label"], item["side"]
     angle = radians(TARGETS[label])
     require(abs(item["target"]-angle) < 1e-6 and abs(item["tilt"]-radians(TILTS[label])) < 1e-6
@@ -65,7 +65,7 @@ def validate(item, case):
     for name, rows in row["receivers"].items():
         weights, total = base._read(rows, roi, True)
         stats = data["receivers"][name]
-        method = name.upper() if name in ("analytic", "quad") else "HISTORY" if item["step"] % 3 else "QUAD"
+        method = name.upper() if name in ("analytic", "quad") else "HISTORY" if item["step"] % 3 and not reset else "QUAD"
         if method == "HISTORY":
             require(stats["device"] == name and stats["previous_frame"] == item["frame"]-1
                     and stats["predicted"]+stats["uncalibrated"] == stats["shade_points"], "历史归属不符")
@@ -77,7 +77,7 @@ def validate(item, case):
         positions = weights
 
 
-def main():
+def main(patterns=CASES, dynamic=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--devices", type=Path)
@@ -85,9 +85,12 @@ def main():
     args = parser.parse_args()
     receipt = json.loads((args.folder/"receipt.json").read_bytes())
     require(receipt["sources"] and receipt["lod_digest"], "缺少图集或层级")
-    cases = review(args.folder, receipt, CASES, base.scope, MODES)
+    cases = review(args.folder, receipt, patterns, base.scope, MODES)
+    previous = None
     for item, case in zip(receipt["cases"], cases, strict=True):
-        validate(item, case)
+        reset = dynamic.verify(item, previous) if dynamic else False
+        validate(item, case, reset)
+        previous = item
     report = dict(cases=cases, restored=True)
     if args.devices or args.lod:
         if __package__:
@@ -97,7 +100,7 @@ def main():
         require(args.devices and args.lod, "需要同时指定设备图集和层级回执")
         raw = args.lod.read_bytes()
         require(sha256(raw).hexdigest() == receipt["lod_digest"], "层级文件变化")
-        report["devices"] = devices(args.devices, receipt, json.loads(raw))
+        report["devices"] = devices(args.devices, receipt, json.loads(raw), dynamic.signals if dynamic else None)
     print(json.dumps(report, allow_nan=False))
 
 

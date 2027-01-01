@@ -21,7 +21,7 @@ def validate_edges(options, base):
     if options is None:
         return None
     fields = {"budget", "grid", "review_grid", "band", "pattern", "visibility_band", "receiver_samples",
-              "receiver_points", "receiver_lod"}
+              "receiver_points", "receiver_lod", "history_shot", "receiver_normal"}
     if type(options) is not dict or options.keys()-fields:
         _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
     grid = options.get("grid", 8)
@@ -38,7 +38,7 @@ def validate_edges(options, base):
         _invalid("edge_sampling.band", "阈值邻域须在 0 至 1 内")
     pattern = options.get("pattern", "GRID")
     if type(pattern) is not str or pattern not in ("GRID", "STRATIFIED", "AREA", "SURFACE", "LAYERED", "STACK"):
-        _invalid("edge_sampling.pattern", "请选择 GRID、STRATIFIED、AREA、SURFACE 或 LAYERED")
+        _invalid("edge_sampling.pattern", "请选择 GRID、STRATIFIED、AREA、SURFACE、LAYERED 或 STACK")
     if pattern != "GRID" and (grid != 8 or base != 2):
         _invalid("edge_sampling.pattern", "分层采样要求 joint_grid=2，grid=8")
     out = dict(grid=grid, review_grid=review, budget=budget, band=band)
@@ -62,6 +62,15 @@ def validate_edges(options, base):
                     or len(set(map(tuple, points))) != len(points)):
                 _invalid("edge_sampling.receiver_points", "每组需要 1 至 64 个不重复的 [0,1) 坐标对")
             out["receiver_points"][name] = list(map(list, points))
+    if "history_shot" in options:
+        shot = options["history_shot"]
+        if "receiver_points" not in out or type(shot) is not str or not shot.strip() or len(shot) > 128:
+            _invalid("edge_sampling.history_shot", "需要接收点和非空镜头标识，最长 128 字符")
+        out["history_shot"] = shot
+    if "receiver_normal" in options:
+        if "receiver_points" not in out or options["receiver_normal"] != "TRANSMITTANCE":
+            _invalid("edge_sampling.receiver_normal", "需要接收点并指定 TRANSMITTANCE")
+        out["receiver_normal"] = "TRANSMITTANCE"
     if "receiver_lod" in options:
         out["receiver_lod"] = _atlas_receiver.validate(options["receiver_lod"], out.get("receiver_points", {}))
     if "visibility_band" in options:
@@ -262,6 +271,12 @@ class EdgeStudy(_Rows):
         def rank(p):
             return self.priority[p], ((p[0]*73856093 ^ p[1]*19349663)*2654435761) & 0xffffffff, p
 
+        if (self.options.get("budget", 0) >= 4 and self.options.get("pattern") == "STACK"
+                and self.area and self.area.stats["blend_textures"]):
+            for p in checked(self.rows):
+                if p not in self.priority and self.area.varies(*p):
+                    self._offer(p, 4)
+                    self.footprints += 1
         order = sorted(self.priority, key=rank)
         budget = self.options["budget"]
         if self.hints is not None:
@@ -364,7 +379,8 @@ class EdgeStudy(_Rows):
             out["receivers"] = {}
             if self.area:
                 raw = Composite(composite.base) if composite else None
-                for name, rows, info in self.area.receivers(self.options["receiver_points"], raw, profiles):
+                for name, rows, info in self.area.receivers(self.options["receiver_points"], raw, profiles,
+                                                              self.options.get("receiver_normal")):
                     out["receivers"][name] = dict(**info, **_describe(rows, probes, composite is not None),
                                                   comparison=_compare(refined, rows, selected))
             else:

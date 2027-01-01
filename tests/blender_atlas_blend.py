@@ -122,14 +122,14 @@ def parameters(config, name, side, sampling, opacity, mode):
                 occluder_uids=uids[::-1] if name == "reverse" else uids, cutouts=rules, timeout=180), lod
 
 
-def snapshot(scene, config):
+def snapshot(scene, config, material_state=None):
     cam, obj, panel, extra, textures, _ = config
     return (state.selection(), scene.render.filepath, scene.camera.session_uid, tuple(cam.location),
             scene.frame_current, scene.frame_subframe, scene.cycles.samples,
             [(tex.image.session_uid, tuple(tex.image.pixels)) for tex in textures],
             [(o.session_uid, tuple(o.location), tuple(o.scale), tuple(tuple(v.co) for v in o.data.vertices),
               tuple(tuple(c.vector) for c in o.data.uv_layers["Atlas"].uv),
-              state._material(o.data.materials[0])) for o in (obj, panel, extra)],
+              (material_state or state._material)(o.data.materials[0])) for o in (obj, panel, extra)],
             tuple((m.session_uid, m.users) for m in bpy.data.meshes))
 
 

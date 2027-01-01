@@ -45,6 +45,7 @@ def prepare(faces, polygons, image_size, anisotropy):
         masks.append((panel[1], Projection([], cut, *faces[indices[0]][1])))
     for _, projection in masks:
         projection.bands = _bands(projection.cut)
+        projection.knots = _knots(projection.cut)
     masks.sort(key=lambda p: (p[1].cut.blend, p[1].cut.w*p[1].cut.h))
     # 每个遮挡体是三条边与一个更近深度半平面的交集。共面重合时归属不明确。
     occluders = []
@@ -171,6 +172,27 @@ class Stack(Surface):
                 weight *= _through(proj, x, y)
         return weight
 
+    def varies(self, x, y):
+        # 粗网格恰好四次采到相同的透明度，也可能横跨细孔。
+        for edges, proj in self.masks:
+            cut = proj.cut
+            if not cut.blend or not cut.opacity:
+                continue
+            if any(a*x+b*y+c+max(0., a)+max(0., b) <= 0 for a, b, c in edges):
+                continue
+            fp = proj.footprint(x, y)
+            if not fp:
+                return True
+            xs, ys = zip(*fp[0])
+            left, bottom = floor(min(xs)), floor(min(ys))
+            base = cut.alpha[bottom % cut.h*cut.w+left % cut.w]
+            for j in range(bottom, ceil(max(ys))+1):
+                row = j % cut.h*cut.w
+                for i in range(left, ceil(max(xs))+1):
+                    if cut.alpha[row+i % cut.w] != base:
+                        return True
+        return False
+
     def _parts(self, x, y):
         pieces, original = [], []
         for (edges, box, target, _, _), occluders in zip(self.triangles, self.occluders):
@@ -244,10 +266,12 @@ class Stack(Surface):
                     fp = proj.footprint(x, y, overlap)
                     if not fp:
                         return
-                    for part in _cells(fp, stats):
+                    for part in _cells(fp, stats, proj.knots):
                         next_regions.append((part, (*layers, proj), target))
                         if len(next_regions) > 256:
                             return
+            if len(next_regions) > 256 or stats["cells"] > 2048:
+                return
             regions = next_regions
             touched += inside
             partial |= inside and outside
@@ -269,17 +293,50 @@ class Stack(Surface):
             stats[key] += value
 
 
-def _cells(fp, stats):
+def _knots(cut):
+    """只省略两个相邻区间在整行或整列都恒定的分割线。"""
+    if not cut.blend or cut.w*cut.h > 65536:
+        return None
+    w, h, a = cut.w, cut.h, cut.alpha
+    cols, rows = [False]*w, [False]*h
+    for y in range(h):
+        for x in range(w):
+            i = y*w+x
+            if a[i] != a[y*w+(x+1) % w]:
+                cols[x] = cols[(x+1) % w] = True
+            if a[i] != a[(i+w) % (w*h)]:
+                rows[y] = rows[(y+1) % h] = True
+    return cols, rows
+
+
+def _intervals(lo, hi, knots):
+    start = floor(lo)
+    stop = ceil(hi)
+    for i in range(start+1, stop):
+        if knots is None or knots[i % len(knots)]:
+            yield start, i
+            start = i
+    if stop > start:
+        yield start, stop
+
+
+def _cells(fp, stats, knots):
     corners, u, v, inverse = fp
     xs, ys = zip(*corners)
-    for i in range(floor(min(xs)), ceil(max(xs))):
-        for j in range(floor(min(ys)), ceil(max(ys))):
+    kx, ky = knots or (None, None)
+    left, right, bottom, top = min(xs), max(xs), min(ys), max(ys)
+    rows = list(_intervals(bottom, top, ky))
+    for i, end in _intervals(left, right, kx):
+        stripe = area._clip(corners, -1, 0, i) if i > left else corners
+        if end < right:
+            stripe = area._clip(stripe, 1, 0, -end)
+        for j, stop in rows:
             stats["cells"] += 1
-            poly = [(x-i, y-j) for x, y in corners]
-            for k in (0, 1):
-                poly = area._unit(area._unit(poly, k, False), k, True)
+            poly = area._clip(stripe, 0, -1, j) if j > bottom else stripe
+            if stop < top:
+                poly = area._clip(poly, 0, 1, -stop)
             if len(poly) >= 3:
-                yield [inverse(x+i-u, y+j-v) for x, y in poly]
+                yield [inverse(x-u, y-v) for x, y in poly]
 
 
 def _mean(x, y, tri, layers):

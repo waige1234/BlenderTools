@@ -28,17 +28,19 @@ def _predict(q, table):
     return q
 
 
-def _draw(np, device, item, levels, core, config, mask, previous):
+def _draw(np, device, item, levels, core, config, mask, previous, signals=None):
     label, angle, cross, threshold = config
     side, shift = item["side"], item["offset"]
     target, panel, width = spec.TARGETS[label], spec.TILTS[label], spec.WIDTH[label]
     planes = (_projection(target, .76, side, shift/2), _projection(panel, .69, side, shift))
     layer = width, 4*shift/side
     ca, sa = cos(radians(angle)), sin(radians(angle))
-    matrix = ((ca, -sa, -.65/128), (sa, ca, -.29/128))
+    a, b, offset_x = signals or (1., 1., 0.)
+    matrix = ((ca, -sa, (offset_x-.65)/128), (sa, ca, -.29/128))
     shape = side, side
     ao, light, normal, weight = [np.zeros(shape) for _ in range(4)]
     valid = np.ones(shape, bool)
+    raw_peak = np.zeros(shape)
     points = spec.POINTS["quad"]
     n = len(points)
     table = _profile(previous) if previous else {}
@@ -52,16 +54,17 @@ def _draw(np, device, item, levels, core, config, mask, previous):
                                              layer=layer, stack_masks=True) for level in levels],
                              axis=2).astype(float)
         raw, lit, isolated, alone, error, lod = ref._reference(np, buf, labels)
-        frame = device.surface(levels[0], side, ref._ATLAS, offset, planes, [mask], matrix, threshold/100,
-                               layer=layer, stack_masks=True)
+        frame = device.surface(levels[0], side, ref._ATLAS, offset, planes, [mask], matrix,
+                               -1. if signals else threshold/100, layer=layer, stack_masks=True, opacity=(a, b))
         w = 1.-frame[..., 3]
         valid &= (w == 0) | (labels > 0)
         if (abs(frame[..., 0]-raw*w).max() > 2e-6 or abs(frame[..., 1]-lit*w).max() > 5e-6
-                or not np.isin(w, [0., 1.]).all()):
+                or not (np.isfinite(w).all() and w.min() >= 0 and w.max() <= 1)
+                or (not signals and not np.isin(w, [0., 1.]).all())):
             raise ValueError("着色回读异常")
         s, t = _intersect(x, y, panel, .69, side, shift)
         covered = (s >= 0) & (s < 1) & (t >= 0) & (t < 1)
-        ax = np.minimum(1., abs(((ca*s-sa*t)*128-1.15+8) % 16-8))
+        ax = np.minimum(1., abs(((ca*s-sa*t)*128-1.15+offset_x+8) % 16-8))
         ay = np.minimum(1., abs(((sa*s+ca*t)*128-.79+8) % 16-8)) if cross else 1.
         gap = ax*ay-threshold/100
         sx, sy = abs(x-.5+4*shift/side), abs(y-.5)
@@ -69,7 +72,11 @@ def _draw(np, device, item, levels, core, config, mask, previous):
         expected = inside & (~covered | (gap <= 0)) & ~((sx < width) & (sy < .31) & (alpha > .45))
         near = np.minimum.reduce(np.broadcast_arrays(abs(sx-width), abs(sy-.31), abs(s), abs(t),
                                                     abs(s-1), abs(t-1), abs(u), abs(v), abs(u-1), abs(v-1)))
-        if np.any((w != expected) & (abs(gap) > .01) & (abs(alpha-.45) > .01) & (near > 1e-5)):
+        if signals:
+            expected = inside*(1.-a*covered*ax*ay)*(1.-b*alpha*((sx < width) & (sy < .31)))
+            if np.any((abs(w-expected) > .01) & (near > 1e-5)):
+                raise ValueError("独立射线与连续混合不符")
+        elif np.any((w != expected) & (abs(gap) > .01) & (abs(alpha-.45) > .01) & (near > 1e-5)):
             raise ValueError("独立射线与双遮罩不符")
         pairs.extend(np.stack([quad[inside], lod[inside]], axis=1).tolist())
         seen = w > 0
@@ -79,15 +86,27 @@ def _draw(np, device, item, levels, core, config, mask, previous):
         ao += (frame[..., 0]-isolated*w)*(255/n)
         light += (frame[..., 1]-alone*w)*(255/n)
         np.maximum(normal, error*w, out=normal)
+        np.maximum(raw_peak, error*seen, out=raw_peak)
     stats = {}
     for name, group in zip(("analytic", "quad", "history"), zip(*errors)):
         diff = np.concatenate(group)
         stats[name] = dict(n=len(diff), mae=float(abs(diff).mean()), peak=float(abs(diff).max()),
                            bias=float(diff.mean()))
-    return (valid, ao, light, normal, weight), stats, pairs
+    return (valid, ao, light, normal, weight), stats, pairs, raw_peak
 
 
-def devices(source, receipt, profiles):
+def _with_raw(item):
+    # 同一批采样保留未折算角度，按同一共同参考区域比较，不能替换缺失参考。
+    receiver = item["receiver"]
+    groups = receiver["receivers"].copy()
+    for key, values in receiver["raw"].items():
+        angles = {(x, y): value for x, y, value in values}
+        groups[key+"_raw"] = [[x, y, w, status, ao, angles.get((x, y))]
+                              for x, y, w, status, ao, _ in groups[key]]
+    return dict(item, receiver=dict(receiver, receivers=groups))
+
+
+def devices(source, receipt, profiles, signals=None):
     import numpy as np
     files = {k+"_4"+ext for k in ("ao", "normal") for ext in (".png", ".profile.json")}
     if receipt["sources"] != {k: sha256((source/k).read_bytes()).hexdigest() for k in files}:
@@ -110,11 +129,15 @@ def devices(source, receipt, profiles):
                 mask[..., 3] = (x % 16 != 0) & ((y % 16 != 0) if config[2] else True)
                 mask[..., 0] = y % 4 == 1
                 step = item["step"]
-                if not step % 3:
+                if not step % 3 or (signals and item["label"] == "wide" and step % 3 == 1):
                     previous = None
-                data, stats, pairs = _draw(np, device, item, levels, core, config, mask, previous)
-                groups.append(dict(_compare(np, item, {"rotated": data}, spec.MODES),
-                                   lod=stats, warm=bool(step % 3)))
+                data, stats, pairs, raw_peak = _draw(np, device, item, levels, core, config, mask, previous,
+                                           signals(step) if signals else None)
+                sample = _with_raw(item) if signals else item
+                readings = {"rotated": data}
+                if signals:
+                    readings["unweighted"] = (*data[:3], raw_peak, data[-1])
+                groups.append(dict(_compare(np, sample, readings, spec.MODES), lod=stats, warm=previous is not None))
                 if step % 3 != 2:
                     previous = profiles[driver]["frames"][item["name"]]
                     if previous != dict(device=driver, previous_frame=step+1, points=spec.POINTS[driver],

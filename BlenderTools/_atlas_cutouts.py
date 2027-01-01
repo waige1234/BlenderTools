@@ -26,13 +26,18 @@ class _Rule(NamedTuple):
     spec: object
 
 
+class _AnimatedMask(NamedTuple):
+    texture: object
+    opacity_node: str
+
+
 def validate_cutouts(rows):
     if type(rows) not in (list, tuple) or len(rows) > 64:
         _invalid("cutouts", "最多 64 个源对象与材质槽组合")
     rules = {}
     for row in rows:
         if (type(row) is not dict or not {"uid", "slot"} <= row.keys()
-                or row.keys()-{"uid", "slot", "opacity", "threshold", "layer", "node", "path", "dynamic",
+                or row.keys()-{"uid", "slot", "opacity", "threshold", "layer", "node", "path", "dynamic", "opacity_node",
                               "mode", "filter", "lod_bias", "anisotropy", "coverage_grid", "coverage_width"}):
             _invalid("cutouts", "需要源对象 uid、slot 及裁切参数")
         uid, slot = row["uid"], row["slot"]
@@ -73,6 +78,12 @@ def validate_cutouts(rows):
             spec = validate_texture({k: row[k] for k in ("slot", "node", "path", "dynamic") if k in row})
         elif "opacity" not in row or row.keys() & {"layer", "path", "dynamic"} or filtering != "BASE":
             _invalid("cutouts", "常量遮罩需要 opacity，贴图及缩小过滤需要 node 和 layer")
+        gain = row.get("opacity_node")
+        if "opacity_node" in row:
+            _text("cutouts.opacity_node", gain)
+            if not spec or spec.path or not spec.dynamic or "opacity" in row:
+                _invalid("cutouts.opacity_node", "需要根层动态图像节点，不能同时指定固定 opacity")
+            spec = _AnimatedMask(spec, gain)
         rules.setdefault(uid, {})[slot] = _Rule(opacity, threshold, layer, filtering, bias, limit, grid, width, spec)
     return rules
 
@@ -191,6 +202,21 @@ def _aniso_sample(levels, image_size, u, v, extension, kernel):
     return fsum(read(u+du, v+dv) for du, dv in taps)/len(taps)
 
 
+def _gain(tree, texture, name):
+    node = tree.nodes.get(name)
+    if node is None or node.type != "MATH" or node.operation != "MULTIPLY" or node.mute:
+        raise QueryError("UNSUPPORTED", "遮罩强度需要未静音的乘法节点", node=name)
+    alpha, gain = node.inputs[:2]
+    links = list(alpha.links)
+    if (len(links) != 1 or not links[0].is_valid or links[0].is_muted or gain.is_linked
+            or links[0].from_node.name != texture or links[0].from_socket.identifier != "Alpha"):
+        raise QueryError("UNSUPPORTED", "要求指定图像 Alpha 直连第一输入，第二输入为未连接的强度")
+    value = gain.default_value
+    if not 0 <= value <= 1:
+        raise QueryError("INVALID_RESULT", "当前帧遮罩强度超出 0 至 1")
+    return value
+
+
 class Cutout:
     def __init__(self, uid, owner, slot, rule, cache):
         if len(rule) == 4:
@@ -199,6 +225,9 @@ class Cutout:
             rule = _Rule(*rule[:-1], 1, 1, 1., rule[-1])
         (self.opacity, self.threshold, self.layer, self.filter, self.bias,
          self.anisotropy, grid, width, spec) = rule
+        gain = None
+        if isinstance(spec, _AnimatedMask):
+            spec, gain = spec
         self.blend = self.threshold is None
         self.requires_layers = self.blend or grid > 1
         self.offsets = tuple(width*((i+.5)/grid-.5) for i in range(grid)) if grid > 1 else ()
@@ -208,6 +237,10 @@ class Cutout:
         self.trace = None
         if spec is not None:
             self.trace, image = trace_mask(owner, spec, self.layer)
+            if gain:
+                tree = owner.material_slots[slot].material.node_tree
+                self.opacity = _gain(tree, spec.node, gain)
+                self.trace["opacity_node"] = gain
             if self.trace["interpolation"] not in ("Closest", "Linear"):
                 raise QueryError("UNSUPPORTED", "裁切图像仅支持 Closest 或 Linear")
             self.linear = self.trace["interpolation"] == "Linear"

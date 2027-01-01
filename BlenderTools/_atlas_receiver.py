@@ -12,7 +12,10 @@ class History:
 
     def __init__(self, name, row, points):
         field = "edge_sampling.receiver_lod"
-        if (set(row) != {"method", "previous_frame", "points", "pairs", "device"}
+        self.context = row.get("context")
+        if "context" in row and (type(self.context) is not str or len(self.context) != 64):
+            _invalid(field, "需要上次返回的 history_context")
+        if (set(row)-{"context"} != {"method", "previous_frame", "points", "pairs", "device"}
                 or row["device"] != name or row["points"] != points
                 or type(row["previous_frame"]) is not int or type(row["pairs"]) not in (tuple, list)
                 or not 1 <= len(row["pairs"]) <= 65536):
@@ -41,6 +44,28 @@ def check_frame(options, frame, subframe):
     for value in (options or {}).get("receiver_lod", {}).values():
         if isinstance(value, History) and (subframe or frame != value.frame+1):
             _invalid("edge_sampling.receiver_lod", "历史读数必须来自上一整数帧")
+
+
+def guard(options, identity):
+    """显式镜头段允许同一相机跳切。相机平移、旋转不改变标识。"""
+    if not options or "receiver_points" not in options:
+        return options, {}
+    import hashlib
+    shot = options.get("history_shot")
+    token = hashlib.sha256(repr((shot, identity)).encode("utf8")).hexdigest()
+    states = {}
+    profiles = dict(options.get("receiver_lod", {}))
+    for name, value in profiles.items():
+        if isinstance(value, History):
+            if value.context is None and shot is None:
+                states[name] = "UNGUARDED"
+            elif value.context == token:
+                states[name] = "MATCHED"
+            else:
+                profiles[name] = "QUAD"
+                states[name] = "RESET"
+    effective = dict(options, receiver_lod=profiles) if profiles else options
+    return effective, dict(history_context=token, history_states=states)
 
 
 def validate(profiles, groups):

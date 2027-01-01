@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+动画透明度可从图像 Alpha 后的乘法节点读取。使用 `history_shot` 与上一帧的 `history_context` 防止换机后复用旧读数。`receiver_normal="TRANSMITTANCE"` 另按透射率复核离散风险。[动态双层混合示例](../docs/MAINTENANCE_26.md)。
+
 非共面三角形和两张独立透明遮罩可用 `atlas_projection` 的 `joint_grid=2` 和 `edge_sampling=dict(pattern="STACK", budget=9216)`。有同一设备上一帧记录时，可用 `receiver_lod` 的 `HISTORY` 模式复核。[使用方法与验证边界](../docs/MAINTENANCE_25.md)。
 
 凹形目标和多层透明前景可在 `atlas_projection` 使用 `joint_grid=2` 和 `edge_sampling=dict(pattern="LAYERED", budget=9216)`。同一组显式接收点可用 `receiver_lod` 对照邻点差分和设备实测层级。[调用和适用范围](../docs/MAINTENANCE_24.md)。

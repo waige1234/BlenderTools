@@ -892,6 +892,12 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第二十六轮维护
+
+[动态遮罩](../docs/MAINTENANCE_26.md)沿用下一节的环境、图集和命令。新建两个空目录，将下节中的 `stack-evidence`、`stack-frames` 改为 `dynamic-evidence`、`dynamic-frames`，保留 `probe_atlas_stack.py`，将两个后续脚本分别改为 `tests/blender_atlas_dynamic.py` 和 `tools/review_atlas_dynamic.py`。重新采集层级，以便校验当前着色器。
+
+检查 54 帧的 `opacity` 和 `history_states`。宽前景第 2 和第 5 帧应重置，紧随的帧应恢复匹配。`results.rotated` 按透射率评估方向，`results.unweighted` 评估原始角度。两者均可对照同一设备的模型名及其 `_raw` 版本。无参考位置排除。
+
 ## 第二十五轮维护
 
 [双遮罩与跨帧预测](../docs/MAINTENANCE_25.md)使用 Windows D3D11 硬件与 WARP、NumPy、Blender 5.1.2 和第十二轮双图集。先在同一台机器采集历史层级，再调用 Blender 后台并复读。使用全新目录。以下命令在仓库根目录运行。

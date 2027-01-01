@@ -86,6 +86,15 @@ class Composite:
                                     for weight, row in readings))
         if "normal" in self.base.readers:
             errors["normal"] = max(row["normal"]["error"] for weight, row in readings)
+        extra = {}
+        count = getattr(self, "transmission_samples", None)
+        if count and "normal" in errors:
+            extra["raw_normal"] = errors["normal"]
+            raw = any(v > self.base.limits[k]+1e-9 for k, v in errors.items())
+            extra["raw_status"] = "FAIL" if raw else "PASS"
+            # 接收端各子点等权，反推该子点的透射率，保留原始角度供保守复核。
+            errors["normal"] = max(row["normal"]["error"]*min(1., weight*count)
+                                   for weight, row in readings)
         self.checked += 1
         fail = False
         for key, error in errors.items():
@@ -93,7 +102,7 @@ class Composite:
             if key not in self.peaks or self.peaks[key]["error"] < error:
                 self.peaks[key] = dict(error=error, pixel=[x, y])
         self.failed += fail
-        return dict(status="FAIL" if fail else "PASS", **errors)
+        return dict(status="FAIL" if fail else "PASS", **errors, **extra)
 
     def result(self):
         return dict(status="FAIL" if self.failed else "PASS" if self.checked else "NO_SAMPLES",
