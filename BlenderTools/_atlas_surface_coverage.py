@@ -1,6 +1,7 @@
 """目标与前景分别投影。在屏幕中裁轮廓，仅对相交部分积分遮罩。"""
 
 from fractions import Fraction
+from functools import partial
 from math import ceil, floor, fsum, isfinite, sqrt
 
 from . import _atlas_area as area
@@ -202,38 +203,63 @@ class Surface:
     def _inside(self, x, y):
         return _inside(self.edges, x, y)
 
-    def receivers(self, patterns, composite, profiles=None, normal=None, margin=None):
+    def receivers(self, patterns, composite, profiles=None, normal=None, margin=None, kernels=None, bands=None):
         x0, x1, y0, y1 = self.bounds
         pixels = (x1-x0)*(y1-y0)
         if pixels > 262144 or pixels*sum(map(len, patterns.values())) > 4194304:
             raise QueryError("LIMIT_EXCEEDED", "接收端复核范围或子点超限")
+        # 只保留一组有界的投影结果。层级、图集读数和风险仍由每个接收端独立计算。
+        shared = next((p for p in patterns.values() if pixels*len(p) <= 32768
+                       and sum(v == p for v in patterns.values()) > 1), None)
+        cache = []
         for name, points in patterns.items():
             risk = _Risk(composite, None) if composite else None
             n = len(points)
             rows = {}
             info = dict(positions=pixels*n, shade_points=0, lod_range=None)
+            if kernels and name in kernels:
+                info["kernel"] = kernels[name]
+                risk.read = partial(risk.read, kernel=kernels[name])
+            replay = points == shared and bool(cache)
+            save = points == shared and not replay
+            if replay:
+                info.update(shade_points=shared_count, lod_range=shared_limits)
+                source = iter(cache)
             if normal and risk:
                 risk.primary.transmission_samples = n
                 info.update(normal_rule=normal, raw_peak=0., raw_failed=0, review_pixels=0)
             if margin and risk:
                 info.update(critical_pixels=0, critical_demotions=0)
             receiver = Receiver(self, (profiles or {}).get(name), n, info)
+            width = margin
+            if bands:
+                width = (bands.get(name) or {}).get(info["method"], margin)
+                info["applied_margin"] = width
             for y in range(y0, y1):
                 for x in checked(range(x0, x1)):
                     geometry = hits = 0
                     readings = []
-                    for k, (u, v) in enumerate(points):
-                        sx, sy = x+u, y+v
-                        if self._inside(sx, sy):
-                            geometry += 1
-                            through = self._visible(sx, sy)
-                            if through:
-                                hits += through
-                                if risk:
-                                    sample = self._read(sx, sy, through/n, info)
-                                    if receiver.profile:
-                                        sample = receiver.adjust(self, k, sample)
-                                    readings.append(sample)
+                    if replay:
+                        geometry, hits, samples = next(source)
+                        for k, target, sample in samples:
+                            self.target = target
+                            readings.append(receiver.adjust(self, k, sample) if receiver.profile else sample)
+                    else:
+                        samples = []
+                        for k, (u, v) in enumerate(points):
+                            sx, sy = x+u, y+v
+                            if self._inside(sx, sy):
+                                geometry += 1
+                                through = self._visible(sx, sy)
+                                if through:
+                                    hits += through
+                                    if risk:
+                                        sample = self._read(sx, sy, through/n, info)
+                                        if save:
+                                            samples.append((k, self.target, sample))
+                                        readings.append(receiver.adjust(self, k, sample) if receiver.profile else sample)
+                        if save:
+                            cache.append((geometry, hits, samples))
                     if geometry:
                         data = risk.measure(x, y, readings) if hits and risk else None
                         if data and "raw_normal" in data:
@@ -241,11 +267,14 @@ class Surface:
                             info["raw_failed"] += data["raw_status"] == "FAIL"
                             info["review_pixels"] += data["raw_status"] == "FAIL" and data["status"] == "PASS"
                         if margin and data and data["status"] == "PASS":
-                            if any(data[key] >= limit*(1.-margin) for key, limit in risk.primary.base.limits.items()
+                            if any(data[key] >= limit*(1.-width) for key, limit in risk.primary.base.limits.items()
                                    if key in data and limit > 0):
                                 data["critical"] = True
                                 info["critical_pixels"] += 1
                                 info["critical_demotions"] += data.get("raw_status") == "FAIL"
                         rows[x, y] = geometry/n, hits/n, data
+            if save:
+                shared_count = info["shade_points"]
+                shared_limits = info["lod_range"]
             receiver.finish()
             yield name, rows, info

@@ -22,7 +22,7 @@ def validate_edges(options, base):
         return None
     fields = {"budget", "grid", "review_grid", "band", "pattern", "visibility_band", "receiver_samples",
               "receiver_points", "receiver_lod", "history_shot", "receiver_normal",
-              "receiver_baseline", "history_motion", "receiver_margin"}
+              "receiver_baseline", "history_motion", "receiver_margin", "receiver_kernel", "receiver_bands"}
     if type(options) is not dict or options.keys()-fields:
         _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
     grid = options.get("grid", 8)
@@ -80,6 +80,15 @@ def validate_edges(options, base):
         if "receiver_points" not in out or type(margin) not in (float, int) or not 0 < margin < 1:
             _invalid("edge_sampling.receiver_margin", "需要接收点及 (0,1) 的临界宽度比例")
         out["receiver_margin"] = margin
+    if "receiver_bands" in options:
+        bands = options["receiver_bands"]
+        if ("receiver_margin" not in out or type(bands) is not dict or not bands
+                or bands.keys()-out["receiver_points"].keys()
+                or any(type(row) is not dict or not row or row.keys()-{"BASELINE", "HISTORY"}
+                       or any(type(v) not in (float, int) or not 0 < v < 1 for v in row.values())
+                       for row in bands.values())):
+            _invalid("edge_sampling.receiver_bands", "需要默认 receiver_margin 和设备组的 BASELINE 或 HISTORY 宽度")
+        out["receiver_bands"] = {name: dict(row) for name, row in bands.items()}
     if "visibility_band" in options:
         pair = options["visibility_band"]
         if (type(pair) not in (tuple, list) or len(pair) != 2 or any(type(t) not in (int, float) for t in pair)
@@ -388,7 +397,9 @@ class EdgeStudy(_Rows):
                 raw = Composite(composite.base) if composite else None
                 for name, rows, info in self.area.receivers(self.options["receiver_points"], raw, profiles,
                                                               self.options.get("receiver_normal"),
-                                                              self.options.get("receiver_margin")):
+                                                              self.options.get("receiver_margin"),
+                                                              self.options.get("receiver_kernel"),
+                                                              self.options.get("receiver_bands")):
                     out["receivers"][name] = dict(**info, **_describe(rows, probes, composite is not None),
                                                   comparison=_compare(refined, rows, selected))
             else:

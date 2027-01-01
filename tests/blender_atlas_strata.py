@@ -199,6 +199,7 @@ def exercise(root, motion):
             maps[k] = dict(path=str(png), profile=json.loads(profile.read_bytes()))
             for file in (png, profile):
                 hashes[file.name] = digest(file)
+    extra = {}
     original, baseline = bpy.context.scene, state.selection()
     try:
         scene = bpy.data.scenes.new("Thin geometry and apertures")
@@ -231,6 +232,8 @@ def exercise(root, motion):
                 cases = [measure(root, scene, cfg, side, spec, maps, i)
                          for side in ((32, 48, 64) if WIDTH else (64, 48, 32))
                          for spec in CASES for i in range(len(STEPS))]
+                if hasattr(STACK, "optics"):
+                    extra["optics"] = STACK.optics(sys.modules[__name__], root, scene, cfg, maps)
                 if WIDTH:
                     cases.sort(key=lambda item: -item["side"])
             finally:
@@ -261,7 +264,7 @@ def exercise(root, motion):
     calibration = {}
     if WIDTH:
         calibration = dict(lod_digest=digest(Path(os.environ["BLENDERTOOLS_EDGE_LOD"])))
-    return dict(**calibration, pid=os.getpid(), version=bpy.app.version_string, build=bpy.app.build_hash.decode(),
+    return dict(**extra, **calibration, pid=os.getpid(), version=bpy.app.version_string, build=bpy.app.build_hash.decode(),
                 filter=scene.cycles.pixel_filter_type, samples=scene.cycles.samples, device=scene.cycles.device,
                 sources=hashes, peak_bytes=peak_bytes(), cases=cases, restored=True)
 

@@ -56,6 +56,12 @@ def _bins(pairs, field):
 
 def controls(options, out):
     groups = out.get("receiver_points", {})
+    if "receiver_kernel" in options:
+        kernels = options["receiver_kernel"]
+        if (type(kernels) is not dict or not kernels or kernels.keys()-groups.keys()
+                or any(v != "FIXED8_XY" for v in kernels.values())):
+            _invalid("edge_sampling.receiver_kernel", "按接收组指定已验证的 FIXED8_XY")
+        out["receiver_kernel"] = dict(kernels)
     if "receiver_baseline" in options:
         values = options["receiver_baseline"]
         if (type(values) is not dict or not values or values.keys()-groups.keys()
@@ -66,10 +72,17 @@ def controls(options, out):
     if "history_motion" in options:
         rule = options["history_motion"]
         field = "edge_sampling.history_motion"
-        if (not groups or type(rule) is not dict or set(rule)-{"distance", "degrees", "previous"}
+        if (not groups or type(rule) is not dict or set(rule)-{"distance", "degrees", "previous", "zoom_ratio", "previous_scale"}
                 or any(type(rule.get(k)) not in (int, float) or not 0 < rule[k] <= limit
                        for k, limit in (("distance", 1e15), ("degrees", 180)))):
             _invalid(field, "需要正的距离阈值和 (0,180] 度角度阈值")
+        if "zoom_ratio" in rule:
+            if (type(rule["zoom_ratio"]) not in (int, float) or not 1 < rule["zoom_ratio"] <= 1e6
+                    or ("previous" in rule) != ("previous_scale" in rule)):
+                _invalid(field, "变焦倍率阈值须大于 1，上一位姿与水平投影比例须成对")
+        if "previous_scale" in rule and ("zoom_ratio" not in rule
+                or type(rule["previous_scale"]) not in (int, float) or not 1e-30 <= rule["previous_scale"] <= 1e30):
+            _invalid(field, "需要变焦阈值与上一帧 projection_scale")
         out["history_motion"] = dict(rule)
         if "previous" in rule:
             pose = rule["previous"]
@@ -80,18 +93,32 @@ def controls(options, out):
             out["history_motion"]["previous"] = tuple(pose)
 
 
-def movement(rule, pose):
+def movement(rule, pose, scale=None):
     if not pose or not all(map(isfinite, pose)):
         raise QueryError("INVALID_RESULT", "无法读取相机位姿")
+    extra = {}
+    if "zoom_ratio" in rule:
+        if scale is None or not 1e-30 <= scale <= 1e30:
+            raise QueryError("INVALID_RESULT", "无法读取相机投影比例")
+        extra["projection_scale"] = scale
     before = rule.get("previous")
     if before is None:
-        return dict(camera_pose=pose, motion_status="NO_PREVIOUS")
+        return dict(camera_pose=pose, motion_status="NO_PREVIOUS", **extra)
     length = dist(before[:3], pose[:3])
     dot = abs(sum(a*b for a, b in zip(pose[3:], before[3:])))
     angle = degrees(2*acos(min(1., dot/(hypot(*pose[3:])*hypot(*before[3:])))))
-    jump = length >= rule["distance"] or angle >= rule["degrees"]
-    return dict(camera_pose=pose, motion_status="JUMP" if jump else "TRACK",
-                motion_distance=length, motion_degrees=angle)
+    causes = []
+    if length >= rule["distance"]:
+        causes.append("TRANSLATION")
+    if angle >= rule["degrees"]:
+        causes.append("ROTATION")
+    if extra:
+        previous = rule["previous_scale"]
+        extra["motion_zoom"] = max(previous/scale, scale/previous)
+        if extra["motion_zoom"] >= rule["zoom_ratio"]:
+            causes.append("ZOOM")
+    return dict(camera_pose=pose, motion_status="JUMP" if causes else "TRACK", motion_causes=causes,
+                motion_distance=length, motion_degrees=angle, **extra)
 
 
 def check_frame(options, frame, subframe):
@@ -100,15 +127,17 @@ def check_frame(options, frame, subframe):
             _invalid("edge_sampling.receiver_lod", "历史读数必须来自上一整数帧")
 
 
-def guard(options, identity, pose=None):
+def guard(options, identity, pose=None, scale=None):
     """显式镜头段允许同一相机跳切。相机平移、旋转不改变标识。"""
     if not options or "receiver_points" not in options:
         return options, {}
     import hashlib
     shot = options.get("history_shot")
+    if "receiver_kernel" in options:
+        identity = identity, sorted(options["receiver_kernel"].items())
     token = hashlib.sha256(repr((shot, identity)).encode("utf8")).hexdigest()
     states = {}
-    motion = movement(options["history_motion"], pose) if "history_motion" in options else {}
+    motion = movement(options["history_motion"], pose, scale) if "history_motion" in options else {}
     baselines = options.get("receiver_baseline", {})
     profiles = dict(options.get("receiver_lod", {}))
     for name, value in profiles.items():

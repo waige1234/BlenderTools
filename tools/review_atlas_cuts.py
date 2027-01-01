@@ -13,13 +13,13 @@ else:
 signals = dynamic.signals
 
 
-def verify(item, previous):
+def verify(item, previous, margin=.02):
     require = dynamic.base.require
     step = item["step"]
     jump = item["label"] == "forward" and step % 3 == 1
     row = item["receiver"]
     data = row["data"]
-    require(data["receiver_margin"] == .02 and "receiver_baseline" not in data
+    require(data["receiver_margin"] == margin and "receiver_baseline" not in data
             and row["critical"].keys() == row["receivers"].keys(), "临界或标定选项不符")
     pose = data["camera_pose"]
     require(len(pose) == 7 and abs(pose[0]-item["camera_x"]) < 1e-6
@@ -31,8 +31,9 @@ def verify(item, previous):
         require(isclose(data["motion_distance"], length, abs_tol=1e-6)
                 and data["motion_degrees"] < .001 and (length >= .08) == jump, "相邻相机运动不符")
     for name, rows in row["receivers"].items():
+        width = data["receivers"][name].get("applied_margin", margin)
         critical = [[x, y] for x, y, _, status, ao, angle in rows
-                    if status == "PASS" and (ao >= .98*8 or angle >= .98*5)]
+                    if status == "PASS" and (ao >= (1-width)*8 or angle >= (1-width)*5)]
         raw = {(x, y): a for x, y, a in row["raw"][name]}
         info = data["receivers"][name]
         require(row["critical"][name] == critical and len(critical) == info["critical_pixels"]

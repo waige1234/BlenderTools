@@ -82,6 +82,25 @@ def _taps(uv, size, lod, mode):
                     yield (level, _index(i, w, mode), _index(j, h, mode), weight*a*b, across)
 
 
+def _fixed_taps(uv, size, lod, mode):
+    """两层总权重为 256。逐级分配，余数归另一支，保持常量纹理。"""
+    low = floor(lod)
+    high = floor((lod-low)*256+.5)
+    for level, total in ((low, 256-high), (low+1, high)):
+        if not total:
+            continue
+        w, h = max(1, size[0] >> level), max(1, size[1] >> level)
+        x, fx = divmod(floor((uv[0]*w-.5)*256+.5), 256)
+        y, fy = divmod(floor((uv[1]*h-.5)*256+.5), 256)
+        right = (total*fx+128) >> 8
+        for i, count in ((x, total-right), (x+1, right)):
+            if count:
+                top = (count*fy+128) >> 8
+                for j, amount in ((y, count-top), (y+1, top)):
+                    if amount:
+                        yield level, _index(i, w, mode), _index(j, h, mode), amount/256, False
+
+
 def _repeat_taps(uv, size, lod):
     # 联合贡献不读跨块标记，直接按层折回，保持原有顺序与权重。
     low = floor(lod)
@@ -160,7 +179,7 @@ class ScreenCheck:
         self.foreign = self.seam = self.background = self.failed = 0
         self.max_level = -1
 
-    def contribution(self, x, y, uv, lod):
+    def contribution(self, x, y, uv, lod, kernel=None):
         """只向联合覆盖返回合成必需的 AO 与方向读数，省去各子点的独立峰值统计。"""
         folded = address(uv, self.mode)
         if folded is None:
@@ -173,7 +192,8 @@ class ScreenCheck:
             _validate_size(w, h, [lod])
             self.max_level = lod
         out = {}
-        taps = (tuple(_repeat_taps(uv, self.size, lod)) if self.mode == "REPEAT"
+        taps = (tuple(_fixed_taps(uv, self.size, lod, self.mode)) if kernel == "FIXED8_XY"
+                else tuple(_repeat_taps(uv, self.size, lod)) if self.mode == "REPEAT"
                 else tuple(_taps(uv, self.size, lod, self.mode)))
         for name, reader in self.readers.items():
             own = red = green = blue = r = g = b = 0.

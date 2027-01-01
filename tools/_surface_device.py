@@ -140,7 +140,8 @@ def _compare(np, item, readings, modes=MODES):
         models[name] = (failed_ao, failed_normal, values)
         receiver = item["receiver"]
         if name in receiver.get("critical", {}):
-            factor = 1.-receiver["data"]["receiver_margin"]
+            data = receiver["data"]
+            factor = 1.-data["receivers"][name].get("applied_margin", data["receiver_margin"])
             flagged = np.zeros_like(valid)
             for x, y in receiver["critical"][name]:
                 flagged[y-start, x-start] = True

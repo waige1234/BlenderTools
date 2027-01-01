@@ -97,6 +97,8 @@ def main(patterns=CASES, dynamic=None):
         validate(item, case, reset, bool(shift_at))
         previous = item
     report = dict(cases=cases, restored=True)
+    if hasattr(dynamic, "optics"):
+        report["optics"] = dynamic.optics(args.folder, receipt)
     if args.devices or args.lod:
         if __package__:
             from ._stack_device import devices
