@@ -8,6 +8,8 @@ Tested on Windows with Blender 5.1.2 and, for offline discovery, Python 3.12.3. 
 
 For asset delivery, use `delivery_check` to compare original and evaluated triangle counts across an explicit object list. You can also [bevel specific edges](EDGE_BEVEL.md), [check UV island overlaps](UV_OVERLAPS.md) and [bake tangent normals or AO from high to low](BAKE_PROJECTION.md). The [worked example](MAINTENANCE_02.md) includes FBX and GLB reimport checks. These detailed guides are in Chinese.
 
+For [subpixel features and narrow openings](MAINTENANCE_19.md), use `joint_grid=2, edge_sampling=dict(budget=32768)` in `atlas_projection`. Compare `joint.edge_sampling.refined` with the independent shifted grid in `review`. The budget covers extra samples on selected pixels only.
+
 For [multiple masks and silhouette edges](MAINTENANCE_18.md), set `joint_grid=4` at the top level of `atlas_projection`. Leave each cutout at its default `coverage_grid=1`. Compare the center estimate with `joint.effective_pixels`, `joint.edge_pixels` and `joint.bleed`. For tilted surfaces, use `adaptive_lod=dict(device="Receiver", radius=16, lod_radius=0.5)` with atlas maps and matching center probes. Check the unsupported pixel count before interpreting calibrated results.
 
 For [anisotropic alpha masks and edge coverage](MAINTENANCE_17.md), set `filter="ANISOTROPIC"` and `anisotropy=4` inside a mask rule. Use `coverage_grid=4` on a clip rule to test 16 subpixel positions. With atlas maps and device probes, set `adaptive_lod` to the device name. Check the calibration range, uncalibrated pixels and union of warnings in `bleed.composite.adaptive_review`. Coverage samples the mask only. Geometry and depth stay at pixel centers.

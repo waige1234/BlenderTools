@@ -892,6 +892,25 @@ python -B -X utf8 tools/run_tasks_test.py --review "独立新目录"
 
 第二条要求支持窗口的桌面会话，使用专属临时配置依次启动工厂后台和独立窗口，窗口自动退出。请勿操作验收窗口。后台验证空场景、模拟配置、重读变化与重载。两端均验证成功、取消、超时、失败、保留进度和回调清理。最后一条只读核对进程与步骤回执，不重启 Blender。见[任务验收](../docs/PHASE_NINE_TASKS.md)。
 
+## 第十九轮维护
+
+[细面和透明窄孔](../docs/MAINTENANCE_19.md)使用独立工厂后台。以下为 PowerShell 示例。先确认 Blender 命令路径和空白输出目录。可选设备实验使用第十二轮图集、Windows D3D11 与 NumPy。只复核灰度时省去环境变量赋值和最后的 `--devices` 调用。
+
+```powershell
+$evidence = New-Item -ItemType Directory -Path ./subpixel-evidence -ErrorAction Stop
+$before = $env:BLENDERTOOLS_EDGE_MAPS
+try {
+    $env:BLENDERTOOLS_EDGE_MAPS = (Resolve-Path ./lod-evidence/atlas_lod/result -ErrorAction Stop).Path
+    blender.exe --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/blender_atlas_subpixels.py -- $evidence.FullName
+    python -B -X utf8 tools/review_atlas_subpixels.py $evidence.FullName
+    python -B -X utf8 tools/review_atlas_subpixels.py $evidence.FullName --devices $env:BLENDERTOOLS_EDGE_MAPS
+} finally {
+    $env:BLENDERTOOLS_EDGE_MAPS = $before
+}
+```
+
+每个预算从同一初始网格出发，另取均匀 4×4 对照。脚本仅在独立验证进程收集逐像素读数，常规查询只回传汇总和指定探针。离线复核重新解码 PNG，按解析几何与周期孔宽核对每个位置。设备复测另绘制两条路径，每个组合重新采集 144 组子位置。
+
 ## 第十八轮维护
 
 ```sh

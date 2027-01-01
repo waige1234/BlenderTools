@@ -1,0 +1,270 @@
+"""先由屏幕几何和粗采样选点，再独立错位复核。保留原始联合检查。"""
+
+from bisect import bisect_left
+from math import ceil, floor, fsum, hypot
+
+from ._atlas_blend import Composite
+from ._atlas_joint_coverage import JointCoverage
+from ._atlas_projection import spans
+from ._core import QueryError, checked
+from ._queries import _invalid
+
+
+_MAX = 262144
+_SHIFT = ((.76, .72), (.24, .28))
+_EMPTY = (0., 0., None)
+
+
+def validate_edges(options, base):
+    if options is None:
+        return None
+    if type(options) is not dict or options.keys()-{"budget", "grid", "review_grid", "band"}:
+        _invalid("edge_sampling", "需要预算、网格与阈值邻域参数字典")
+    grid = options.get("grid", 8)
+    review = options.get("review_grid", 2)
+    budget = options.get("budget")
+    band = options.get("band", .25)
+    if type(grid) is not int or grid not in (4, 8, 16) or not 1 < base < grid:
+        _invalid("edge_sampling.grid", "加密需 4、8 或 16，且 1 < joint_grid < grid")
+    if type(review) is not int or review not in (0, 2, 4, 8):
+        _invalid("edge_sampling.review_grid", "错位网格须为 0、2、4 或 8")
+    if type(budget) is not int or not 0 <= budget <= 16777216:
+        _invalid("edge_sampling.budget", "补采子点预算须为 0 至 16777216 的整数")
+    if type(band) not in (float, int) or not 0 <= band <= 1:
+        _invalid("edge_sampling.band", "阈值邻域须在 0 至 1 内")
+    return dict(grid=grid, review_grid=review, budget=budget, band=band)
+
+
+def _width(poly):
+    # 凸裁剪面在各边法向上的最小投影宽度。
+    sides = []
+    for a, b in zip(poly, poly[1:]+poly[:1]):
+        dx, dy = b[0]-a[0], b[1]-a[1]
+        if dx or dy:
+            sides.append(max(abs((p[0]-a[0])*dy-(p[1]-a[1])*dx) for p in poly)/hypot(dx, dy))
+    return min(sides)
+
+
+def _crossings(a, b, size):
+    """按像素行找穿过内部的边。恰落在网格线上的边不产生部分覆盖。"""
+    x, y = a[:2]
+    u, v = b[:2]
+    if (x == u and x == floor(x)) or (y == v and y == floor(y)):
+        return
+    if y > v:
+        x, y, u, v = u, v, x, y
+    for j in checked(range(max(0, floor(y)), min(size[1], ceil(v)))):
+        left, right = x, u
+        if y < v:
+            left = x+(u-x)*((max(j, y)-y)/(v-y))
+            right = x+(u-x)*((min(j+1, v)-y)/(v-y))
+        if left > right:
+            left, right = right, left
+        for i in range(max(0, floor(left)), min(size[0], ceil(right))):
+            yield i, j
+
+
+def _scan(poly, order, size, grid, phase, selected, parity=None):
+    shifted = [(x*grid+.5-phase[0], y*grid+.5-phase[1]) for x, y, *_ in poly]
+    for row, start, end in checked(spans(shifted, size)):
+        y, strip = divmod(row, grid)
+        if selected is None:
+            if strip % 2 == parity:
+                yield y, order, strip, start, end
+            continue
+        # 只提交预算内的子行片段，未入选的区域不再执行遮罩和图集读取。
+        cols = selected.get(y, ())
+        for i in range(bisect_left(cols, start//grid), bisect_left(cols, (end-1)//grid+1)):
+            x = cols[i]*grid
+            yield y, order, strip, max(start, x), min(end, x+grid)
+
+
+def _limit(count):
+    if count > _MAX:
+        raise QueryError("LIMIT_EXCEEDED", "轮廓候选或几何覆盖超过 262144 像素")
+
+
+class _Rows:
+    def __init__(self):
+        self.rows = {}
+
+    def record(self, pixel, geometry, weight, data, weights):
+        self.rows[pixel] = (geometry, weight, data)
+        _limit(len(self.rows))
+
+
+def _describe(rows, probes, maps):
+    peaks = {}
+    covered = partial = edges = available = missing = failures = 0
+    for p, (geometry, weight, data) in checked(rows.items()):
+        covered += weight > 0
+        partial += 0 < weight < 1.-1e-12
+        edges += geometry < 1.
+        if not data:
+            continue
+        if data["status"] == "NO_REFERENCE":
+            missing += 1
+            continue
+        available += 1
+        failures += data["status"] == "FAIL"
+        for k in ("ao", "normal"):
+            if k in data and (k not in peaks or peaks[k]["error"] < data[k]):
+                peaks[k] = dict(error=data[k], pixel=list(p))
+    samples = []
+    for p in probes:
+        g, w, data = rows.get(p, _EMPTY)
+        sample = dict(pixel=list(p), geometry=g, weight=w, hit=w > 0)
+        if data:
+            sample["bleed"] = data
+        samples.append(sample)
+    risk = dict(checked_pixels=available, failed_pixels=failures,
+                no_reference_pixels=missing, peaks=peaks) if maps else None
+    return dict(covered_pixels=covered, partial_pixels=partial, geometry_pixels=len(rows),
+                geometry_effective_pixels=fsum(v[0] for v in rows.values()), edge_pixels=edges,
+                effective_pixels=fsum(v[1] for v in rows.values()), bleed=risk, samples=samples)
+
+
+def _compare(rows, reference, selected):
+    extra = absent = risk_extra = risk_absent = unknown = differences = outside = 0
+    peak, where = 0., None
+    for p in checked(sorted(rows.keys() | reference.keys())):
+        _, a, first = rows.get(p, _EMPTY)
+        _, b, other = reference.get(p, _EMPTY)
+        extra += a == 0 < b
+        absent += b == 0 < a
+        gap = abs(a-b)
+        if gap > peak:
+            peak, where = gap, list(p)
+        if gap > 1e-9:
+            differences += 1
+            outside += p not in selected
+        left, right = (r["status"] if r else None for r in (first, other))
+        if "NO_REFERENCE" in (left, right):
+            unknown += 1
+        else:
+            risk_extra += left != "FAIL" and right == "FAIL"
+            risk_absent += right != "FAIL" and left == "FAIL"
+    return dict(weight_changes=differences, unrefined_changes=outside, max_weight_gap=peak,
+                peak_pixel=where, review_only_hits=extra, primary_only_hits=absent,
+                review_only_failures=risk_extra, primary_only_failures=risk_absent,
+                no_reference_pixels=unknown)
+
+
+class EdgeStudy(_Rows):
+    def __init__(self, size, options):
+        super().__init__()
+        self.size, self.options = size, options
+        self.polys, self.thin, self.boundary = [], [], {}
+        self.priority = {}
+        self.bounds = [size[0], 0, size[1], 0]
+        self.thin_target = self.thin_other = 0
+
+    def add(self, index, poly):
+        order = len(self.polys)
+        self.polys.append(poly)
+        if index >= 0:
+            for x, y, *_ in poly:
+                a, b, c, d = self.bounds
+                self.bounds = [min(a, floor(x)), max(b, ceil(x)), min(c, floor(y)), max(d, ceil(y))]
+        width = _width(poly)
+        thin = width < 1.
+        if thin:
+            self.thin_target += index >= 0
+            self.thin_other += index < 0
+            if len(self.thin) < 16:
+                self.thin.append(dict(order=order, target=index >= 0, index=index, width=width,
+                                      bounds=[[min(p[i] for p in poly), max(p[i] for p in poly)] for i in (0, 1)]))
+        for a, b in zip(poly, poly[1:]+poly[:1]):
+            # 只消去同组同深度、方向相反的内部边。细三角形保留所有边作保守提示。
+            u, v = a[:3], b[:3]
+            group = min(0, index)
+            if not thin and (group, v, u) in self.boundary:
+                del self.boundary[group, v, u]
+            else:
+                self.boundary[group, u, v] = thin or self.boundary.get((group, u, v), False)
+
+    def _offer(self, p, rank):
+        self.priority[p] = min(rank, self.priority.get(p, 9))
+        _limit(len(self.priority))
+
+    def record(self, pixel, geometry, weight, data, weights):
+        # 保存原层级风险。固定偏移及设备校准仍在 joint 中独立统计。
+        core = {k: data[k] for k in ("status", "ao", "normal") if k in data} if data else None
+        super().record(pixel, geometry, weight, core, weights)
+        if geometry < 1 or max(weights)-min(weights) > 1e-9:
+            self._offer(pixel, 1)
+        elif self.margin <= self.options["band"]:
+            self._offer(pixel, 2+self.margin)
+
+    def _select(self):
+        visits = 0
+        gap = .5/self.options["grid"]
+        for (_, a, b), thin in checked(self.boundary.items()):
+            # 整条边都贴近同一条像素线时，加密网格也没有点落在这条缝中。
+            # 细面仍保留提示。遮罩变化和粗网格命中差异可独立触发补采。
+            if not thin and any(max(abs(a[i]-round(a[i])), abs(b[i]-round(a[i]))) < gap for i in (0, 1)):
+                continue
+            for p in _crossings(a, b, self.size):
+                visits += 1
+                if visits > 4194304:
+                    raise QueryError("LIMIT_EXCEEDED", "轮廓边界访问超过预算")
+                x, y = p
+                a1, b1, c1, d1 = self.bounds
+                if a1 <= x < b1 and c1 <= y < d1:
+                    self._offer(p, 0 if thin else 1)
+        # 同优先级按固定空间散列分散预算，最后按像素坐标打破平局。
+        def rank(p):
+            return self.priority[p], ((p[0]*73856093 ^ p[1]*19349663)*2654435761) & 0xffffffff, p
+
+        count = self.options["budget"]//self.options["grid"]**2
+        return set(sorted(self.priority, key=rank)[:count])
+
+    def finish(self, base, probes, image_size, anisotropy, composite):
+        def run(grid, cols):
+            scan = JointCoverage(self.size, grid)
+            scan.faces, scan.copies = base.faces, base.copies
+            if cols is None:
+                # 交替子行作互补位移。裁剪和着色必须使用完全相同的子位置。
+                scan.phases = _SHIFT*(grid//2)
+                scan.scans = [_scan(poly, i, scan.size, grid, offset, None, parity)
+                              for i, poly in checked(enumerate(self.polys))
+                              for parity, offset in enumerate(_SHIFT)]
+            else:
+                scan.scans = [_scan(poly, i, scan.size, grid, (.5, .5), cols)
+                              for i, poly in checked(enumerate(self.polys))]
+            scan.observer = _Rows()
+            raw = Composite(composite.base) if composite else None
+            stats = scan.summarize(probes, image_size, anisotropy, raw, None)
+            return scan.observer.rows, stats
+
+        selected = self._select()
+        refined = self.rows.copy()
+        grid = self.options["grid"]
+        taps = visits = recovered = lost = 0
+        if selected:
+            cols = {}
+            for x, y in sorted(selected):
+                cols.setdefault(y, []).append(x)
+            dense, info = run(grid, cols)
+            taps, visits = info["tap_count"], info["raster_visits"]
+            for p in checked(sorted(selected)):
+                recovered += p in dense and p not in self.rows
+                lost += p not in dense and p in self.rows
+                refined.pop(p, None)
+            refined.update(dense)
+            _limit(len(refined))
+        primary = _describe(refined, probes, composite is not None)
+        for sample in primary["samples"]:
+            p = tuple(sample["pixel"])
+            sample.update(candidate=p in self.priority, refined=p in selected)
+        out = dict(**self.options, thin_targets=self.thin_target, thin_others=self.thin_other,
+                   thin_faces=self.thin, candidates=len(self.priority), refined_pixels=len(selected),
+                   used=len(selected)*grid**2, extra_taps=taps, extra_visits=visits,
+                   recovered_geometry=recovered, lost_geometry=lost, refined=primary)
+        review = self.options["review_grid"]
+        if review:
+            # 独立分支扫描全屏，不依赖预算或候选集，也不向选点或结果回填数据。
+            separate, stats = run(review, None)
+            out.update(review=stats, review_phases=list(map(list, _SHIFT)),
+                       comparison=_compare(refined, separate, selected))
+        return out

@@ -91,6 +91,9 @@ class _Risk:
 class JointCoverage:
     """先在共同的样点上排序和合成，再对像素积分。保留原屏幕坐标系中的 UV 导数。"""
 
+    observer = None
+    phases = None
+
     def __init__(self, size, grid, *, optimize=True):
         self.grid = grid
         self.size = tuple(n*grid for n in size)
@@ -107,6 +110,8 @@ class JointCoverage:
             cut = self.copies[cut]
         target = tuple(row[:9] for row in planes) if index >= 0 else None
         self.scans.append(_scan(poly, self.size, self.grid, len(self.faces)))
+        if self.observer:
+            self.observer.add(index, poly)
         self.faces.append((index, planes, target, cut))
 
     def _columns(self, entries):
@@ -164,6 +169,8 @@ class JointCoverage:
                     self.taps += taps
                     self.reused += taps == 0
                 if not cut.blend:
+                    if self.observer and cut.trace and 0 < alpha < cut.opacity:
+                        self.observer.margin = min(self.observer.margin, abs(alpha-cut.threshold))
                     alpha = float(alpha > cut.threshold)
             if index >= 0 and through and alpha:
                 w = through*alpha
@@ -192,14 +199,18 @@ class JointCoverage:
         samples = {p: dict(pixel=list(p), hit=False, weight=0., geometry=0.) for p in probes}
         covered = partial = edges = geometry = geometric_samples = 0
         effective = 0.
+        phases = self.phases or ((.5, .5),)*grid
         for y, entries in groupby(merge(*self.scans), key=lambda e: e[0]):
             check_time()
             for x, columns in groupby(self._columns(entries), key=lambda e: e[0]//grid):
+                if self.observer:
+                    self.observer.margin = 2.
                 weights = []
                 readings = [] if risk else None
                 for sx, lines in columns:
                     for j, active in enumerate(lines):
-                        weight = self._shade(active, (sx+.5)/grid, y+(j+.5)/grid, readings,
+                        ox, oy = phases[j]
+                        weight = self._shade(active, (sx+ox)/grid, y+(j+oy)/grid, readings,
                                              image_size, anisotropy, last)
                         if weight is not None:
                             weights.append(weight)
@@ -213,6 +224,8 @@ class JointCoverage:
                 covered += value > 0
                 partial += 0 < value < 1.-1e-12
                 data = risk.measure(x, y, readings) if value and risk else None
+                if self.observer:
+                    self.observer.record((x, y), len(weights)/area, value, data, weights)
                 if (x, y) in samples:
                     item = samples[x, y]
                     item.update(hit=value > 0, weight=value, geometry=len(weights)/area)

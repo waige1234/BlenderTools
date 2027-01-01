@@ -9,6 +9,7 @@ from ._atlas_address import OffsetReview, address, prepare_maps, ScreenCheck
 from ._atlas_blend import Composite, Layers
 from ._atlas_cutouts import bind_cutouts, validate_cutouts
 from ._atlas_device_readings import compare_devices, validate_devices
+from ._atlas_subpixels import EdgeStudy, validate_edges
 from ._atlas_joint_coverage import JointCoverage
 from ._atlas_instances import collect_instances, validate_instancers
 from ._atlas_mapping import trace_texture, validate_texture
@@ -81,9 +82,11 @@ def _pixels(triangles, size, blockers=(), layers=None, joint=None):
 
 def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), uids=(),
              extension="EXTEND", checker=None, instances=(), blend=False, weights=False, calibration=None,
-             joint_grid=1):
+             joint_grid=1, edge_sampling=None):
     layers = Layers(size[0]*size[1]) if blend else None
     joint = JointCoverage(size, joint_grid) if joint_grid > 1 else None
+    if edge_sampling is not None:
+        joint.observer = EdgeStudy(size, edge_sampling)
     lookup, owners, visits = _pixels(triangles, size, blockers, layers, joint)
     composite = Composite(checker) if checker is not None else None
     adaptive = None
@@ -215,6 +218,9 @@ def _summary(triangles, size, image_size, anisotropy, probes, *, blockers=(), ui
     extras = {}
     if joint:
         extras["joint"] = joint.summarize(probes, image_size, anisotropy, composite, adaptive)
+        if joint.observer:
+            extras["joint"]["edge_sampling"] = joint.observer.finish(
+                joint, probes, image_size, anisotropy, composite)
     return dict(**extras, target_pixels=count+sum(hidden), occluded_pixels=sum(hidden), visibility=visibility,
                 occluders=[dict(info, pixels=n) for info, n in zip(rows, hidden)],
                 bleed=bleed,
@@ -297,7 +303,7 @@ def _pair(key, pair, minimum):
 def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, probes=(), lod_padding=0.,
                      occluder_uids=(), texture=None, extension=None, maps=None, tolerance=0,
                      normal_tolerance_degrees=1., instancer_uids=(), cutouts=(), bleed_offsets=(), device_samples=(),
-                     adaptive_lod=None, joint_grid=1):
+                     adaptive_lod=None, joint_grid=1, edge_sampling=None):
     """按相机距离、屏幕覆盖与 UV 导数估算纹理 LOD，检查多对象遮挡、材质坐标与可见图集串色。
 
     默认取场景相机。左下角像素为 [0,0]。distance 为眼空间直线距离，depth 为轴向深度。
@@ -314,6 +320,10 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     对遮罩分别裁切再平均。各层覆盖率独立合成，几何、深度和目标纹理仍取像素中心。
     joint_grid 可选 1、2、4、8。大于 1 时另列 joint，各遮罩和几何共用子点，规则内
     coverage_grid 必须为 1。joint.edge_pixels 仅计几何轮廓，partial_pixels 包括遮罩。
+    edge_sampling={budget, grid=8, review_grid=2, band=0.25} 开启轮廓加密，要求
+    joint_grid 大于 1 且小于 grid。budget 只计补采子点，整像素替换。grid 可选 4、8、16。
+    review_grid 可选 0、2、4、8，独立错位复核另计，0 关闭。band 为裁切阈值邻域 [0,1]。
+    joint.edge_sampling 单列细面候选、加密和复核。串色只比较原始 LOD。错位差异只作预警。
     visibility 给出有效像素和多层范围。bleed.composite 对 AO 按贡献合成、法线逐层取峰值。
     texture 或裁切节点显式给 dynamic=True
     读取当前帧的求值 Mapping，不切帧。
@@ -355,6 +365,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
     rules = validate_cutouts(cutouts)
     if type(joint_grid) is not int or joint_grid not in (1, 2, 4, 8):
         _invalid("joint_grid", "联合覆盖网格须为 1、2、4、8")
+    edge_sampling = validate_edges(edge_sampling, joint_grid)
     if joint_grid > 1 and any(r.grid > 1 for slots in rules.values() for r in slots.values()):
         _invalid("joint_grid", "联合采样不能和独立遮罩子采样同时启用")
     spec = validate_texture(texture) if texture is not None else None
@@ -429,7 +440,7 @@ def atlas_projection(*, uid, layer, image_size, camera_uid=None, anisotropy=1, p
                                  anisotropy, probes, blockers=blockers, uids=uids,
                                  extension=mode, checker=checker, instances=[i for _, _, i in instances],
                                  weights=bool(cuts or devices),
-                                 calibration=calibration, joint_grid=joint_grid,
+                                 calibration=calibration, joint_grid=joint_grid, edge_sampling=edge_sampling,
                                  blend=any(c.requires_layers for slots in cuts.values() for c in slots.values()))
             except ArithmeticError as exc:
                 raise QueryError("INVALID_RESULT", "无法稳定计算投影") from exc

@@ -2088,6 +2088,8 @@ def inspect_changes(target_uid, cutter_uid, modifier_name):
 
 检查岛内折叠请用 [`uv_self_overlaps`](../docs/UV_SELF_OVERLAP.md)，岛间覆盖用 `uv_overlaps`。按 [像素边距流程](../docs/MAINTENANCE_05.md) 排布时传 `image_size=[宽, 高]` 和 `margin_px`，图集烘焙再传同一边距。正边距图会复读 PNG，保留 `data.atlas.edge_check.profile` 后可以用 `atlas_edges` 离线复查。
 
+[亚像素细面与窄孔](../docs/MAINTENANCE_19.md)可在 `bt.atlas_projection` 传 `joint_grid=2, edge_sampling=dict(budget=32768)`，查看 `joint.edge_sampling` 的细面候选、局部加密及错位复核。
+
 [多层遮罩与轮廓覆盖](../docs/MAINTENANCE_18.md)给 `bt.atlas_projection` 加顶层 `joint_grid=4`，各遮罩保留默认 `coverage_grid=1`。在 `joint` 下查看几何边缘、目标贡献和子点合成风险。对透视变化大的画面，可用 `adaptive_lod=dict(device="Receiver", radius=16, lod_radius=0.5)` 结合图集与设备探针做局部校准。
 
 [各向异性遮罩与裁切边缘](../docs/MAINTENANCE_17.md)在 `bt.atlas_projection` 的遮罩规则里指定 `filter="ANISOTROPIC"`、`anisotropy=4`，按遮罩长轴取样。对 `CLIP` 加 `coverage_grid=4` 比较中心和 4 × 4 子采样。传入双图集与设备探针后，指定 `adaptive_lod` 为设备名，在 `bleed.composite.adaptive_review` 核对校准范围和新增超限数。
